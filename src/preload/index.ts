@@ -142,6 +142,13 @@ const providersAPI = {
     ipcRenderer.invoke(IpcChannels.PROVIDERS_RESET_MODELS, providerId),
 }
 
+const routingGroupsAPI = {
+  get: (): Promise<import('../shared/routingGroups').RoutingGroup[]> =>
+    ipcRenderer.invoke(IpcChannels.ROUTING_GROUPS_GET),
+  save: (groups: import('../shared/routingGroups').RoutingGroup[]): Promise<import('../shared/routingGroups').RoutingGroup[]> =>
+    ipcRenderer.invoke(IpcChannels.ROUTING_GROUPS_SAVE, groups),
+}
+
 const ollamaAPI = {
   testRouting: (model: string): Promise<import('../shared/types').OllamaRoutingTestResult> =>
     ipcRenderer.invoke(IpcChannels.OLLAMA_TEST_ROUTING, model),
@@ -497,6 +504,9 @@ const appAPI = {
   addApiProvider: (input: import('../shared/apiProviders').ApiProviderInput): Promise<import('../shared/apiProviders').ApiProviderResult> =>
     ipcRenderer.invoke(IpcChannels.API_PROVIDERS_ADD, input),
 
+  updateApiProvider: (update: import('../shared/apiProviders').ApiProviderUpdate): Promise<import('../shared/apiProviders').ApiProviderUpdateResult> =>
+    ipcRenderer.invoke(IpcChannels.API_PROVIDERS_UPDATE, update),
+
   getStartupOptions: (): Promise<{ gpuCompositing: boolean }> =>
     ipcRenderer.invoke(IpcChannels.APP_GET_STARTUP_OPTIONS),
 
@@ -760,10 +770,32 @@ const electronAPI = {
   terminal: Object.fromEntries(Object.entries(IpcChannels.TERMINAL).map(([name, channel]) => [name, (...args: unknown[]) => ipcRenderer.invoke(channel, ...args)])) as unknown as import('../shared/terminal').TerminalManagerAPI,
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
   companion: Object.fromEntries(Object.entries(IpcChannels.COMPANION).map(([name, channel]) => [name, (...args: unknown[]) => ipcRenderer.invoke(channel, ...args)])) as unknown as CompanionAPI,
+  supervisor: {
+    ...Object.fromEntries(Object.entries(IpcChannels.SUPERVISOR).filter(([name]) => name !== 'event').map(([name, channel]) => [name, (...args: unknown[]) => ipcRenderer.invoke(channel, ...args)])),
+    onEvent: (listener: (event: import('../shared/terminalBrain').SupervisorEvent) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, value: import('../shared/terminalBrain').SupervisorEvent) => listener(value)
+      ipcRenderer.on(IpcChannels.SUPERVISOR.event, handler)
+      return () => { ipcRenderer.removeListener(IpcChannels.SUPERVISOR.event, handler) }
+    },
+  } as unknown as import('../shared/terminalBrain').SupervisorAPI,
+  recognition: {
+    prepare: () => ipcRenderer.invoke(IpcChannels.RECOGNITION.prepare),
+    start: (sampleRate: number) => ipcRenderer.invoke(IpcChannels.RECOGNITION.start, sampleRate),
+    // One-way: about ten chunks a second need no reply.
+    audio: (session: string, samples: Float32Array) => ipcRenderer.send(IpcChannels.RECOGNITION.audio, session, samples),
+    finish: (session: string) => ipcRenderer.invoke(IpcChannels.RECOGNITION.finish, session),
+    cancel: (session: string) => ipcRenderer.invoke(IpcChannels.RECOGNITION.cancel, session),
+    onEvent: (listener: (event: import('../shared/recognition').RecognitionEvent) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, value: import('../shared/recognition').RecognitionEvent) => listener(value)
+      ipcRenderer.on(IpcChannels.RECOGNITION.event, handler)
+      return () => { ipcRenderer.removeListener(IpcChannels.RECOGNITION.event, handler) }
+    },
+  } satisfies import('../shared/recognition').RecognitionAPI,
   proxy: proxyAPI,
   store: storeAPI,
   providers: providersAPI,
   ollama: ollamaAPI,
+  routingGroups: routingGroupsAPI,
   accounts: accountsAPI,
   oauth: oauthAPI,
   logs: logsAPI,

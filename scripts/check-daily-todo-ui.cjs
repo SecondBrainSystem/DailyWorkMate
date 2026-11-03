@@ -142,7 +142,6 @@ app.whenReady().then(async () => {
   window.webContents.debugger.attach('1.3')
   await window.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
   assert.equal(await js(`!!document.querySelector('.daily-todo-note')`), false, 'no unsolicited note')
-  await click('[data-workspace-toggle]')
   await fill('select[aria-label="Agent"]', 'chat', 'select')
   await fill('.companion-composer textarea', 'Plan my DailyTodo')
   await js(`document.querySelector('.companion-composer textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`)

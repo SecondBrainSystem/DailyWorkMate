@@ -11,6 +11,8 @@ import { DEFAULT_TYPOGRAPHY, type TypographySettings } from '../../shared/typogr
 import deepseekConfig from '../providers/builtin/deepseek.ts'
 
 // Shared with the renderer: the canonical definitions live in src/shared/types.ts.
+import type { RoutingGroup } from '../../shared/routingGroups'
+export type { RoutingGroup } from '../../shared/routingGroups'
 import type { AccountStatus, ProviderType, UpstreamKind, OllamaEndpoint, VisionSupport, OllamaModelMetadata, OllamaAuthType, OllamaAuthInput, OllamaRoutingConfig, AuthType, CredentialField } from '../../shared/types'
 export type { AccountStatus, ProviderType, UpstreamKind, OllamaEndpoint, VisionSupport, OllamaModelMetadata, OllamaAuthType, OllamaAuthInput, OllamaRoutingConfig, AuthType, CredentialField } from '../../shared/types'
 
@@ -125,6 +127,16 @@ export interface Provider {
   /** Official API preset id and wire protocol (upstreamKind `api`). */
   apiPreset?: string
   apiProtocol?: 'openai' | 'anthropic'
+  /** Preset region (or plan) the address belongs to; absent for custom addresses. */
+  apiRegion?: string
+  /** Anthropic Messages base address, when the upstream serves one. */
+  apiAnthropicEndpoint?: string
+  /** OpenAI Responses base address, when the upstream serves one. */
+  apiResponsesEndpoint?: string
+  /** Header the key goes in, learned while reading the model list. */
+  apiAuthHeader?: 'bearer' | 'x-api-key'
+  /** Models the upstream explicitly marks as free (Cline's free list). */
+  apiFreeModels?: string[]
 }
 
 /**
@@ -163,6 +175,8 @@ export interface AppConfig {
   modelMappings: Record<string, ModelMapping>
   /** Global routing controls managed from the Ollama Nodes page */
   ollamaRouting: OllamaRoutingConfig
+  /** Routing groups, requested as `group/<id>`; validated on save and again when read. */
+  routingGroups?: RoutingGroup[]
   /** Default model mappings have been seeded into editable config */
   defaultModelMappingsSeeded?: boolean
   /** UI theme */
@@ -368,6 +382,8 @@ export interface RequestLogEntry {
   model: string
   /** Actual model used (after mapping) */
   actualModel?: string
+  /** Model that served the request, e.g. the member of a routing group (absent in older logs) */
+  servedModel?: string
 
   /** Provider ID */
   providerId?: string
@@ -394,6 +410,12 @@ export interface RequestLogEntry {
   responsePreview?: string
   /** Response body JSON string */
   responseBody?: string
+
+  /**
+   * Token usage reported by the upstream (absent in older logs or when none was reported).
+   * `input` excludes cached input; `reasoning` is part of `output`; `total` counts every token once.
+   */
+  usage?: { input: number; output: number; cacheRead: number; cacheWrite: number; reasoning: number; total: number }
 
   /** Request latency in milliseconds */
   latency: number

@@ -29,6 +29,7 @@ export function Dashboard() {
   }, [refreshData])
   const format = (value: number) => compactUsage(value, i18n.language)
   const trend = summary.tokenChange
+  const peakRequests = Math.max(1, ...summary.days.map(day => day.requests))
   const TrendIcon = trend !== null && trend < 0 ? ArrowDownRight : ArrowUpRight
   return (
     <div className="token-monitor" aria-busy={isLoading} data-monitor-ready={!!snapshot}>
@@ -38,6 +39,8 @@ export function Dashboard() {
         </button>
       } />
       <div className="usage-toolbar">
+        <div className="usage-period-label"><span>TOKEN MONITOR</span><time>{summary.days[0]?.date} — {summary.days.at(-1)?.date}</time></div>
+        <div className="usage-toolbar-controls">
         <div className="usage-live" data-stale={!!error || !snapshot}><span className="usage-live-dot" />
           <strong>{error ? t('monitor.stale') : !snapshot ? t(isLoading ? 'common.loading' : 'monitor.waiting') : t('monitor.live')}</strong>
           <span>{lastUpdated ? new Date(lastUpdated).toLocaleTimeString(i18n.language) : '—'}</span>
@@ -45,31 +48,39 @@ export function Dashboard() {
         <div className="usage-segmented" role="group" aria-label={t('monitor.period')}>
           {[7, 30, 90].map(days => <button key={days} aria-pressed={range === days} onClick={() => setRange(days)}>{t('monitor.range', { count: days })}</button>)}
         </div>
+        </div>
       </div>
       {!window.electronAPI && <p className="usage-notice" role="status">{t('dashboard.browserModeDesc')}</p>}
       {error && <div className="usage-notice" role="alert"><strong>{t(snapshot ? 'monitor.refreshFailed' : 'monitor.loadFailed')}</strong><span>{error}</span></div>}
       {snapshot && !summary.complete && <p className="usage-notice usage-history-notice" role="status">{t('monitor.partialHistory', { available: summary.availableDays, total: range })}</p>}
+      <div className="usage-workbench">
       <div className="usage-overview">
         <section className="usage-hero" aria-label={t('dashboard.totalTokens')}>
-          <div className="usage-hero-label"><Zap size={16} />{t(summary.complete ? 'monitor.consumption' : 'monitor.knownConsumption')}<span>TOKENS</span></div>
-          <div className="usage-total" data-token-total={summary.totalTokens} title={summary.totalTokens.toLocaleString(i18n.language)}>{summary.availableDays ? format(summary.totalTokens) : '—'}</div>
+          <div className="usage-hero-label"><Zap size={15} />{t(summary.complete ? 'monitor.consumption' : 'monitor.knownConsumption')}</div>
+          <div className="usage-total-line"><div className="usage-total" data-token-total={summary.totalTokens} title={summary.totalTokens.toLocaleString(i18n.language)}>{summary.availableDays ? format(summary.totalTokens) : '—'}</div><span>tokens</span></div>
           <div className="usage-comparison">
             {!summary.canCompare ? <span>{t('monitor.comparisonUnavailable')}</span> : <>
               {trend !== null ? <span className="usage-change"><TrendIcon size={14} />{Math.abs(trend).toFixed(1)}%</span> : <span className="usage-change">{t(summary.totalTokens ? 'monitor.newActivity' : 'monitor.noActivity')}</span>}
               <span>{t('monitor.previousPeriod', { count: range })}</span>
             </>}
           </div>
-          <div className="usage-hero-footer"><span>{summary.days[0]?.date} — {summary.days.at(-1)?.date}</span><strong>{summary.dailyAverage === null ? '—' : t(summary.complete ? 'monitor.perDay' : 'monitor.perKnownDay', { value: format(summary.dailyAverage) })}</strong></div>
+          <div className="usage-hero-footer"><strong>{summary.dailyAverage === null ? '—' : t(summary.complete ? 'monitor.perDay' : 'monitor.perKnownDay', { value: format(summary.dailyAverage) })}</strong></div>
         </section>
-        <section className="usage-kpi"><Activity /><span>{t('dashboard.totalRequests')}</span><strong>{summary.availableDays ? format(summary.totalRequests) : '—'}</strong><small>{summary.availableDays ? t('monitor.failed', { count: summary.failedRequests }) : '—'}</small></section>
-        <section className="usage-kpi"><CheckCircle2 /><span>{t('dashboard.successRate')}</span><strong>{summary.successRate === null ? '—' : summary.successRate.toFixed(1) + '%'}</strong><small>{t('monitor.active', { count: summary.activeDays })}</small></section>
-        <section className="usage-kpi"><Clock3 /><span>{t('dashboard.avgResponseTime')}</span><strong>{summary.avgLatency === null ? '—' : (summary.avgLatency / 1000).toFixed(2)}<em>{summary.avgLatency === null ? '' : 's'}</em></strong><small>{t('monitor.completedRequests')}</small></section>
+        <section className="usage-kpi">
+          <span><Activity />{t('dashboard.totalRequests')}</span>
+          <strong>{summary.availableDays ? format(summary.totalRequests) : '—'}</strong>
+          <small>{summary.availableDays ? t('monitor.failed', { count: summary.failedRequests }) : '—'}</small>
+          <div className="usage-request-pulse" aria-hidden="true">{summary.days.map(day => <i key={day.date} data-available={day.available} style={{ height: `${day.requests / peakRequests * 100}%` }} />)}</div>
+        </section>
+        <section className="usage-kpi"><span><CheckCircle2 />{t('dashboard.successRate')}</span><strong>{summary.successRate === null ? '—' : summary.successRate.toFixed(1) + '%'}</strong><small>{t('monitor.active', { count: summary.activeDays })}</small><div className="usage-success-meter" aria-hidden="true"><i style={{ width: `${summary.successRate ?? 0}%` }} /></div></section>
+        <section className="usage-kpi"><span><Clock3 />{t('dashboard.avgResponseTime')}</span><strong>{summary.avgLatency === null ? '—' : (summary.avgLatency / 1000).toFixed(2)}<em>{summary.avgLatency === null ? '' : 's'}</em></strong><small>{t('monitor.completedRequests')}</small></section>
       </div>
-      {snapshot && summary.complete && !summary.totalTokens && <div className="usage-empty-banner"><Zap size={18} /><div><strong>{t(summary.totalRequests ? 'monitor.tokensUnreported' : 'monitor.emptyTitle')}</strong><p>{t(summary.totalRequests ? 'monitor.tokensUnreportedHint' : 'monitor.emptyHint')}</p></div></div>}
       <div className="usage-chart-grid">
         <UsageTrendChart days={summary.days} model={model} />
         <TokenUsageCard totalTokens={summary.totalTokens} models={summary.models} selectedModel={model} onSelectModel={setSelectedModel} />
       </div>
+      </div>
+      {snapshot && summary.complete && !summary.totalTokens && <div className="usage-empty-banner"><Zap size={18} /><div><strong>{t(summary.totalRequests ? 'monitor.tokensUnreported' : 'monitor.emptyTitle')}</strong><p>{t(summary.totalRequests ? 'monitor.tokensUnreportedHint' : 'monitor.emptyHint')}</p></div></div>}
       <div className="usage-bottom-grid">
         <div className="usage-history-column">
           <UsageHeatmap days={history} />

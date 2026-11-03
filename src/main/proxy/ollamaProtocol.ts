@@ -1,6 +1,7 @@
 import { Transform } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
 import { jsonSseTransform } from './jsonSseTransform.ts'
+import { createThinkTagStreamSplitter } from './protocol/thinkTags.ts'
 import type { ChatCompletionRequest, ChatMessage } from './types'
 import { ModelFeatureError, normalizeFeatureRequest, ollamaThinking } from './modelFeatures.ts'
 import { explicitThinking } from '../../shared/modelFeatures.ts'
@@ -247,11 +248,7 @@ export function claudeToOpenAIResponse(data: any, fallbackModel: string): Record
       message: { role: 'assistant', content: text, ...(thinking ? { reasoning_content: thinking } : {}), ...(toolCalls.length ? { tool_calls: toolCalls } : {}) },
       finish_reason: toolCalls.length ? 'tool_calls' : data?.stop_reason === 'max_tokens' ? 'length' : 'stop',
     }],
-    usage: {
-      prompt_tokens: data?.usage?.input_tokens || 0,
-      completion_tokens: data?.usage?.output_tokens || 0,
-      total_tokens: (data?.usage?.input_tokens || 0) + (data?.usage?.output_tokens || 0),
-    },
+    usage: openAIUsageFromClaude(claudeUsageCounts(data?.usage)),
   }
 }
 
@@ -310,8 +307,10 @@ export function claudeRequestToOpenAI(request: any): ChatCompletionRequest {
       }
       return []
     })
+    // A missing id stays missing: preprocessChatRequest gives a deterministic one, so the
+    // same history is sent byte for byte on every turn and the upstream's prompt cache holds.
     const toolCalls = parts.filter((part: any) => part?.type === 'tool_use').map((part: any) => ({
-      id: part.id || id('call'),
+      ...(typeof part.id === 'string' && part.id ? { id: part.id } : {}),
       type: 'function' as const,
       function: { name: part.name || '', arguments: JSON.stringify(part.input || {}) },
     }))
@@ -326,7 +325,7 @@ export function claudeRequestToOpenAI(request: any): ChatCompletionRequest {
             .join('\n')
       messages.push({
         role: 'tool',
-        tool_call_id: part.tool_use_id || '',
+        ...(typeof part.tool_use_id === 'string' && part.tool_use_id ? { tool_call_id: part.tool_use_id } : {}),
         content: resultContent,
       })
     }
@@ -623,9 +622,16 @@ export function createOpenAICompletionToChatStream(model: string): Transform {
 export function createValidatedOpenAIStream(): Transform {
   let finished = false
   let finishReason = false
+  // A leading <think>/<thought> block in the answer text moves to reasoning_content.
+  const thinkTags = createThinkTagStreamSplitter()
+  const releaseHeld = (target: Transform) => {
+    const held = thinkTags.end()
+    if (held) target.push(`data: ${JSON.stringify(held)}\n\n`)
+  }
   const finish = (target: Transform) => {
     if (finished) return
     if (!finishReason) throw new Error('OpenAI stream ended before its finish event')
+    releaseHeld(target)
     target.push('data: [DONE]\n\n')
     finished = true
     target.push(null)
@@ -636,10 +642,47 @@ export function createValidatedOpenAIStream(): Transform {
     if (!data || typeof data !== 'object' || (!data.error && !Array.isArray(data.choices))) {
       throw new Error('Invalid OpenAI stream event')
     }
-    target.push(`data: ${JSON.stringify(data)}\n\n`)
-    if (data.error) { finishReason = true; finish(target); return }
+    if (data.error) {
+      releaseHeld(target)
+      target.push(`data: ${JSON.stringify(data)}\n\n`)
+      finishReason = true
+      finish(target)
+      return
+    }
+    target.push(`data: ${JSON.stringify(thinkTags.chunk(data))}\n\n`)
     if (data.choices.some((choice: any) => choice.finish_reason)) finishReason = true
   }, finish)
+}
+
+/** Anthropic usage counters; input_tokens excludes the cache, which is reported beside it. */
+interface ClaudeUsageCounts { input: number; output: number; cacheRead: number; cacheWrite: number }
+
+const usageCount = (value: unknown): number => typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
+
+function claudeUsageCounts(usage: any, previous?: ClaudeUsageCounts): ClaudeUsageCounts {
+  // message_delta may repeat cumulative counts or carry only output_tokens: keep the larger value.
+  return {
+    input: Math.max(previous?.input ?? 0, usageCount(usage?.input_tokens)),
+    output: Math.max(previous?.output ?? 0, usageCount(usage?.output_tokens)),
+    cacheRead: Math.max(previous?.cacheRead ?? 0, usageCount(usage?.cache_read_input_tokens)),
+    cacheWrite: Math.max(previous?.cacheWrite ?? 0, usageCount(usage?.cache_creation_input_tokens)),
+  }
+}
+
+/**
+ * OpenAI usage for Anthropic counters: prompt_tokens includes cached input, as on OpenAI. Cache reads
+ * go to prompt_tokens_details.cached_tokens and cache writes to cache_write_tokens (read by tokenUsage.ts).
+ */
+function openAIUsageFromClaude(counts: ClaudeUsageCounts): Record<string, unknown> {
+  const prompt = counts.input + counts.cacheRead + counts.cacheWrite
+  return {
+    prompt_tokens: prompt,
+    completion_tokens: counts.output,
+    total_tokens: prompt + counts.output,
+    ...(counts.cacheRead || counts.cacheWrite
+      ? { prompt_tokens_details: { cached_tokens: counts.cacheRead, ...(counts.cacheWrite ? { cache_write_tokens: counts.cacheWrite } : {}) } }
+      : {}),
+  }
 }
 
 export function createClaudeToOpenAIStream(model: string): Transform {
@@ -647,13 +690,12 @@ export function createClaudeToOpenAIStream(model: string): Transform {
   const created = Math.floor(Date.now() / 1000)
   const tools = new Map<number, number>()
   let finished = false
-  let promptTokens = 0
-  let completionTokens = 0
+  let usageCounts = claudeUsageCounts(undefined)
   const emit = (target: Transform, delta: Record<string, unknown>, reason: string | null = null, usage = false) => {
     target.push(`data: ${JSON.stringify({
       id: completionId, object: 'chat.completion.chunk', created, model,
       choices: [{ index: 0, delta, finish_reason: reason }],
-      ...(usage ? { usage: { prompt_tokens: promptTokens, completion_tokens: completionTokens, total_tokens: promptTokens + completionTokens } } : {}),
+      ...(usage ? { usage: openAIUsageFromClaude(usageCounts) } : {}),
     })}\n\n`)
   }
   return jsonSseTransform((target, data) => {
@@ -666,8 +708,7 @@ export function createClaudeToOpenAIStream(model: string): Transform {
       return
     }
     if (data.type === 'message_start') {
-      promptTokens = data.message?.usage?.input_tokens || 0
-      completionTokens = data.message?.usage?.output_tokens || 0
+      usageCounts = claudeUsageCounts(data.message?.usage)
       emit(target, { role: 'assistant' })
     }
     if (data.type === 'content_block_start') {
@@ -691,7 +732,7 @@ export function createClaudeToOpenAIStream(model: string): Transform {
       }
     }
     if (data.type === 'message_delta') {
-      completionTokens = data.usage?.output_tokens ?? completionTokens
+      usageCounts = claudeUsageCounts(data.usage, usageCounts)
       emit(target, {}, data.delta?.stop_reason === 'max_tokens' ? 'length' : data.delta?.stop_reason === 'tool_use' ? 'tool_calls' : 'stop', true)
     }
     if (data.type === 'message_stop') {

@@ -9,6 +9,19 @@ import { Account, AppConfig, EffectiveModel, Provider, LoadBalanceStrategy, Upst
 import { AccountSelection } from './types'
 import { storeManager } from '../store/store'
 import { findModelMapping } from '../../shared/modelMapping'
+import { join } from 'node:path'
+import { AccountHealth } from './accountHealth'
+import type { FailureInfo } from './failureClass'
+
+/** Cooldowns are kept next to the other application data, unless running under `node --test`. */
+function defaultHealthPath(): string | undefined {
+  if (process.env.NODE_TEST_CONTEXT) return undefined
+  const store = storeManager as { getStorePath?: () => string }
+  return typeof store.getStorePath === 'function' ? join(store.getStorePath(), 'account-health.json') : undefined
+}
+
+/** Soft failures counted toward the quarantine threshold, as before failures were classified. */
+const SOFT_FAILURE: FailureInfo = { kind: 'server', scope: 'account', retryable: true, hard: false }
 
 /**
  * One consistent read of routing state. Selecting an account touches every provider, its models
@@ -43,41 +56,65 @@ export function createRoutingSnapshot(): RoutingSnapshot {
  */
 export class LoadBalancer {
   private roundRobinIndex: Map<string, number> = new Map()
-  private failedAccounts: Map<string, { count: number; lastFailTime: number }> = new Map()
-  private static readonly FAIL_THRESHOLD = 3
-  private static readonly RECOVERY_TIME = 60000 // 1 minute
+  readonly health: AccountHealth
 
-  /**
-   * Mark account as failed
-   */
-  markAccountFailed(accountId: string, quarantine = false): void {
-    const current = this.failedAccounts.get(accountId) || { count: 0, lastFailTime: 0 }
-    this.failedAccounts.set(accountId, {
-      count: quarantine ? LoadBalancer.FAIL_THRESHOLD : current.count + 1,
-      lastFailTime: Date.now(),
-    })
+  constructor(options: { health?: AccountHealth } = {}) {
+    this.health = options.health ?? new AccountHealth({ persistPath: defaultHealthPath() })
   }
 
   /**
-   * Clear account failure status
+   * Mark account as failed. Without `info` the failure is soft and counts toward the quarantine
+   * threshold; `quarantine` reaches the threshold at once (an unreachable Ollama node).
+   * `model` is the provider's actual model, used when `info` rests only that model.
    */
-  clearAccountFailure(accountId: string): void {
-    this.failedAccounts.delete(accountId)
+  markAccountFailed(accountId: string, quarantine = false, model?: string, info: FailureInfo = SOFT_FAILURE): void {
+    this.health.markFailure(accountId, model, info, quarantine)
   }
 
   /**
-   * Check if account is in failure state
+   * Clear account failure status. With `model`, a model-specific rest of other models is kept.
+   * With `startedAt` (when the successful attempt began), failures recorded after it, by concurrent
+   * requests, are kept.
+   */
+  clearAccountFailure(accountId: string, model?: string, startedAt?: number): void {
+    this.health.markSuccess(accountId, model, startedAt)
+  }
+
+  /**
+   * Clear every cooldown of the account, including model-specific and persisted hard rests.
+   * For user actions that fix the account; a request success uses clearAccountFailure instead.
+   */
+  clearAccountCooldowns(accountId: string): void {
+    this.health.clearAccount(accountId)
+  }
+
+  /**
+   * Check if account is in (soft) failure state
    */
   private isAccountInFailure(accountId: string): boolean {
-    const failure = this.failedAccounts.get(accountId)
-    if (!failure) return false
+    return this.health.isSoftResting(accountId)
+  }
 
-    if (Date.now() - failure.lastFailTime > LoadBalancer.RECOVERY_TIME) {
-      this.failedAccounts.delete(accountId)
-      return false
-    }
+  private isHardResting(candidate: AccountSelection): boolean {
+    return this.health.isHardResting(candidate.account.id, candidate.actualModel)
+  }
 
-    return failure.count >= LoadBalancer.FAIL_THRESHOLD
+  /**
+   * When every candidate for the model is resting hard, the earliest time one of them recovers.
+   * Undefined when a candidate is usable now or no candidate exists at all.
+   */
+  hardRestingRecovery(
+    model: string,
+    preferredProviderId?: string,
+    upstreamKind?: UpstreamKind,
+    excludedAccountIds: readonly string[] = [],
+  ): number | undefined {
+    const candidates = this.getAvailableAccounts(createRoutingSnapshot(), model, preferredProviderId, false, upstreamKind)
+      .filter(candidate => !excludedAccountIds.includes(candidate.account.id))
+    if (!candidates.length) return undefined
+    const times = candidates.map(candidate => this.health.hardUntil(candidate.account.id, candidate.actualModel))
+    if (times.some(time => time === undefined)) return undefined
+    return Math.min(...(times as number[]))
   }
 
   /**
@@ -98,8 +135,10 @@ export class LoadBalancer {
   ): AccountSelection | null {
     // Quarantined accounts are not pre-excluded: when every account is quarantined, the
     // least-failed one is still tried instead of failing the request outright.
+    // Hard rests (credentials, balance, quota, a missing model) are excluded outright, judged by
+    // each candidate's own actual model.
     const available = this.getAvailableAccounts(createRoutingSnapshot(), model, preferredProviderId, false, upstreamKind, true)
-      .filter(candidate => !excludedAccountIds.includes(candidate.account.id))
+      .filter(candidate => !excludedAccountIds.includes(candidate.account.id) && !this.isHardResting(candidate))
     const healthy = available.filter(candidate => !this.isAccountInFailure(candidate.account.id))
     // Prefer healthy nodes in every strategy. If there is only one node, allow an
     // explicit retry instead of making a recovered node inaccessible for a minute.
@@ -295,20 +334,14 @@ export class LoadBalancer {
     }
 
     const sortedCandidates = [...candidates].sort((a, b) => {
-      const failureA = this.failedAccounts.get(a.account.id)
-      const failureB = this.failedAccounts.get(b.account.id)
-
-      const countA = failureA ? failureA.count : 0
-      const countB = failureB ? failureB.count : 0
+      const countA = this.health.failureCount(a.account.id)
+      const countB = this.health.failureCount(b.account.id)
 
       if (countA !== countB) {
         return countA - countB
       }
 
-      const timeA = failureA ? failureA.lastFailTime : 0
-      const timeB = failureB ? failureB.lastFailTime : 0
-
-      return timeA - timeB
+      return this.health.lastFailureAt(a.account.id) - this.health.lastFailureAt(b.account.id)
     })
 
     return sortedCandidates[0]

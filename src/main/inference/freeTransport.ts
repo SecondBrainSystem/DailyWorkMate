@@ -1,4 +1,4 @@
-import { Readable } from 'node:stream'
+import { pipeline, Readable, type Transform } from 'node:stream'
 import { createParser } from 'eventsource-parser'
 import type { ChatCompletionRequest, ForwardResult } from '../proxy/types'
 import { readBoundedJson, waitForKiloOperation } from './kiloModels'
@@ -41,10 +41,69 @@ function normalized(payload: any, model: string, label: string) {
   }) : [] }
 }
 
+/**
+ * Upstream bytes → `createTransform()` → OpenAI Chat SSE for `packets()`.
+ * Raw upstream bytes count as activity, so pings or unsummarised reasoning that the transform
+ * turns into nothing never trip the idle timeout. An empty body or one that starts with `{`
+ * (an error answered as JSON) passes through untouched, so `packets()` reports it as before.
+ */
+function convertedBody(body: ReadableStream<Uint8Array>, createTransform: () => Transform,
+  activity: () => void, label: string): ReadableStream<Uint8Array> {
+  const reader = body.getReader()
+  let upstreamFailed = false
+  const upstream = (async function* () {
+    try {
+      for (;;) {
+        const next = await reader.read()
+        if (next.done) return
+        if (next.value?.length) { activity(); yield next.value }
+      }
+    } catch (error) { upstreamFailed = true; throw error }
+  })()
+  const output = (async function* (): AsyncGenerator<Uint8Array> {
+    try {
+      const decoder = new TextDecoder(), head: Uint8Array[] = []
+      let text = ''
+      while (!text.trim() && text.length <= MAX_EVENT) {
+        const next = await upstream.next()
+        if (next.done) break
+        head.push(next.value)
+        text += decoder.decode(next.value, { stream: true })
+      }
+      if (!text.trim() || text.trimStart().startsWith('{')) { yield* head; yield* upstream; return }
+      // Errors reach this loop through the destroyed transform, so the pipeline callback has nothing left to report.
+      const converted = pipeline(Readable.from((async function* () { yield* head; yield* upstream })()), createTransform(), () => {})
+      try {
+        for await (const chunk of converted) yield chunk
+      } catch (error) {
+        if (upstreamFailed) throw error
+        const detail = error instanceof Error ? error.message : String(error)
+        throw new FreeTransportError(`${label} 响应格式无效或在完成前中断，请重试。 / ${label} response was malformed or ended before completion (${detail}). Retry.`)
+      }
+    } finally {
+      // The converted reply can end before the upstream does (an open keep-alive connection);
+      // release it here, since cancelling this body after it closed never reaches `cancel` below.
+      // A failed upstream rejects with the error that is already propagating, so that is not reported twice.
+      await reader.cancel().catch(() => undefined)
+    }
+  })()
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const next = await output.next()
+      if (next.done) controller.close()
+      else controller.enqueue(next.value)
+    },
+    async cancel(reason) {
+      // Settle a pending upstream read first, so the generator below can finish.
+      try { await reader.cancel(reason) } finally { await output.return(undefined) }
+    },
+  })
+}
+
 /** Inspect bytes instead of Content-Type: Kilo occasionally labels SSE as JSON. */
-async function* packets(response: Response, model: string, activity: () => void, label: string): AsyncGenerator<any> {
-  if (!response.body) throw new FreeTransportError(`Empty ${label} response`)
-  const reader = response.body.getReader(), decoder = new TextDecoder()
+async function* packets(body: ReadableStream<Uint8Array> | null, model: string, activity: () => void, label: string): AsyncGenerator<any> {
+  if (!body) throw new FreeTransportError(`Empty ${label} response`)
+  const reader = body.getReader(), decoder = new TextDecoder()
   let mode = '', head = '', finished = false, receivedFinish = false, receivedOutput = false, eventSize = 0
   let pending: string[] = []
   const parser = createParser({ onEvent: event => { pending.push(event.data); eventSize = 0 } })
@@ -102,6 +161,12 @@ export interface FreeChatWire {
   url: string
   headers: Record<string, string>
   body: Record<string, unknown>
+  /**
+   * Converts the upstream's raw bytes into OpenAI Chat SSE before `packets()` parses them,
+   * for upstreams that speak another protocol (Anthropic Messages, OpenAI Responses).
+   * Called once per request; `transformPacket` and `finalize` then see Chat chunks.
+   */
+  responseTransform?: () => Transform
   transformPacket?: (packet: any) => any
   finalize?: () => void
 }
@@ -136,8 +201,9 @@ export async function forwardFreeChat(request: ChatCompletionRequest,
       cleanup()
       return { success: false, status: response.status, error: message, errorCode: code + '_upstream_error', ...(retryAfterMs > 0 && Number.isFinite(retryAfterMs) ? { retryAfterMs } : {}) }
     }
+    const body = wire.responseTransform && response.body ? convertedBody(response.body, wire.responseTransform, reset, label) : response.body
     const streamPackets = (async function* () {
-      for await (const packet of packets(response, request.model, reset, label)) yield wire.transformPacket ? wire.transformPacket(packet) : packet
+      for await (const packet of packets(body, request.model, reset, label)) yield wire.transformPacket ? wire.transformPacket(packet) : packet
       wire.finalize?.()
     })()
     if (request.stream) {

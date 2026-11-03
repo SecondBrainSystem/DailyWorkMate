@@ -140,7 +140,11 @@ app.whenReady().then(async () => {
   while (!/UI中文输入成功/.test((await manager.command('poll', { id: psId, cursor: 0 })).data)) { if (Date.now() > end) throw new Error('Terminal keyboard input did not reach PowerShell'); await sleep(150) }
   await checkFocusMode('terminal')
   assert.equal((await manager.command('state')).sessions.find(item => item.id === psId).createdAt, state.sessions.find(item => item.id === psId).createdAt, 'fullscreen keeps the original shell session')
+  // The previous exit may still be settling (the toggle ignores clicks meanwhile); enter only once it has, and switch
+  // views after fullscreen has started, since this step checks that switching keeps it.
+  await wait(`document.querySelector('[aria-label="Enter focus mode"]')?.getAttribute('aria-busy') === 'false'`, 'focus mode change settled')
   await click(`document.querySelector('[aria-label="Enter focus mode"]')`)
+  await wait(`document.fullscreenElement === document.documentElement && !!document.querySelector('.is-focus-mode')`, 'terminal focus mode again')
   await click(button('Work'))
   assert.equal(await js(`!!document.fullscreenElement && !!document.querySelector('.is-focus-mode')`), true, 'switching between Work and Terminal preserves focus mode')
   await click(button('Terminal'))

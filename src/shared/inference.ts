@@ -26,3 +26,9 @@ export interface InternalInferenceAPI {
   onData(callback: (event: InternalInferenceEvent) => void): () => void
   cancel(id: string): Promise<void>
 }
+
+/** Request headers the internal inference service accepts; anything else is rejected. */
+export const INTERNAL_INFERENCE_HEADERS: readonly string[] = [
+  'content-type', 'x-enable-thinking', 'x-enable-vision', 'x-reasoning-effort',
+  'x-web-search', 'x-deep-research', 'x-dailyworkmate-model-selection', 'x-opencode-session', 'x-refresh-free-models',
+]

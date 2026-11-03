@@ -63,7 +63,8 @@ async function screenshot(name) {
 }
 const ready = `!!document.querySelector('[data-companion-ready="true"]')`
 const speechSwitch = `document.querySelector('[role="switch"][aria-label="Read replies aloud"]')`
-const openFolders = `document.querySelector('[aria-label="Folder access"]')`
+// Folder access: the workspace chip's manage button in Chat, the header button in Work and Terminal.
+const openFolders = `(document.querySelector('.companion-chat-context [data-workspace-manage]') || document.querySelector('[aria-label="Folder access"]'))`
 const visibleState = `document.querySelector('.companion-terminal:not([hidden]) .companion-terminal-state')?.textContent`
 const chatIdle = `document.querySelector('.companion-messages')?.getAttribute('aria-busy') === 'false'`
 async function installSpeechMock() {

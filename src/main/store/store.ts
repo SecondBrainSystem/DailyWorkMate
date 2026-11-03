@@ -15,7 +15,7 @@ import { localDateKey } from '../../shared/localDate'
 import { MIN_USAGE_HISTORY_DAYS, usageHistoryStart } from '../../shared/usageHistory'
 import { redactSecrets } from '../../shared/redaction'
 import { readFileSync, existsSync } from 'node:fs'
-import { homedir } from 'os'
+import { dataDirectory } from '../dataDirectory'
 import { join } from 'path'
 import {
   StoreSchema,
@@ -55,7 +55,9 @@ import { AppLogManager } from '../appLogs/manager'
 import type { AppLogFilter } from '../appLogs/types'
 import { networkExposureError } from '../../shared/proxyListeners'
 import { cachedStore } from './cachedStore'
+import { statisticsFile, type StatisticsStorage } from './statisticsFile'
 import { providerFromBuiltin, refreshBuiltinProvider } from '../providers/builtin/index.ts'
+import { migrateApiProvider } from '../providers/apiProviders.ts'
 
 // Dynamically import electron-store (ESM module)
 let Store: any = null
@@ -75,6 +77,22 @@ const OTHER_MODELS_KEY = 'other'
 function statModelKey(usage: Record<string, number>, model: string): string {
   const key = model.slice(0, 200)
   return key in usage || Object.keys(usage).length < MAX_STAT_MODEL_KEYS ? key : OTHER_MODELS_KEY
+}
+
+/** What data.json keeps once statistics moved to statistics.json; `lastUpdated: 0` marks it as moved. */
+const MOVED_STATISTICS: PersistentStatistics = { ...DEFAULT_STATISTICS, lastUpdated: 0 }
+
+function normalizeStatistics(stored: PersistentStatistics): PersistentStatistics {
+  return {
+    ...DEFAULT_STATISTICS,
+    ...stored,
+    dailyStatsAvailableFrom: usageHistoryStart(stored.dailyStatsAvailableFrom) || localDateKey(),
+    modelUsage: stored.modelUsage || {},
+    modelTokenUsage: stored.modelTokenUsage || {},
+    providerUsage: stored.providerUsage || {},
+    accountUsage: stored.accountUsage || {},
+    dailyStats: stored.dailyStats || {},
+  }
 }
 
 function emptyDailyStatistics(date: string): DailyStatistics {
@@ -102,7 +120,14 @@ export class StoreManager {
   // Every store write re-encrypts (PBKDF2) and rewrites the whole file on the main thread, so
   // per-request counters live in memory and reach disk in one write at most every USAGE_FLUSH_MS.
   private pendingAccountUsage: ReadonlyMap<string, PendingAccountUsage> = new Map()
-  private pendingStatistics?: PersistentStatistics
+  private statisticsStorage?: StatisticsStorage
+  /** Current statistics, unsaved counters included. Always replaced, never mutated, so reads need no copy. */
+  private statistics: PersistentStatistics = DEFAULT_STATISTICS
+  private statisticsDirty = false
+  /** Why statistics.json could not be read or written at startup; reported once the app log is ready. */
+  private statisticsLoadWarning?: string
+  /** A later save failed and the app log already says so; cleared by the next successful save. */
+  private statisticsSaveFailureReported = false
   private usageTimer?: NodeJS.Timeout
   private static readonly USAGE_FLUSH_MS = 2000
   private configMemo?: { version: number; config: AppConfig }
@@ -175,7 +200,7 @@ export class StoreManager {
     this.usageTimer.unref?.()
   }
 
-  /** Persist buffered account counters and statistics in at most two writes. */
+  /** Persist buffered account counters and statistics in at most two writes (data.json and statistics.json). */
   flushUsage(): void {
     clearTimeout(this.usageTimer); this.usageTimer = undefined
     if (!this.store) return
@@ -188,10 +213,117 @@ export class StoreManager {
         ? { ...this.applyPendingUsage(normalizeAccountDailyUsage(account, now), pending.get(account.id)), updatedAt: now }
         : account))
     }
-    if (this.pendingStatistics) {
-      const statistics = this.withoutExpiredDailyStats(this.pendingStatistics)
-      this.pendingStatistics = undefined
-      this.store.set('statistics', statistics)
+    if (this.statisticsDirty && this.statisticsStorage) {
+      const statistics = this.withoutExpiredDailyStats(this.statistics)
+      // Saved first: a failed write keeps the counters pending for the next flush.
+      if (this.saveStatistics(statistics)) {
+        this.statistics = statistics
+        this.statisticsDirty = false
+      }
+    }
+  }
+
+  /**
+   * Write statistics.json. A failure (disk full, read-only folder, a scanner holding the file) must
+   * not fail the account update, request or export that happened to flush: it is logged to the
+   * console every time and to the app log once until a save succeeds again. Returns whether it saved.
+   */
+  private saveStatistics(statistics: PersistentStatistics): boolean {
+    try {
+      this.statisticsStorage!.save(statistics)
+      this.statisticsSaveFailureReported = false
+      return true
+    } catch (error) {
+      console.error('[Store] Failed to save usage statistics; they are kept in memory and saved again later:', error)
+      if (!this.statisticsSaveFailureReported) {
+        this.statisticsSaveFailureReported = true
+        const reason = error instanceof Error ? error.message : String(error)
+        try {
+          this.addLog('warn', `用量统计保存失败，统计保留在内存中，稍后会再次保存 / Usage statistics could not be saved; they are kept in memory and will be saved again later (${reason})`)
+        } catch (logError) {
+          console.error('[Store] Failed to record the usage statistics save failure in the app log:', logError)
+        }
+      }
+      return false
+    }
+  }
+
+  /**
+   * Load statistics from their own file. Older versions kept them in the encrypted data.json: the
+   * first start moves them, saving the new file before dropping the old copy. A crash in between
+   * leaves both, and the new file wins.
+   */
+  private attachStatistics(storage: StatisticsStorage): void {
+    const legacy = this.store!.get('statistics') as PersistentStatistics | undefined
+    let saved: PersistentStatistics | undefined
+    try {
+      saved = storage.load()
+    } catch (error) {
+      this.attachUnreadableStatistics(legacy, error)
+      return
+    }
+    this.statisticsLoadWarning = undefined
+    this.statisticsSaveFailureReported = false
+    this.statisticsStorage = storage
+    this.statistics = normalizeStatistics(saved ?? legacy ?? DEFAULT_STATISTICS)
+    this.statisticsDirty = false
+    // Legacy files cannot prove whether absent dates were idle or already pruned. Preserve every
+    // retained day, and record zero-usage coverage prospectively, once.
+    if (!saved || saved.dailyStatsAvailableFrom !== this.statistics.dailyStatsAvailableFrom) {
+      try {
+        storage.save(this.statistics)
+      } catch (error) {
+        // data.json keeps its copy: without a saved statistics.json, dropping it would lose the history.
+        this.detachUnwritableStatistics(error)
+        return
+      }
+    }
+    if (legacy && legacy.lastUpdated !== MOVED_STATISTICS.lastUpdated) this.store!.set('statistics', MOVED_STATISTICS)
+  }
+
+  /**
+   * statistics.json could not be written at startup (read-only folder, disk full, a scanner removing
+   * the temporary file). Like an unreadable file, this must not stop the app: this run counts in
+   * memory and does not try to write statistics.json again; the next start tries anew.
+   */
+  private detachUnwritableStatistics(error: unknown): void {
+    const reason = error instanceof Error ? error.message : String(error)
+    console.error('[Store] Usage statistics could not be saved at startup; this run will not save them:', error)
+    this.statisticsLoadWarning = `统计文件暂时无法写入，本次运行不保存用量统计，下次启动会再尝试 / The usage statistics file cannot be written right now; usage statistics will not be saved during this run and saving will be tried again on next start (${reason})`
+    this.statisticsStorage = {
+      load: () => undefined,
+      // Deliberately skipped for this run: the write already failed once. Reported at startup.
+      save: () => {},
+    }
+  }
+
+  /**
+   * statistics.json exists but could not be read (for example locked by a virus scanner or sync tool).
+   * That is not proof the file is bad, and statistics must not stop the app from starting. This run
+   * counts in memory from data.json's copy (or defaults) and never writes statistics.json or the
+   * data.json placeholder, so the real file is read again on the next start.
+   */
+  private attachUnreadableStatistics(legacy: PersistentStatistics | undefined, error: unknown): void {
+    const reason = error instanceof Error ? error.message : String(error)
+    console.error('[Store] Usage statistics could not be read; this run will not save them:', error)
+    this.statisticsLoadWarning = `统计文件暂时无法读取，本次运行不保存用量统计，下次启动会再读取 / The usage statistics file cannot be read right now; usage statistics will not be saved during this run and will be read again on next start (${reason})`
+    this.statisticsStorage = {
+      load: () => undefined,
+      // Deliberately skipped: writing now would replace the unread statistics. Reported at startup.
+      save: () => {},
+    }
+    this.statistics = normalizeStatistics(legacy ?? DEFAULT_STATISTICS)
+    this.statisticsDirty = false
+  }
+
+  /** Report a startup statistics read failure in the app log, which only exists after attachStatistics. */
+  private reportStatisticsLoadWarning(): void {
+    const warning = this.statisticsLoadWarning
+    if (!warning) return
+    try {
+      this.addLog('warn', warning)
+    } catch (error) {
+      console.error('[Store] Failed to record the usage statistics warning in the app log:', error)
     }
   }
 
@@ -258,19 +390,14 @@ export class StoreManager {
         encryptionKey: this.getEncryptionKey(),
       }))
 
-      // Legacy files cannot prove whether absent dates were idle or already pruned.
-      // Preserve every retained day, and record zero-usage coverage prospectively.
-      const statistics = this.store.get('statistics') || DEFAULT_STATISTICS
-      if (!usageHistoryStart(statistics.dailyStatsAvailableFrom)) {
-        this.store.set('statistics', { ...statistics, dailyStatsAvailableFrom: localDateKey() })
-      }
-
+      this.attachStatistics(statisticsFile(join(storagePath, 'statistics.json')))
       await this.initializeAppLogManager(storagePath)
       await this.initializeRequestLogManager(storagePath)
       this.initializeDefaultModelMappings()
       await this.initializeDefaultProviders()
       this.isInitialized = true
       this.initializationError = null
+      this.reportStatisticsLoadWarning()
     } catch (error) {
       console.error('[Store] Failed to initialize storage:', error)
       this.initializationError = error instanceof Error ? error : new Error(String(error))
@@ -309,7 +436,7 @@ export class StoreManager {
    * Storage path: ~/.dailyworkmate/
    */
   private getStoragePath(): string {
-    return join(homedir(), '.dailyworkmate')
+    return dataDirectory()
   }
 
   /**
@@ -338,7 +465,7 @@ export class StoreManager {
       requestLogs: [],
       systemPrompts: [],
       sessions: [],
-      statistics: DEFAULT_STATISTICS,
+      statistics: MOVED_STATISTICS,
       userModelOverrides: DEFAULT_USER_MODEL_OVERRIDES,
     }
   }
@@ -464,13 +591,21 @@ export class StoreManager {
           return refreshBuiltinProvider(p, builtinConfig)
         }
       }
+      if (p.upstreamKind === 'api') {
+        // Saved before preset regions existed: fill in the region and its Anthropic / Responses addresses.
+        const migration = migrateApiProvider(p)
+        return migration ? { ...p, ...migration } : p
+      }
       return p
     })
-    
+
     if (userModelOverridesChanged) {
       this.store?.set('userModelOverrides', userModelOverrides)
     }
-    this.store?.set('providers', updatedProviders)
+    // Every write re-encrypts and rewrites data.json, so an unchanged provider list is not written back.
+    if (JSON.stringify(updatedProviders) !== JSON.stringify(providers)) {
+      this.store?.set('providers', updatedProviders)
+    }
   }
 
   /**
@@ -1126,7 +1261,7 @@ export class StoreManager {
    */
   getRequestLogTrend(days: number = 7): { date: string; total: number; success: number; error: number; avgLatency: number }[] {
     this.ensureInitialized()
-    const stats = this.getStatistics()
+    const stats = this.statistics
     const count = Number.isFinite(days) ? Math.max(1, Math.min(365, Math.floor(days))) : 7
     return Array.from({ length: count }, (_, i) => {
       const date = new Date(); date.setDate(date.getDate() - (count - 1 - i)); const key = localDateKey(date)
@@ -1142,17 +1277,8 @@ export class StoreManager {
    */
   getStatistics(): PersistentStatistics {
     this.ensureInitialized()
-    const stored = this.pendingStatistics ? structuredClone(this.pendingStatistics) : this.store!.get('statistics') || DEFAULT_STATISTICS
-    return {
-      ...DEFAULT_STATISTICS,
-      ...stored,
-      dailyStatsAvailableFrom: usageHistoryStart(stored.dailyStatsAvailableFrom) || localDateKey(),
-      modelUsage: { ...(stored.modelUsage || {}) },
-      modelTokenUsage: { ...(stored.modelTokenUsage || {}) },
-      providerUsage: { ...(stored.providerUsage || {}) },
-      accountUsage: { ...(stored.accountUsage || {}) },
-      dailyStats: { ...(stored.dailyStats || {}) },
-    }
+    // The one copy: callers may keep or change it. Internal readers use the shared value directly.
+    return structuredClone(this.statistics)
   }
 
   /**
@@ -1160,19 +1286,15 @@ export class StoreManager {
    */
   updateStatistics(updates: Partial<PersistentStatistics>): PersistentStatistics {
     this.ensureInitialized()
+    this.statistics = { ...this.statistics, ...updates, lastUpdated: Date.now() }
+    this.statisticsDirty = true
     this.flushUsage()
-    const currentStats = this.store!.get('statistics') || DEFAULT_STATISTICS
-    const newStats = {
-      ...currentStats,
-      ...updates,
-      lastUpdated: Date.now(),
-    }
-    this.store!.set('statistics', newStats)
-    return newStats
+    return structuredClone(this.statistics)
   }
 
   /**
-   * Record Request in Statistics
+   * Record Request in Statistics. Runs for every request: it builds the next value from the current
+   * one without copying unchanged history, and reaches disk with the next usage flush.
    */
   recordRequestInStats(
     success: boolean,
@@ -1180,23 +1302,24 @@ export class StoreManager {
     model?: string,
     providerId?: string,
     accountId?: string
-  ): PersistentStatistics {
+  ): void {
     this.ensureInitialized()
-    const stats = this.getStatistics()
+    const stats = this.statistics
     const today = localDateKey()
     const increment = (usage: Record<string, number>, key: string) => ({ ...usage, [key]: (usage[key] || 0) + 1 })
     const existingDay: DailyStatistics = stats.dailyStats[today] || emptyDailyStatistics(today)
     const dayModelUsage = existingDay.modelUsage || {}
+    const dayProviderUsage = existingDay.providerUsage || {}
     const day: DailyStatistics = {
       ...existingDay,
       totalRequests: existingDay.totalRequests + 1,
       successRequests: existingDay.successRequests + (success ? 1 : 0),
       failedRequests: existingDay.failedRequests + (success ? 0 : 1),
       totalLatency: existingDay.totalLatency + (success ? latency : 0),
-      modelUsage: model ? increment(dayModelUsage, statModelKey(dayModelUsage, model)) : { ...dayModelUsage },
-      providerUsage: providerId ? increment(existingDay.providerUsage || {}, providerId) : { ...(existingDay.providerUsage || {}) },
+      modelUsage: model ? increment(dayModelUsage, statModelKey(dayModelUsage, model)) : dayModelUsage,
+      providerUsage: providerId ? increment(dayProviderUsage, providerId) : dayProviderUsage,
     }
-    const newStats: PersistentStatistics = {
+    this.statistics = {
       ...stats,
       totalRequests: stats.totalRequests + 1,
       successRequests: success ? stats.successRequests + 1 : stats.successRequests,
@@ -1208,20 +1331,19 @@ export class StoreManager {
       accountUsage: accountId ? increment(stats.accountUsage, accountId) : stats.accountUsage,
       dailyStats: { ...stats.dailyStats, [today]: day },
     }
-    this.pendingStatistics = newStats
+    this.statisticsDirty = true
     this.scheduleUsageFlush()
-    return structuredClone(newStats)
   }
 
   /**
    * Record token usage after a response body or stream has completed.
    */
-  recordTokenUsage(model: string, totalTokens: number): PersistentStatistics {
+  recordTokenUsage(model: string, totalTokens: number): void {
     this.ensureInitialized()
     const tokens = Number.isFinite(totalTokens) ? Math.max(0, Math.floor(totalTokens)) : 0
-    if (!model || tokens === 0) return this.getStatistics()
+    if (!model || tokens === 0) return
 
-    const stats = this.getStatistics()
+    const stats = this.statistics
     const today = localDateKey()
     const existingDay = stats.dailyStats[today] || emptyDailyStatistics(today)
     const dayTokens = existingDay.modelTokenUsage || {}
@@ -1230,21 +1352,20 @@ export class StoreManager {
     const totalKey = statModelKey(totalModelTokens, model)
     const day: DailyStatistics = {
       ...existingDay,
-      modelUsage: { ...(existingDay.modelUsage || {}) },
+      modelUsage: existingDay.modelUsage || {},
       totalTokens: (existingDay.totalTokens || 0) + tokens,
       modelTokenUsage: { ...dayTokens, [dayKey]: (dayTokens[dayKey] || 0) + tokens },
-      providerUsage: { ...(existingDay.providerUsage || {}) },
+      providerUsage: existingDay.providerUsage || {},
     }
-    const next: PersistentStatistics = {
+    this.statistics = {
       ...stats,
       totalTokens: (stats.totalTokens || 0) + tokens,
       modelTokenUsage: { ...totalModelTokens, [totalKey]: (totalModelTokens[totalKey] || 0) + tokens },
       dailyStats: { ...stats.dailyStats, [today]: day },
       lastUpdated: Date.now(),
     }
-    this.pendingStatistics = next
+    this.statisticsDirty = true
     this.scheduleUsageFlush()
-    return structuredClone(next)
   }
 
   /**
@@ -1252,7 +1373,7 @@ export class StoreManager {
    */
   getTodayStatistics(): DailyStatistics {
     this.ensureInitialized()
-    const stats = this.getStatistics()
+    const stats = this.statistics
     const today = localDateKey()
     const day = stats.dailyStats[today]
     return day ? {
@@ -1280,10 +1401,10 @@ export class StoreManager {
   cleanOldDailyStats(): void {
     this.ensureInitialized()
     this.flushUsage()
-    const stats = this.store!.get('statistics') || DEFAULT_STATISTICS
+    const stats = this.statistics
     const filtered = this.withoutExpiredDailyStats(stats)
     if (filtered.dailyStatsAvailableFrom !== stats.dailyStatsAvailableFrom || Object.keys(filtered.dailyStats).length !== Object.keys(stats.dailyStats || {}).length) {
-      this.store!.set('statistics', filtered)
+      if (this.saveStatistics(filtered)) this.statistics = filtered
     }
   }
 
@@ -1833,12 +1954,13 @@ export class StoreManager {
     this.ensureInitialized()
     clearTimeout(this.usageTimer); this.usageTimer = undefined
     this.pendingAccountUsage = new Map()
-    this.pendingStatistics = undefined
     this.decryptedValues = new Map()
     this.appLogManager?.clearLogs()
     this.appLogManager?.flushSync()
     this.store!.clear()
-    this.store!.set('statistics', { ...DEFAULT_STATISTICS, dailyStatsAvailableFrom: localDateKey() })
+    this.statistics = normalizeStatistics({ ...DEFAULT_STATISTICS, lastUpdated: Date.now(), dailyStatsAvailableFrom: localDateKey() })
+    // A failed save leaves the cleared statistics pending, so the next flush writes them.
+    this.statisticsDirty = Boolean(this.statisticsStorage) && !this.saveStatistics(this.statistics)
     this.resetConfig()
     this.requestLogManager?.clearRequestLogs()
     this.requestLogManager?.flushSync()
@@ -1861,7 +1983,7 @@ export class StoreManager {
     const requestLogs = this.getRequestLogManager().exportRequestLogs()
     const systemPrompts = this.store!.get('systemPrompts') || []
     const sessions = this.store!.get('sessions') || []
-    const statistics = this.store!.get('statistics') || DEFAULT_STATISTICS
+    const statistics = structuredClone(this.statistics)
     const userModelOverrides = this.store!.get('userModelOverrides') || DEFAULT_USER_MODEL_OVERRIDES
     
     return {

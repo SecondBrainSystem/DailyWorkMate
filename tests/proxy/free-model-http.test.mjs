@@ -200,7 +200,7 @@ test('HTTP disconnect cancels either upstream and releases active request counte
 })
 
 test('OpenCode protocols not yet adapted for public chat are hidden and explicitly rejected', async t => {
-  const future = { ...models[1], id: 'opencode-free/future', apiModel: 'future', protocol: 'responses' }
+  const future = { ...models[1], id: 'opencode-free/future', apiModel: 'future', protocol: 'systemone' }
   t.mock.method(proxy.api.OpenCodeFreeModelCatalogue.prototype, 'get', async () => ({ models: [models[1], future], stale: false, updatedAt: 1000 }))
   assert.ok(!(await (await call('/v1/models')).json()).data.some(m => m.id === future.id))
   assert.equal((await call('/v1/chat/completions', request(future, false))).status, 400)

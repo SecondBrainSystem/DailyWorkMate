@@ -1,5 +1,4 @@
 import { useTranslation } from 'react-i18next'
-import { Card, CardContent, CardHeading } from '@/components/ui/card'
 import { cn } from '@/lib/utils'
 import { History, ChevronRight } from 'lucide-react'
 
@@ -98,27 +97,27 @@ export function RecentActivity({
   }
 
   return (
-    <Card className={cn('flex h-full flex-col', className)}>
-      <CardHeading icon={History} title={t('dashboard.recentActivity')} />
-      <CardContent className="min-h-0 flex-1">
+    <section className={cn('usage-panel usage-feed', className)} aria-label={t('dashboard.recentActivity')}>
+      <div className="usage-panel-heading"><h2><History aria-hidden="true" />{t('dashboard.recentActivity')}</h2><span className="usage-feed-count">{visibleActivities.length}</span></div>
+      <div className="min-h-0 flex-1">
         {activities.length === 0 ? (
           <div className="flex h-32 items-center justify-center rounded-xl border border-dashed text-sm text-muted-foreground">
             {t('dashboard.noActivity')}
           </div>
         ) : (
-          <ul className="max-h-[26rem] space-y-2 overflow-y-auto pr-1">
+          <ul className="usage-request-list">
             {visibleActivities.map((item) => (
               <li key={item.id}>
                 {onItemClick ? (
                   <button
                     type="button"
                     onClick={() => onItemClick(item)}
-                    className="block w-full rounded-lg border border-border/70 px-3 py-2.5 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+                    className="usage-request-row"
                   >
                     {renderBody(item)}
                   </button>
                 ) : (
-                  <div className="rounded-lg border border-border/70 px-3 py-2.5">
+                  <div className="usage-request-row">
                     {renderBody(item)}
                   </div>
                 )}
@@ -126,7 +125,7 @@ export function RecentActivity({
             ))}
           </ul>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </section>
   )
 }

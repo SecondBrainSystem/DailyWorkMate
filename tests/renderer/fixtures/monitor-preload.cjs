@@ -14,7 +14,9 @@ const days=Array.from({length:100},(_,i)=>{
   const totalTokens=Object.values(modelTokenUsage).reduce((a,b)=>a+b,0)
   return {date:key,totalTokens,modelTokenUsage,totalRequests:totalTokens?28:0,successRequests:totalTokens?26:0,failedRequests:totalTokens?2:0,totalLatency:totalTokens?26*1250:0,modelUsage:Object.fromEntries(names.map((name,index)=>[name,totalTokens?7-index:0]))}
 })
-const logs=Array.from({length:7},(_,i)=>({id:'qa-request-'+i,timestamp:Date.now()-i*120000,status:i===2?'error':'success',statusCode:i===2?429:200,model:names[i],latency:1200+i*250,providerName:i%2?'Ollama':'API',method:'POST',url:'/v1/chat/completions',responseStatus:200,isStream:true,userInput:'QA request'}))
+const logs=Array.from({length:7},(_,i)=>({id:'qa-request-'+i,timestamp:Date.now()-i*120000,status:i===2?'error':'success',statusCode:i===2?429:200,model:names[i],latency:1200+i*250,providerName:i%2?'Ollama':'API',method:'POST',url:'/v1/chat/completions',responseStatus:200,isStream:true,userInput:'QA request',
+  // WP14: the newest log carries a usage split and a routing-group member; older ones have neither.
+  ...(i===0?{model:'group/coding',servedModel:names[0],actualModel:names[0],usage:{input:1200,output:340,cacheRead:56000,cacheWrite:0,reasoning:120,total:57540}}:{})}))
 contextBridge.exposeInMainWorld('monitorQA',{setMode:value=>{mode=value},calls:()=>calls,total:n=>days.slice(-n).reduce((sum,day)=>sum+day.totalTokens,0)})
 contextBridge.exposeInMainWorld('electronAPI',{
   config:{get:async()=>config,update:async updates=>{config={...config,...updates};return true},onConfigChanged:subscription},

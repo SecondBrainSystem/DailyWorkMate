@@ -6,6 +6,7 @@ import { useConfirm } from '@/components/ui/confirmation-provider'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import type { TerminalPhase } from './OpenCodeTerminal'
 import { ActivityMark } from './ActivityMark'
+import { ScrollableSessionTabs } from './ScrollableSessionTabs'
 import { combineActivity, type ActivityState } from '@/lib/terminalActivity'
 // xterm loads with the first Work tab, not with the assistant page.
 const OpenCodeTerminal = lazy(() => import('./OpenCodeTerminal').then(module => ({ default: module.OpenCodeTerminal })))
@@ -58,7 +59,6 @@ export function WorkSessions({ work, snapshot, copy, visible, screenReaderMode, 
   const [rename, setRename] = useState<{ id: string; title: string } | null>(null)
   const [recentOpen, setRecentOpen] = useState(false)
   const active = work.active
-  const strip = useRef<HTMLDivElement>(null)
   const full = work.open.length >= MAX_OPEN_WORK_SESSIONS
   const workspaces = snapshot?.workspaces || []
 
@@ -74,7 +74,6 @@ export function WorkSessions({ work, snapshot, copy, visible, screenReaderMode, 
     const open = new Set(work.open.map(session => session.id))
     setMounted(current => [...current].every(id => open.has(id)) ? current : new Set([...current].filter(id => open.has(id))))
   }, [work.open])
-  useEffect(() => { if (visible) strip.current?.querySelector('.is-active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }) }, [visible, active?.id])
   // Sessions carried over from old Work conversations import their text once.
   useEffect(() => {
     for (const session of work.open) {
@@ -129,18 +128,18 @@ export function WorkSessions({ work, snapshot, copy, visible, screenReaderMode, 
     <div className="work-session-bar">
       {active && <button type="button" className="companion-icon-button" aria-label={t('companion.work.openFolder')} title={t('companion.work.openFolderTitle')} disabled={!workspaces.some(folder => folder.id === active.workspaceId)} onClick={() => { void window.electronAPI.companion.openWorkspace(active.workspaceId, active.accessScope === 'folder' ? active.relativePath : '').catch(error => onError(error instanceof Error ? error.message : String(error))) }}><FolderOpen size={16} /></button>}
       {active && <button className="companion-icon-button" aria-label={t('companion.work.rename')} title={t('companion.work.rename')} onClick={() => setRename({ id: active.id, title: active.title || '' })}><Pencil size={14} /></button>}
-      <div ref={strip} className="work-session-tabs" role="tablist" aria-label={t('companion.work.tabs')}>
+      <ScrollableSessionTabs activeId={active?.id} visible={visible} className="work-session-tabs" label={t('companion.work.tabs')}>
         {work.open.map((session, index) => {
           const info = describeWorkScope(snapshot, session)
           const selected = session.id === active?.id
-          return <div key={session.id} className={'work-session-tab' + (selected ? ' is-active' : '')}>
-            <button type="button" role="tab" aria-selected={selected} tabIndex={selected ? 0 : -1} title={info.paths.join('\n') + '\n' + session.model}
+          return <div key={session.id} className={'work-session-tab' + (selected ? ' is-active' : '')} data-session-tab>
+            <button type="button" role="tab" aria-selected={selected} tabIndex={selected ? 0 : -1} title={info.paths.join('\n') + '\n' + session.model + '\n' + engineName(session.engine) + ' · ' + accessText(copy, sessionAccess(session, info.access))}
               onClick={() => work.activate(session.id)} onKeyDown={event => {
                 if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
                 event.preventDefault()
                 const next = event.key === 'Home' ? 0 : event.key === 'End' ? work.open.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + work.open.length) % work.open.length
                 work.activate(work.open[next].id)
-                strip.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus()
+                event.currentTarget.closest('[role="tablist"]')?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus({ preventScroll: true })
               }}>
               <ActivityMark state={activity[session.id] ?? 'idle'} idle={<i className="work-session-dot" data-phase={info.missing ? 'error' : mounted.has(session.id) ? phases[session.id] || 'starting' : 'idle'} aria-hidden="true" />} />
               <span className="work-session-name">{labels[session.id]}</span>
@@ -150,9 +149,9 @@ export function WorkSessions({ work, snapshot, copy, visible, screenReaderMode, 
             <button type="button" className="work-session-close" aria-label={copy.closeWorkSession + ' ' + labels[session.id]} title={copy.closeWorkSession} onClick={() => closeSession(session.id)}><X size={12} /></button>
           </div>
         })}
-      </div>
-      <Button size="sm" variant="ghost" className="work-bar-button" disabled={!work.ready} title={full ? copy.workSessionLimit : copy.newWorkSessionTitle} onClick={openNew}><Plus size={14} className="mr-1" />{copy.newWorkSession}</Button>
-      <Button size="sm" variant="ghost" className="work-bar-button" disabled={!work.recent.length} onClick={() => setRecentOpen(true)}><History size={14} className="mr-1" />{copy.recentSessions}{work.recent.length ? ' · ' + work.recent.length : ''}</Button>
+      </ScrollableSessionTabs>
+      <Button size="sm" variant="ghost" className="work-bar-button" aria-label={copy.newWorkSession} disabled={!work.ready} title={full ? copy.workSessionLimit : copy.newWorkSessionTitle} onClick={openNew}><Plus size={14} /><span className="work-bar-label">{copy.newWorkSession}</span></Button>
+      <Button size="sm" variant="ghost" className="work-bar-button" aria-label={copy.recentSessions} title={copy.recentSessions} disabled={!work.recent.length} onClick={() => setRecentOpen(true)}><History size={14} /><span className="work-bar-label">{copy.recentSessions}{work.recent.length ? ' · ' + work.recent.length : ''}</span></Button>
     </div>
     {!work.ready ? <div className="work-panel" role="status"><LoaderCircle size={22} className="animate-spin" /></div>
       : !work.open.length ? <div className="work-panel work-empty">
@@ -171,7 +170,7 @@ export function WorkSessions({ work, snapshot, copy, visible, screenReaderMode, 
         if (history === null) return <div key={session.id} hidden={hidden} className="work-panel" role="status"><LoaderCircle size={22} className="animate-spin" /></div>
         return <Suspense key={session.id} fallback={<div hidden={hidden} className="work-panel" role="status"><LoaderCircle size={22} className="animate-spin" /></div>}><OpenCodeTerminal hidden={hidden} screenReaderMode={screenReaderMode} details={details(session)} engine={session.engine}
           prepare={() => prepare(session.model)}
-          input={{ workspaceId: session.workspaceId, groupId: session.groupId, accessScope: session.accessScope, relativePath: session.relativePath, model: session.model, sessionId: session.sessionId, newSession: !session.sessionId, ...(session.engine === 'claude' ? { engine: session.engine } : history?.length ? { history } : {}) }}
+          input={{ workspaceId: session.workspaceId, groupId: session.groupId, accessScope: session.accessScope, relativePath: session.relativePath, model: session.model, sessionId: session.sessionId, newSession: !session.sessionId, label: labels[session.id], ...(session.engine === 'claude' ? { engine: session.engine } : history?.length ? { history } : {}) }}
           onSession={sessionId => work.connected(session.id, sessionId)}
           onPhase={phase => setPhases(current => current[session.id] === phase ? current : { ...current, [session.id]: phase })}
           onActivity={state => setActivity(current => (current[session.id] ?? 'idle') === state ? current : { ...current, [session.id]: state })} /></Suspense>

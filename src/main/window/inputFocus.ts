@@ -32,17 +32,19 @@ export function registerWindowInputFocus(window: BrowserWindow): void {
       attempt(6)
     })
   }
+  // Taken now: once the window is closed, reading `window.webContents` throws "Object has been destroyed".
+  const page = window.webContents
   restorers.set(window, restore)
   window.on('focus', restore)
   window.on('show', restore)
-  window.webContents.on('did-finish-load', restore)
+  page.on('did-finish-load', restore)
   window.once('closed', () => {
     if (pending) clearImmediate(pending)
     if (retry) clearTimeout(retry)
     restorers.delete(window)
     window.removeListener('focus', restore)
     window.removeListener('show', restore)
-    window.webContents.removeListener('did-finish-load', restore)
+    page.removeListener('did-finish-load', restore)
   })
 }
 

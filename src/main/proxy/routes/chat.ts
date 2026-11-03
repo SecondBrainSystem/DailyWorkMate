@@ -3,7 +3,7 @@ import type { Context } from 'koa'
 import type { ChatCompletionRequest } from '../types'
 import { dispatchChatCompletion } from '../dispatch'
 import { streamHandler } from '../stream'
-import { extractTokenCount } from '../tokenUsage'
+import { createUsageTracker, extractUsage, usageForLog } from '../tokenUsage'
 import { storeManager } from '../../store/store'
 import { ModelFeatureError, normalizeFeatureRequest } from '../modelFeatures'
 import { clientAbortSignal, relayResponseStream } from '../responseStream'
@@ -58,13 +58,14 @@ router.post('/completions', async (ctx: Context) => {
     timestamp: startTime,
     status: result.success ? 'success' : 'error',
     statusCode: result.success ? 200 : result.status || 500,
-    method: 'POST', url: '/v1/chat/completions', model: request.model, actualModel,
+    method: 'POST', url: '/v1/chat/completions', model: request.model, actualModel, servedModel: dispatched.routedModel,
     providerId: selection?.provider.id || free?.id, providerName: selection?.provider.name || free?.name,
     accountId: selection?.account.id, accountName: selection?.account.name,
     requestBody: keepBodies ? JSON.stringify(request) : undefined, userInput: extractUserInput(request),
     webSearch: request.web_search, reasoningEffort: request.reasoning_effort,
     responseStatus: result.success ? 200 : result.status || 500,
     responseBody: !result.success ? JSON.stringify(errorBody) : !request.stream && keepBodies ? JSON.stringify(result.body) : undefined,
+    usage: result.success && !request.stream ? usageForLog(extractUsage(result.body)) : undefined,
     latency, isStream: Boolean(request.stream), errorMessage: result.error,
   }) : undefined
 
@@ -79,12 +80,15 @@ router.post('/completions', async (ctx: Context) => {
     ctx.set('Content-Type', 'text/event-stream')
     ctx.set('Cache-Control', 'no-cache')
     ctx.set('X-Accel-Buffering', 'no')
-    const transforms = result.skipTransform ? [] : [streamHandler.createTransformStream(actualModel, requestId)]
+    // Usage is read from the dispatched (hub or native) stream, before any client-format conversion.
+    const tracker = createUsageTracker()
+    const transforms = [tracker.stream, ...(result.skipTransform ? [] : [streamHandler.createTransformStream(actualModel, requestId)])]
     const output = relayResponseStream(result.stream, transforms, 'openai', (error, body) => {
       dispatched.finishStream?.(error)
-      storeManager.recordTokenUsage(request.model, extractTokenCount(body))
+      const usage = tracker.usage()
+      storeManager.recordTokenUsage(request.model, usage.total)
       if (log) storeManager.updateRequestLog(log.id, {
-        status: error ? 'error' : 'success', responseBody: body || undefined,
+        status: error ? 'error' : 'success', responseBody: body || undefined, usage: usageForLog(usage),
         errorMessage: error?.message, latency: Date.now() - startTime,
       })
     }, { maxBodyChars: keepBodies ? config.requestLogConfig.maxBodyChars : 0 })

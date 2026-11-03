@@ -1,11 +1,12 @@
 import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSearchParams } from 'react-router-dom'
-import { ArrowRight, Cpu, Database, Wrench } from 'lucide-react'
+import { ArrowRight, Cpu, Database, GitBranch, Wrench } from 'lucide-react'
 import { PageHeader } from '@/components/layout/PageHeader'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ModelList } from '@/components/models'
 import { ToolCallingPanel } from '@/components/models/ToolCallingPanel'
+import { RoutingGroupsPanel } from '@/components/models/RoutingGroupsPanel'
 import { ModelMappingConfig } from '@/components/proxy'
 import { useProxyStore } from '@/stores/proxyStore'
 import { useNavigationStore } from '@/stores/navigationStore'
@@ -15,7 +16,7 @@ export function Models() {
   const fetchAppConfig = useProxyStore(state => state.fetchAppConfig)
   const [searchParams, setSearchParams] = useSearchParams()
   const tabFromUrl = searchParams.get('tab')
-  const activeTab = tabFromUrl && ['list', 'mapping', 'prompts'].includes(tabFromUrl) ? tabFromUrl : 'list'
+  const activeTab = tabFromUrl && ['list', 'mapping', 'groups', 'prompts'].includes(tabFromUrl) ? tabFromUrl : 'list'
   const hasLoadedRef = useRef(false)
 
   useEffect(() => {
@@ -42,6 +43,10 @@ export function Models() {
             <ArrowRight className="h-4 w-4" />
             <span>{t('models.modelMapping')}</span>
           </TabsTrigger>
+          <TabsTrigger value="groups" className="flex items-center gap-2 py-2">
+            <GitBranch className="h-4 w-4" />
+            <span>{t('models.routingGroups')}</span>
+          </TabsTrigger>
           <TabsTrigger value="prompts" className="flex items-center gap-2 py-2">
             <Wrench className="h-4 w-4" />
             <span>{t('models.prompts')}</span>
@@ -54,6 +59,10 @@ export function Models() {
 
         <TabsContent value="mapping" className="mt-6">
           <ModelMappingConfig />
+        </TabsContent>
+
+        <TabsContent value="groups" className="mt-6">
+          <RoutingGroupsPanel />
         </TabsContent>
 
         <TabsContent value="prompts" className="mt-6">

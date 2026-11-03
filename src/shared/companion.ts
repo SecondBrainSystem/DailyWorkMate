@@ -28,6 +28,8 @@ export interface CompanionSettings {
   speechPitch: number
   readingMode: 'summary' | 'full'
   sttMode: 'local' | 'api'
+  /** Words local recognition should favour (names, projects, English terms): one per line. */
+  recognitionWords?: string
   stt: SpeechEndpoint
   tts: SpeechEndpoint
   avatar: string
@@ -105,6 +107,8 @@ export interface AgentInput {
   relativePath?: string
   history?: Array<{ role: 'user' | 'assistant'; content: string }>
   engine?: AgentEngine
+  /** Assistant chat with terminal access (OpenCode engine): the conversation's terminal supervisor grant. */
+  terminalGrant?: string
 }
 export interface CompanionAPI {
   openTerminal: (input: TerminalInput) => Promise<TerminalSnapshot>
@@ -113,6 +117,8 @@ export interface CompanionAPI {
   writeTerminal: (id: string, data: string) => Promise<void>
   resizeTerminal: (id: string, cols: number, rows: number) => Promise<void>
   closeTerminal: (id: string) => Promise<void>
+  /** The Work session shown in this tab was renamed (the terminal supervisor uses the name). */
+  labelTerminal: (id: string, label: string) => Promise<void>
   openCodeStatus: () => Promise<OpenCodeRuntimeStatus>
   checkOpenCodeUpdate: () => Promise<OpenCodeRuntimeStatus>
   installOpenCodeUpdate: () => Promise<OpenCodeRuntimeStatus>
@@ -150,7 +156,9 @@ export interface CompanionAPI {
   replyPermission: (id: string, allow: boolean) => Promise<void>
 }
 
-export interface TerminalInput extends Omit<AgentInput, 'prompt'> { cols: number; rows: number; terminalId?: string }
+export interface TerminalInput extends Omit<AgentInput, 'prompt'> { cols: number; rows: number; terminalId?: string
+  /** Work session title, shown to the terminal supervisor. */
+  label?: string }
 export interface TerminalSnapshot {
   id: string; sessionId: string; running: boolean; data: string; cursor: number; error: string; reset: boolean
   /** Startup is still pending; a disconnected view must wait rather than replace this process. */
@@ -168,7 +176,7 @@ export const DEFAULT_COMPANION_SETTINGS: CompanionSettings = {
   persona: '你是 DailyWorkMate，一位友好、可靠的虚拟伙伴。用用户使用的语言自然地回答，根据问题需要提供完整的解释，不必为了朗读缩短文字。需要访问文件时使用当前授权工作区的工具，未连接工作区时提示用户选择工作区。不要声称完成了未执行的操作。',
   model: '', autoSpeak: true, speechEnabled: true, ttsMode: 'local', localVoice: 'auto', localEngine: 'fast', systemFallback: true, language: 'zh-CN', systemVoice: '',
   voice: 'alloy', speechRate: 1, speechVolume: 1, speechPitch: 1, readingMode: 'summary', avatar: '',
-  avatarVisible: true, avatarMode: '2d', avatarModel: '', sttMode: 'local',
+  avatarVisible: true, avatarMode: '2d', avatarModel: '', sttMode: 'local', recognitionWords: '',
   stt: { baseUrl: '', model: 'whisper-1', apiKey: '' },
   tts: { baseUrl: '', model: 'tts-1', apiKey: '' },
 }
@@ -244,5 +252,6 @@ export function validateSettings(value: CompanionSettings): CompanionSettings {
     voice: boundedText(value.voice, 'voice', 200, true), speechRate: value.speechRate, speechVolume, speechPitch, readingMode,
     avatar: boundedText(value.avatar, 'avatar', 100), avatarVisible, avatarMode,
     avatarModel: boundedText(value.avatarModel ?? '', '3D avatar', 100), sttMode, stt: endpoint(value.stt, sttMode === 'api'), tts: endpoint(value.tts, value.ttsMode === 'api'),
+    recognitionWords: boundedText(value.recognitionWords ?? '', 'recognition words', 4000),
   }
 }

@@ -58,6 +58,8 @@ function truncateText(value: string | undefined, maxChars: number): string | und
   if (!value) return value
   if (maxChars <= 0) return undefined
   if (value.length <= maxChars) return value
+  // Saved logs are sanitized again when loaded; text already cut at this limit keeps its original count.
+  if (/^\.\.\.\[truncated \d+ chars\]$/.test(value.slice(maxChars))) return value
   return `${value.slice(0, maxChars)}...[truncated ${value.length - maxChars} chars]`
 }
 

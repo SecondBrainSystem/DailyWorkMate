@@ -11,6 +11,7 @@
   "scripts": {
     "companion:setup": "node scripts/setup-companion.cjs",
     "companion:speech:setup": "node scripts/setup-local-speech.cjs",
+    "companion:speech:live": "node scripts/setup-live-stt.cjs",
     "dev": "node scripts/dev.js",
     "dev:win": "electron-vite dev",
     "test": "node scripts/test.cjs",
@@ -35,7 +36,9 @@
     "build:folder": "npm run build && node scripts/package-folder.cjs"
   },
   "dependencies": {
+    "@ai-sdk/openai-compatible": "^3.0.82",
     "@koa/router": "^15.3.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@radix-ui/react-dialog": "^1.1.2",
     "@radix-ui/react-dropdown-menu": "^2.1.16",
     "@radix-ui/react-label": "^2.1.8",
@@ -50,7 +53,9 @@
     "@radix-ui/react-toast": "^1.2.15",
     "@radix-ui/react-tooltip": "^1.2.8",
     "@xterm/addon-fit": "^0.11.0",
+    "@xterm/headless": "^6.0.0",
     "@xterm/xterm": "^6.0.0",
+    "ai": "^7.0.159",
     "ali-oss": "^6.23.0",
     "axios": "^1.7.7",
     "class-variance-authority": "^0.7.0",

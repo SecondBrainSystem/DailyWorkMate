@@ -1,5 +1,5 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { dataDirectory } from './dataDirectory'
 import { dirname, join } from 'node:path'
 
 export interface StartupOptions {
@@ -7,7 +7,7 @@ export interface StartupOptions {
   gpuCompositing: boolean
 }
 
-const file = () => join(homedir(), '.dailyworkmate', 'startup.json')
+const file = () => join(dataDirectory(), 'startup.json')
 
 /** Read before Electron is ready, because Chromium switches cannot change later. Plain JSON, no secrets. */
 export function readStartupOptions(target = file()): StartupOptions {

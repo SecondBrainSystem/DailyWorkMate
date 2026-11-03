@@ -7,9 +7,14 @@ import { proxyStatusManager } from './status'
 import { resolveOllamaRouting } from '../ollama/routing'
 import { extractTokenCount } from './tokenUsage'
 import type { ChatCompletionRequest, ForwardResult, AccountSelection, ProxyContext } from './types'
+import type { AppConfig } from '../store/types'
 import { ModelFeatureError, normalizeFeatureRequest } from './modelFeatures'
-import { openCodeAffinityKey, openCodeSessionAffinity } from './sessionAffinity'
-import { UPSTREAM_EMPTY, isTransportFailure, sameAccountRetryDelay } from './upstreamFailure'
+import { sessionAffinity, sessionAffinityKey, type AffinityTarget } from './sessionAffinity'
+import { bufferStreamStart, firstOutputBudget, isTransportFailure, sameAccountRetryDelay } from './upstreamFailure'
+import { classifyFailure, overflowMessage, sameAccountRetryable, type FailureInfo } from './failureClass'
+import { postprocessChatResponse, preprocessChatRequest } from './requestPipeline'
+import { findRoutingGroup, groupStates, type RoutingGroup } from './routingGroups'
+import { isRoutingGroupModel } from '../../shared/routingGroups'
 import { freeModelSource } from '../../shared/freeModels'
 import { forwardKiloCompletion } from '../inference/kiloTransport'
 import { forwardOpenCodeCompletion } from '../inference/opencodeTransport'
@@ -21,10 +26,56 @@ export interface DispatchResult {
   finishStream?: (error?: Error) => void
 }
 
-/** Failures another account (or a later attempt) may not repeat. 400-class input errors never retry. */
-const retryable = (status?: number) => status === undefined || [401, 403, 408, 429].includes(status) || status >= 500
-/** Credential failures are specific to an account, so only a different account can help. */
-const sameAccountRetryable = (status?: number) => status === undefined || status === 408 || status === 429 || status >= 500
+/** One model's outcome, with why it failed so a routing group can decide whether to try the next member. */
+interface ModelDispatch {
+  dispatch: DispatchResult
+  failure?: FailureInfo
+}
+
+interface ModelDispatchOptions {
+  /**
+   * Set when dispatching a routing-group member: the group's affinity key, and whether the group is
+   * the global forced model. A forced group already is the global routing, so its members skip it;
+   * a group the client asked for keeps "route original model to Ollama": every member is then held
+   * to Ollama and to the fixed node.
+   */
+  group?: { affinityKey?: string; forced: boolean }
+}
+
+/** No account or node can serve the model now: another group member may. */
+const UNAVAILABLE: FailureInfo = { kind: 'model_unavailable', scope: 'model', retryable: true, hard: false }
+const NOT_RETRYABLE = (kind: FailureInfo['kind']): FailureInfo => ({ kind, scope: 'account', retryable: false, hard: false })
+
+/** A context overflow is the request's fault: report it so clients can compact, never retry it. */
+function overflowResult(result: ForwardResult): ForwardResult {
+  return {
+    ...result,
+    status: result.status && result.status < 500 ? result.status : 400,
+    error: overflowMessage(result.error || ''),
+  }
+}
+
+/** 503 for a request whose every account is resting hard, naming the earliest recovery. */
+function allRestingResult(model: string, until: number, now = Date.now()): ForwardResult {
+  const at = new Date(until).toISOString()
+  return {
+    success: false,
+    status: 503,
+    errorCode: 'accounts_cooling_down',
+    retryAfterMs: Math.max(1000, until - now),
+    error: `模型 ${model} 的所有账号都在冷却中，最早于 ${at} 恢复。 / Every account for model ${model} is cooling down; the earliest recovers at ${at}.`,
+  }
+}
+
+/** The routing group a request goes to: a forced global model wins over the client's model. */
+function groupModelFor(model: string, config: AppConfig, explicit: boolean): { model: string; forced: boolean } | undefined {
+  const routing = config.ollamaRouting
+  if (!explicit && routing?.forceModel) {
+    const forced = typeof routing.model === 'string' ? routing.model.trim() : ''
+    return isRoutingGroupModel(forced) ? { model: forced, forced: true } : undefined
+  }
+  return isRoutingGroupModel(model) ? { model, forced: false } : undefined
+}
 
 export async function dispatchChatCompletion(
   request: ChatCompletionRequest,
@@ -40,54 +91,156 @@ export async function dispatchChatCompletion(
     if (error instanceof ModelFeatureError) return { result: { success: false, status: 400, error: error.message } }
     throw error
   }
-  const routing = resolveOllamaRouting(request.model, config.ollamaRouting, headers['x-dailyworkmate-model-selection'] === 'explicit')
-  if (routing.error) return { result: { success: false, status: 503, error: routing.error } }
+  const target = groupModelFor(request.model, config, headers['x-dailyworkmate-model-selection'] === 'explicit')
+  if (!target) return (await dispatchModel(request, requestId, clientIP, headers, signal)).dispatch
+  const { group, error } = findRoutingGroup(target.model, config.routingGroups)
+  if (!group) {
+    return { result: { success: false, status: target.model === request.model ? 404 : 503, errorCode: 'routing_group_unavailable', error } }
+  }
+  return dispatchGroup(group, target.model, target.forced, request, requestId, clientIP, headers, signal)
+}
+
+/**
+ * Try the group's members in strategy order. A member that failed in a way another model may
+ * fix (classified retryable) hands over to the next; any other failure is the answer. Streams are
+ * held until their first output (first-output buffering), so a switch happens before any byte is sent.
+ */
+async function dispatchGroup(
+  group: RoutingGroup,
+  groupModel: string,
+  forced: boolean,
+  request: ChatCompletionRequest,
+  requestId: string,
+  clientIP: string | undefined,
+  headers: Record<string, unknown>,
+  signal: AbortSignal | undefined,
+): Promise<DispatchResult> {
+  const affinityKey = sessionAffinityKey(headers, request, groupModel)
+  const sticky = sessionAffinity.get(affinityKey)
+  // A request pinned by session affinity does not take a turn of the strategy: only requests the
+  // strategy actually places advance the rotation counter and the weighted accumulators, so new
+  // sessions are still spread by the configured weights.
+  const members = sticky && group.members.includes(sticky.member)
+    ? [sticky.member, ...groupStates.peek(group).filter(member => member !== sticky.member)]
+    : groupStates.take(group)
+  let last: { member: string; attempt: ModelDispatch } | undefined
+  for (const [index, member] of members.entries()) {
+    if (signal?.aborted) break
+    const attempt = await dispatchModel({ ...request, model: member }, requestId, clientIP, headers, signal, { group: { affinityKey, forced } })
+    const routedModel = attempt.dispatch.routedModel || member
+    if (attempt.dispatch.result.success) return { ...attempt.dispatch, routedModel }
+    last = { member, attempt: { ...attempt, dispatch: { ...attempt.dispatch, routedModel } } }
+    const next = members[index + 1]
+    if (!attempt.failure?.retryable || !next || signal?.aborted) break
+    storeManager.addLog('warn', `Routing group ${groupModel}: member ${member} failed; trying ${next}`, {
+      requestId, model: groupModel,
+      error: attempt.dispatch.result.error,
+      data: { member, nextMember: next, status: attempt.dispatch.result.status, failureKind: attempt.failure.kind },
+    })
+  }
+  if (!last) return { result: { success: false, status: 499, error: 'Client cancelled the request' } }
+  const { dispatch, failure } = last.attempt
+  // Clients compact on a message that starts with "prompt is too long", so it carries no prefix.
+  if (failure?.kind === 'overflow') return dispatch
+  const tried = members.indexOf(last.member) + 1
+  return {
+    ...dispatch,
+    result: {
+      ...dispatch.result,
+      error: `${groupModel} → ${last.member}: ${dispatch.result.error || 'Request failed'}${tried > 1 ? ` (${tried} members attempted)` : ''}`,
+    },
+  }
+}
+
+/** Dispatch one model: a free pool, or the accounts serving it with failover between them. */
+async function dispatchModel(
+  request: ChatCompletionRequest,
+  requestId: string,
+  clientIP: string | undefined,
+  headers: Record<string, unknown>,
+  signal: AbortSignal | undefined,
+  options: ModelDispatchOptions = {},
+): Promise<ModelDispatch> {
+  const config = storeManager.getConfig()
+  const explicit = headers['x-dailyworkmate-model-selection'] === 'explicit'
+  // A member of the forced group is already the routed model: the forced model is the global routing.
+  // A member of a group the client named keeps "route original model to Ollama" and the fixed node,
+  // but never the forced model (that one is not a group, or the group would be forced).
+  const routing = options.group?.forced
+    ? { model: request.model, ollamaOnly: false, preferredProviderId: undefined, error: undefined }
+    : resolveOllamaRouting(request.model, options.group ? { ...config.ollamaRouting, forceModel: false } : config.ollamaRouting, explicit)
+  if (routing.error) return { dispatch: { result: { success: false, status: 503, error: routing.error } }, failure: NOT_RETRYABLE('other') }
+  const affinityKey = options.group ? options.group.affinityKey : sessionAffinityKey(headers, request, routing.model)
+  const member = routing.model
+  const affinity = sessionAffinity.get(affinityKey)
   const free = freeModelSource(routing.model)
   if (free) {
     const start = Date.now()
+    const target: AffinityTarget = { member }
     proxyStatusManager.recordRequestStart(request.model, free.id)
     let finished = false
     const finish = (error?: Error) => {
       if (finished) return
       finished = true
       const latency = Date.now() - start
-      if (error) proxyStatusManager.recordRequestFailure(latency)
-      else proxyStatusManager.recordRequestSuccess(latency)
+      if (error) {
+        sessionAffinity.forget(affinityKey, target)
+        proxyStatusManager.recordRequestFailure(latency)
+      } else {
+        sessionAffinity.remember(affinityKey, target)
+        proxyStatusManager.recordRequestSuccess(latency)
+      }
       storeManager.recordRequestInStats(!error, latency, request.model, free.id)
       storeManager.addLog(error ? 'error' : 'debug', error ? `${free.name} request failed: ${error.message}` : `${free.name} request succeeded`, { requestId, providerId: free.id, model: request.model, latency })
     }
     try {
-      const normalized = normalizeFeatureRequest({ ...request, model: routing.model }, config.modelFeatureDefaults, headers)
-      const result = free.id === 'kilo-free'
-        ? await forwardKiloCompletion(normalized, signal, config.requestTimeout || 120_000)
+      const attemptStartedAt = Date.now()
+      const normalized = preprocessChatRequest(normalizeFeatureRequest({ ...request, model: routing.model }, config.modelFeatureDefaults, headers))
+      const forwarded = free.id === 'kilo-free'
+        ? await forwardKiloCompletion(normalized, signal, config.requestTimeout || 120_000, { headers })
         : await forwardOpenCodeCompletion(normalized, headers, signal, config.requestTimeout || 120_000)
-      if (result.success && request.stream && result.stream) return { result, routedModel: routing.model, finishStream: finish }
+      // There is no other account to try, but an error before the first byte still becomes a proper HTTP status.
+      const buffered = request.stream === true ? await bufferStreamStart(forwarded, firstOutputBudget(config.requestTimeout || 120_000, attemptStartedAt), signal) : forwarded
+      const info = buffered.success ? undefined : classifyFailure(buffered)
+      const result = info?.kind === 'overflow' ? overflowResult(buffered) : buffered
+      if (result.success && request.stream && result.stream) return { dispatch: { result, routedModel: routing.model, finishStream: finish } }
       finish(result.success ? undefined : new Error(result.error || `${free.name} request failed`))
-      if (result.success) storeManager.recordTokenUsage(request.model, extractTokenCount(result.body))
-      return { result, routedModel: routing.model }
+      if (info) storeManager.addLog('warn', `${free.name} failure classified as ${info.kind}`, { requestId, providerId: free.id, model: request.model, data: { failureKind: info.kind, status: result.status } })
+      if (result.success) {
+        storeManager.recordTokenUsage(request.model, extractTokenCount(result.body))
+        return { dispatch: { result: { ...result, body: postprocessChatResponse(result.body) }, routedModel: routing.model } }
+      }
+      return { dispatch: { result, routedModel: routing.model }, failure: info }
     } catch (error) {
       const message = error instanceof Error ? error.message : `${free.name} request failed`
       finish(new Error(message))
-      return { routedModel: routing.model, result: { success: false, status: error instanceof ModelFeatureError ? 400 : 502, error: message } }
+      const invalid = error instanceof ModelFeatureError
+      return {
+        dispatch: { routedModel: routing.model, result: { success: false, status: invalid ? 400 : 502, error: message } },
+        failure: invalid || signal?.aborted ? NOT_RETRYABLE(invalid ? 'invalid_request' : 'cancelled') : { kind: 'other', scope: 'account', retryable: true, hard: false },
+      }
     }
   }
   const modelPin = modelMapper.getPreferredProvider(routing.model)
-  if (routing.preferredProviderId && modelPin && routing.preferredProviderId !== modelPin) return { result: { success: false, status: 400, error: '固定节点规则冲突，请在 Ollama 页面取消模型固定或调整全局固定节点。 / Node pin rules conflict. Unpin the model or change the global fixed node on the Ollama page.' } }
+  if (routing.preferredProviderId && modelPin && routing.preferredProviderId !== modelPin) return { dispatch: { result: { success: false, status: 400, error: '固定节点规则冲突，请在 Ollama 页面取消模型固定或调整全局固定节点。 / Node pin rules conflict. Unpin the model or change the global fixed node on the Ollama page.' } }, failure: NOT_RETRYABLE('other') }
   const preferredProviderId = routing.ollamaOnly
     ? routing.preferredProviderId
     : modelMapper.getPreferredProvider(routing.model)
-  const affinityKey = openCodeAffinityKey(headers, routing.model)
   const preferredAccountId = routing.ollamaOnly ? undefined : modelMapper.getPreferredAccount(routing.model)
+  const affinityAccountId = affinity?.member === member ? affinity.accountId : undefined
   const initialSelection = loadBalancer.selectAccount(
     routing.model,
     config.loadBalanceStrategy,
     preferredProviderId,
-    preferredAccountId || openCodeSessionAffinity.get(affinityKey),
+    preferredAccountId || affinityAccountId,
     routing.ollamaOnly ? 'ollama' : undefined,
   )
   if (!initialSelection) {
+    const recovery = loadBalancer.hardRestingRecovery(routing.model, preferredProviderId, routing.ollamaOnly ? 'ollama' : undefined)
+    if (recovery !== undefined) return { dispatch: { result: allRestingResult(routing.model, recovery) }, failure: UNAVAILABLE }
     return {
-      result: {
+      failure: UNAVAILABLE,
+      dispatch: { result: {
         success: false,
         status: 503,
         error: preferredProviderId
@@ -95,12 +248,13 @@ export async function dispatchChatCompletion(
           : routing.ollamaOnly
             ? `No available Ollama account for model: ${routing.model}. Check the node connection, authentication and installed models.`
             : `No available account for model: ${routing.model}. Check the provider, account credentials and quota.`,
-      },
+      } },
     }
   }
 
-  request = normalizeFeatureRequest(request, { ...config.modelFeatureDefaults, thinking: ['perplexity', 'minimax'].includes(initialSelection.provider.id) ? 'auto' : config.modelFeatureDefaults.thinking }, headers)
+  request = preprocessChatRequest(normalizeFeatureRequest(request, { ...config.modelFeatureDefaults, thinking: ['perplexity', 'minimax'].includes(initialSelection.provider.id) ? 'auto' : config.modelFeatureDefaults.thinking }, headers))
   let selection = initialSelection
+  const targetOf = (current: AccountSelection): AffinityTarget => ({ member, accountId: current.account.id })
   const startTime = Date.now()
   const context: ProxyContext = {
     requestId,
@@ -118,23 +272,39 @@ export async function dispatchChatCompletion(
   try {
     // Actual requests determine availability. Do not gate inference on a marker-echo test.
     // The forwarder makes exactly one attempt; this loop owns the single retry budget.
-    const forward = (): Promise<ForwardResult> => requestForwarder.forwardChatCompletion(
-      request,
-      selection.account,
-      selection.provider,
-      selection.actualModel,
-      { ...context, providerId: selection.provider.id, accountId: selection.account.id, actualModel: selection.actualModel },
-    )
+    // When the latest attempt began: its success clears only failures recorded before it.
+    let attemptStartedAt = startTime
+    const forward = async (): Promise<ForwardResult> => {
+      attemptStartedAt = Date.now()
+      const forwarded = await requestForwarder.forwardChatCompletion(
+        request,
+        selection.account,
+        selection.provider,
+        selection.actualModel,
+        { ...context, providerId: selection.provider.id, accountId: selection.account.id, actualModel: selection.actualModel },
+      )
+      // Hold a converted stream until its first output, so an error before the first byte can go to
+      // another account: API and custom providers, the Anthropic passthrough. Ollama streams are
+      // already held back inside the adapter. Built-in web providers are relayed as they come: a
+      // stream that opens with a tool call yields nothing until ToolStreamParser has the whole call,
+      // and waiting for that would time out (504) and rerun a long generation on another account.
+      return request.stream === true && selection.provider.upstreamKind !== 'ollama' && selection.provider.type !== 'builtin'
+        ? bufferStreamStart(forwarded, firstOutputBudget(config.requestTimeout || 120_000, attemptStartedAt), signal)
+        : forwarded
+    }
     let result = await forward()
+    let failure: FailureInfo | undefined = result.success ? undefined : classifyFailure(result)
     let attemptedAccounts: string[] = [selection.account.id]
     let attempts = 1
-    while (!result.success && !signal?.aborted && retryable(result.status)) {
-      openCodeSessionAffinity.forget(affinityKey, selection.account.id)
+    while (!result.success && !signal?.aborted && failure?.retryable) {
+      sessionAffinity.forget(affinityKey, targetOf(selection))
       const ollama = selection.provider.upstreamKind === 'ollama'
       // Only an unreachable or silent node is quarantined at once. An HTTP 5xx can be caused by the
       // request itself (out of memory, context too long), so it only counts toward the threshold.
       // An empty but completed answer comes from a healthy node: try another one without marking it failed.
-      if (result.errorCode !== UPSTREAM_EMPTY) loadBalancer.markAccountFailed(selection.account.id, ollama && isTransportFailure(result))
+      if (failure.kind !== 'empty') {
+        loadBalancer.markAccountFailed(selection.account.id, ollama && isTransportFailure(result), selection.actualModel, failure)
+      }
       if (attempts > config.retryCount) break
       const next = loadBalancer.selectAccount(
         routing.model, config.loadBalanceStrategy, preferredProviderId,
@@ -148,7 +318,7 @@ export async function dispatchChatCompletion(
       } else {
         // No other account. Retrying the same Ollama endpoint repeats a dead node, and a
         // credential error or a long Retry-After will not clear within this request.
-        const retryDelay = ollama || !sameAccountRetryable(result.status)
+        const retryDelay = ollama || !sameAccountRetryable(failure, result.status)
           ? undefined : sameAccountRetryDelay(result, proxyStatusManager.getConfig().retryDelay)
         if (retryDelay === undefined) break
         wait = retryDelay
@@ -156,22 +326,25 @@ export async function dispatchChatCompletion(
       storeManager.addLog('warn', next ? 'Account failed; trying another account for the same model' : 'Request failed; retrying the same account', {
         requestId, providerId: selection.provider.id,
         model: request.model, error: result.error,
-        data: { nextProviderId: selection.provider.id, status: result.status, waitMs: wait },
+        data: { nextProviderId: selection.provider.id, status: result.status, failureKind: failure.kind, waitMs: wait },
       })
       if (wait > 0) {
         try { await delay(wait, undefined, { signal }) } catch {
           result = { success: false, status: 499, error: 'Client cancelled the request' }
+          failure = NOT_RETRYABLE('cancelled')
           break
         }
       }
       attempts += 1
       result = await forward()
+      failure = result.success ? undefined : classifyFailure(result)
     }
     const latency = Date.now() - startTime
 
     if (!result.success) {
+      const overflow = failure?.kind === 'overflow'
       // Every failed attempt was already counted in the loop; counting again would quarantine early.
-      openCodeSessionAffinity.forget(affinityKey, selection.account.id)
+      sessionAffinity.forget(affinityKey, targetOf(selection))
       proxyStatusManager.recordRequestFailure(latency)
       storeManager.addLog('error', `Request failed: ${result.error || 'Unknown error'}`, {
         requestId,
@@ -180,6 +353,7 @@ export async function dispatchChatCompletion(
         model: request.model,
         actualModel: selection.actualModel,
         latency,
+        data: { failureKind: failure?.kind, status: result.status },
       })
       storeManager.recordRequestInStats(
         false,
@@ -188,7 +362,11 @@ export async function dispatchChatCompletion(
         selection.provider.id,
         selection.account.id,
       )
-      return { selection, result: { ...result, error: `${selection.provider.name}: ${result.error || 'Request failed'}${attemptedAccounts.length > 1 ? ` (${attemptedAccounts.length} nodes attempted)` : attempts > 1 ? ` (${attempts} attempts)` : ''}` } }
+      // A cancelled client is not a reason to try another group member.
+      const finalFailure = signal?.aborted ? NOT_RETRYABLE('cancelled') : failure
+      // Clients compact on a message that starts with "prompt is too long", so it carries no prefix.
+      if (overflow) return { dispatch: { selection, result: overflowResult(result) }, failure: finalFailure }
+      return { failure: finalFailure, dispatch: { selection, result: { ...result, error: `${selection.provider.name}: ${result.error || 'Request failed'}${attemptedAccounts.length > 1 ? ` (${attemptedAccounts.length} nodes attempted)` : attempts > 1 ? ` (${attempts} attempts)` : ''}` } } }
     }
 
     let finished = false
@@ -197,13 +375,15 @@ export async function dispatchChatCompletion(
       finished = true
       const elapsed = Date.now() - startTime
       if (error) {
-        openCodeSessionAffinity.forget(affinityKey, selection.account.id)
+        sessionAffinity.forget(affinityKey, targetOf(selection))
         proxyStatusManager.recordRequestFailure(elapsed)
         if (!signal?.aborted) loadBalancer.markAccountFailed(selection.account.id)
       } else {
         const ollama = selection.provider.upstreamKind === 'ollama'
-        if (ollama) openCodeSessionAffinity.remember(affinityKey, selection.account.id)
-        loadBalancer.clearAccountFailure(selection.account.id)
+        // Later turns of this conversation stay on the member and account that answered it.
+        sessionAffinity.remember(affinityKey, targetOf(selection))
+        // A concurrent request may have rested this account while this one ran; that rest stays.
+        loadBalancer.clearAccountFailure(selection.account.id, selection.actualModel, attemptStartedAt)
         proxyStatusManager.recordRequestSuccess(elapsed)
         // Counters are buffered in memory; only an actual status change is written right away.
         storeManager.recordAccountUsage(selection.account.id, { reactivate: ollama })
@@ -217,12 +397,12 @@ export async function dispatchChatCompletion(
       })
       storeManager.recordRequestInStats(!error, elapsed, request.model, selection.provider.id, selection.account.id)
     }
-    if (request.stream === true && result.stream) return { selection, result, finishStream: finish }
+    if (request.stream === true && result.stream) return { dispatch: { selection, result, finishStream: finish, routedModel: routing.model } }
     finish()
     storeManager.recordTokenUsage(request.model, extractTokenCount(result.body))
-    return { selection, result }
+    return { dispatch: { selection, result: { ...result, body: postprocessChatResponse(result.body) }, routedModel: routing.model } }
   } catch (error) {
-    openCodeSessionAffinity.forget(affinityKey, selection.account.id)
+    sessionAffinity.forget(affinityKey, targetOf(selection))
     const latency = Date.now() - startTime
     proxyStatusManager.recordRequestFailure(latency)
     if (!signal?.aborted) loadBalancer.markAccountFailed(selection.account.id)
@@ -242,6 +422,9 @@ export async function dispatchChatCompletion(
       selection.provider.id,
       selection.account.id,
     )
-    return { selection, result: { success: false, status: 500, error: message } }
+    return {
+      dispatch: { selection, result: { success: false, status: 500, error: message } },
+      failure: signal?.aborted ? NOT_RETRYABLE('cancelled') : { kind: 'other', scope: 'account', retryable: true, hard: false },
+    }
   }
 }

@@ -13,15 +13,41 @@ const MAX_PREFETCH_BYTES = 8 * 1024 * 1024
 const ignore = () => {}
 
 /**
- * True when an OpenAI-style SSE event carries something the client would show or act on.
- * A bare finish_reason is not output: nodes that answer with nothing are failed over (an
- * empty reply is never what the user asked for), but they are reported as `finished`.
+ * Anthropic Messages events (native passthrough): text, thinking and tool input deltas and a
+ * tool_use block are output; `message_stop` ends the message. `error` events are caught by the
+ * caller's `event.error` check. Undefined means the event is not an Anthropic one.
  */
-function isOutputEvent(payload: string): boolean | 'error' | 'finish' {
+function anthropicVerdict(event: any): boolean | 'finish' | undefined {
+  switch (event?.type) {
+    case 'content_block_delta': {
+      const delta = event.delta || {}
+      if (delta.type === 'text_delta') return Boolean(delta.text)
+      if (delta.type === 'thinking_delta') return Boolean(delta.thinking)
+      return delta.type === 'input_json_delta'
+    }
+    case 'content_block_start': {
+      const block = event.content_block || {}
+      if (block.type === 'tool_use' || block.type === 'server_tool_use') return true
+      return block.type === 'text' ? Boolean(block.text) : false
+    }
+    case 'message_stop': return 'finish'
+    case 'message_start': case 'message_delta': case 'content_block_stop': case 'ping': return false
+    default: return undefined
+  }
+}
+
+/**
+ * True when an SSE event (OpenAI chat chunk or Anthropic Messages event) carries something the
+ * client would show or act on. A bare finish_reason is not output: nodes that answer with nothing
+ * are failed over (an empty reply is never what the user asked for), but they are reported as `finished`.
+ */
+export function isOutputEvent(payload: string): boolean | 'error' | 'finish' {
   if (payload === '[DONE]') return false
   let event: any
   try { event = JSON.parse(payload) } catch { return false }
   if (event?.error) return 'error'
+  const anthropic = anthropicVerdict(event)
+  if (anthropic !== undefined) return anthropic
   const choice = event?.choices?.[0]
   if (!choice) return false
   const delta = choice.delta || {}

@@ -1,6 +1,7 @@
 import { boundedText } from './companion'
 import type { AgentInput } from './companion'
 import type { PaneLayout, SplitDirection, TerminalTab } from './terminalTabs'
+import type { TerminalLiveInfo } from './terminalBrain'
 
 /** `opencode` is listed so the Terminal panel can route to a Work tab; the terminal host never runs it. */
 export type ShellKind = 'powershell' | 'cmd' | 'wsl' | 'opencode'
@@ -20,6 +21,10 @@ export interface TerminalSession {
   id: string; kind: ShellKind; title: string; directory: string; cols: number; rows: number
   status: 'starting' | 'running' | 'exited' | 'error'; error: string; createdAt: number
   sessionId?: string; opencode?: TerminalCreateInput['opencode']
+  /** Chosen by the user; the tab shows `title` when absent. */
+  name?: string
+  /** Live state from the host's headless mirror (not saved). */
+  info?: TerminalLiveInfo
 }
 export interface TerminalState {
   defaultDirectory: string
@@ -34,6 +39,7 @@ export interface TerminalManagerAPI {
   create: (input: TerminalCreateInput) => Promise<TerminalState>
   select: (id: string) => Promise<TerminalState>
   close: (id: string) => Promise<TerminalState>
+  rename: (id: string, name: string) => Promise<TerminalState>
   restart: (id: string) => Promise<TerminalState>
   poll: (id: string, cursor: number) => Promise<TerminalOutput>
   write: (id: string, data: string) => Promise<void>

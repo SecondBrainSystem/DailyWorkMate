@@ -4,7 +4,7 @@ import { ModelFeatureError } from '../modelFeatures'
 import { dispatchChatCompletion } from '../dispatch'
 import { loadBalancer } from '../loadbalancer'
 import { storeManager } from '../../store/store'
-import { extractTokenCount } from '../tokenUsage'
+import { createUsageTracker, extractUsage, usageForLog } from '../tokenUsage'
 import { clientAbortSignal, relayResponseStream } from '../responseStream'
 import { listInferenceModels, resolveProxyFreeModel } from '../../inference/modelListing'
 import { KiloModelError } from '../../inference/kiloModels'
@@ -85,6 +85,7 @@ router.post('/chat', async (ctx: Context) => {
   )
   ctx.state.dispatchSelection = dispatched.selection
   ctx.state.routedModel = dispatched.routedModel
+  ctx.state.servedModel = dispatched.routedModel
   if (!dispatched.result.success) {
     const retry = dispatched.result.retryAfterMs
     if (retry && Number.isFinite(retry) && retry > 0) ctx.set('Retry-After', String(Math.ceil(retry / 1000)))
@@ -98,16 +99,21 @@ router.post('/chat', async (ctx: Context) => {
     ctx.set('Content-Type', 'application/x-ndjson')
     ctx.set('Cache-Control', 'no-cache')
     ctx.set('X-Accel-Buffering', 'no')
-    const output = relayResponseStream(dispatched.result.stream, [createOpenAISseToOllamaStream(model)], 'ollama', (error, body) => {
+    // Usage is read from the hub Chat SSE, before conversion to Ollama NDJSON.
+    const tracker = createUsageTracker()
+    const output = relayResponseStream(dispatched.result.stream, [tracker.stream, createOpenAISseToOllamaStream(model)], 'ollama', (error, body) => {
       ctx.state.streamError = error?.message
       ctx.state.responseLogBody = body
       dispatched.finishStream?.(error)
-      storeManager.recordTokenUsage(request.model, extractTokenCount(body))
+      const usage = tracker.usage()
+      ctx.state.requestUsage = usageForLog(usage)
+      storeManager.recordTokenUsage(request.model, usage.total)
     })
     ctx.body = output
     if (signal.aborted) output.destroy()
     return
   }
+  ctx.state.requestUsage = usageForLog(extractUsage(dispatched.result.body))
   ctx.body = openAIResponseToOllama(dispatched.result.body, model)
 })
 

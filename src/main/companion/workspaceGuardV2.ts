@@ -5,8 +5,9 @@ import type { WorkspaceGrant } from '../../shared/companion'
 export const OPENCODE_V2_GUARD_ID = 'dailyworkmate-workspace-guard-v2'
 
 /** Self-contained official V2 Promise plugin, loaded only from our isolated runtime directory. */
-export function workspaceGuardV2Source(grants: WorkspaceGrant[], directory: string, allowShell = true): string {
-  return 'const grants = ' + JSON.stringify(grants.map(({ path, writable }) => ({ path, writable }))) + ';\nconst directory = ' + JSON.stringify(directory) + ';\nconst allowShell = ' + JSON.stringify(allowShell) + ';\n' + String.raw`
+/** `extraTools`: further tool names allowed through unchanged (the assistant's terminal tools, checked by the terminal supervisor). */
+export function workspaceGuardV2Source(grants: WorkspaceGrant[], directory: string, allowShell = true, extraTools: string[] = []): string {
+  return 'const grants = ' + JSON.stringify(grants.map(({ path, writable }) => ({ path, writable }))) + ';\nconst directory = ' + JSON.stringify(directory) + ';\nconst allowShell = ' + JSON.stringify(allowShell) + ';\nconst extraTools = ' + JSON.stringify(extraTools) + ';\n' + String.raw`
 import path from 'node:path'
 import { realpath, lstat, readdir, readFile } from 'node:fs/promises'
 const denied = message => { throw new Error('Workspace guard: ' + message) }
@@ -159,14 +160,14 @@ export default {
         if (args.background) denied('background commands are disabled')
         event.input = { ...args, workdir: target, timeout: Math.min(typeof args.timeout === 'number' && args.timeout > 0 ? args.timeout : 120000, 120000) }
         // The native shell scanner applies the configured command permission after these checks.
-      } else if (!['todowrite', 'todoread', 'todo'].includes(event.tool)) denied('unsupported tool ' + event.tool)
+      } else if (!['todowrite', 'todoread', 'todo', ...extraTools].includes(event.tool)) denied('unsupported tool ' + event.tool)
     })
   },
 }
 `
 }
 
-export async function installWorkspaceGuardV2(guardDirectory: string, grants: WorkspaceGrant[], directory: string, allowShell = true): Promise<void> {
+export async function installWorkspaceGuardV2(guardDirectory: string, grants: WorkspaceGrant[], directory: string, allowShell = true, extraTools: string[] = []): Promise<void> {
   if (!path.isAbsolute(guardDirectory) || !path.isAbsolute(directory) || !grants.length) throw new Error('Invalid managed OpenCode V2 workspace')
   if (path.relative(await realpath(directory), directory) !== '') throw new Error('Workspace target changed')
   for (const grant of grants) {
@@ -179,5 +180,5 @@ export async function installWorkspaceGuardV2(guardDirectory: string, grants: Wo
     if (entry && !entry.isFile()) throw new Error('Managed OpenCode guard file target changed')
   }
   await writeFile(path.join(guardDirectory, 'package.json'), JSON.stringify({ name: OPENCODE_V2_GUARD_ID, version: '1.0.0', type: 'module', exports: { '.': './index.js' } }), 'utf8')
-  await writeFile(path.join(guardDirectory, 'index.js'), workspaceGuardV2Source(grants, directory, allowShell), 'utf8')
+  await writeFile(path.join(guardDirectory, 'index.js'), workspaceGuardV2Source(grants, directory, allowShell, extraTools), 'utf8')
 }

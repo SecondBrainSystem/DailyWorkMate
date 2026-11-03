@@ -6,6 +6,7 @@
 import type { Context, Next } from 'koa'
 import { randomUUID } from 'crypto'
 import { storeManager } from '../../store/store'
+import { safeEqual } from '../../lib/safeEqual'
 
 /**
  * Management API Error Response Interface
@@ -110,7 +111,7 @@ export async function managementAuthMiddleware(ctx: Context, next: Next): Promis
     return
   }
 
-  if (providedToken !== managementConfig.managementApiSecret) {
+  if (!safeEqual(providedToken, managementConfig.managementApiSecret)) {
     ctx.status = 401
     ctx.body = createUnauthorizedResponse(
       'Invalid management API secret',

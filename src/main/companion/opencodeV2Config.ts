@@ -2,6 +2,7 @@ import path from 'node:path'
 import type { WorkspaceGrant } from '../../shared/companion'
 import { openCodeFreeModelBaseURL, type OpenCodeFreeModel } from './opencodeModels.ts'
 import type { ModelConnection } from '../../shared/modelConnection'
+import { TERMINAL_MCP_SERVER, TERMINAL_MCP_TOOLS, terminalMcpServerConfig } from '../supervisor/mcpConfig.ts'
 
 type Rule = { action: string; resource: string; effect: 'allow' | 'deny' | 'ask' }
 const secretPatterns = ['*.env', '*.env.*', '*credentials*', '*.pem', '*.key', '*/.ssh/*', '*/.aws/*', '*/.gnupg/*']
@@ -11,6 +12,8 @@ export function buildOpenCodeV2Config(
   grants: WorkspaceGrant[], current: WorkspaceGrant, model: string, baseURL: string,
   _worktree?: string, freeModel?: OpenCodeFreeModel, guardDirectory?: string, allowShell = true, autoApproveCommands = false,
   connection?: ModelConnection,
+  /** Assistant chat turns with terminal access: the local MCP service with the terminal tools. */
+  terminalTools?: { url: string },
 ) {
   if (!model || /[{}#\r\n\0]/.test(model)) throw new Error('Invalid OpenCode model identifier')
   if (!guardDirectory || !path.isAbsolute(guardDirectory) || /[{}\r\n\0]/.test(guardDirectory)) throw new Error('OpenCode V2 requires its managed workspace guard')
@@ -34,6 +37,8 @@ export function buildOpenCodeV2Config(
   const permissions: Rule[] = [
     { action: '*', resource: '*', effect: 'deny' },
     ...['glob', 'grep', 'todowrite', 'todoread', 'todo'].map(action => ({ action, resource: '*', effect: 'allow' as const })),
+    // Each terminal tool is approved again by the terminal supervisor (and by the user) before anything is typed.
+    ...(terminalTools ? TERMINAL_MCP_TOOLS.map(action => ({ action, resource: '*', effect: 'allow' as const })) : []),
     ...ordered.flatMap(grant => patterns(grant, true).flatMap(resource => [
       { action: 'read', resource, effect: 'allow' as const },
       { action: 'edit', resource, effect: grant.writable ? 'allow' as const : 'deny' as const },
@@ -65,7 +70,7 @@ export function buildOpenCodeV2Config(
   return {
     $schema: 'https://opencode.ai/config.json', model: selection, default_agent: 'build',
     update: 'disable', share: 'disabled', snapshots: false, warming: false,
-    lsp: false, formatter: false, websearch: false, mcp: { servers: {} },
+    lsp: false, formatter: false, websearch: false, mcp: { servers: terminalTools ? { [TERMINAL_MCP_SERVER]: terminalMcpServerConfig(terminalTools.url) } : {} },
     skills: [], instructions: [], commands: {}, references: {},
     plugins: [{ package: guardDirectory, options: { providerID, modelID } }],
     permissions,

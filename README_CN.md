@@ -4,7 +4,7 @@
 <p align="center">把 AI 助手、工作区、终端和模型管理放在一起的桌面工作搭档。</p>
 <p align="center">简体中文 · <a href="README.md">English</a> · <a href="docs/installation_CN.md">安装指南</a> · <a href="LICENSE">GPL-3.0</a></p>
 
-DailyWorkMate 帮你把每天的计划接到实际工作上：与 AI 讨论问题、整理待办，让代理在授权文件夹中处理文件，在终端运行命令，并在同一个窗口管理模型、查看请求和 Token 用量。支持自己的 API 服务、Ollama 节点，以及 OpenCode 和 Kilo 提供的免费模型入口。
+DailyWorkMate 帮你把每天的计划接到实际工作上：与 AI 讨论问题、整理待办，让代理在授权文件夹中处理文件，在终端运行命令，并在同一个窗口管理模型、查看请求和 Token 用量。支持自己的 API 服务、Ollama 节点、OpenCode 和 Kilo 提供的免费模型入口，以及用自己的 Cline Key 使用 Cline 免费模型。
 
 ## 功能一览
 
@@ -27,7 +27,7 @@ DailyWorkMate 帮你把每天的计划接到实际工作上：与 AI 讨论问�
 - **待办便签**：聊天提到 DailyTodo、Daily、Todo 或待办，或授权目录中有相关文档时，可显示纸张风格的 Markdown 便签，支持标题、嵌套清单、表格、引用和代码。
 - **直接管理任务**：添加、编辑、确认删除任务，切换“待办／进行中／已完成”；编辑保留说明和子任务，保存前检查外部文件修改冲突。个人便签保存在本地，工作区便签遵循目录权限。
 - **延续每日计划**：“拷贝最新”复制完整便签；“拷贝未完成”保留待办、进行中事项和未完成子任务。副本使用当天日期命名，原文件保留。
-- **语音与形象**：麦克风输入、可开关的自动朗读、全文或摘要朗读；支持系统语音、可选本地语音和兼容语音 API。角色可使用内置章鱼、自定义图片或受支持的 GLB/GLTF 模型。
+- **语音与形象**：麦克风输入，本地实时识别边说边出字，句首或句尾说“发送/运行”（send/run）直接发送；可开关的自动朗读、全文或摘要朗读；支持系统语音、可选本地语音和兼容语音 API。角色可使用内置章鱼、自定义图片或受支持的 GLB/GLTF 模型。
 - **从聊天进入工作**：连接工作区且模型支持工具时，可以把文件任务交给工作区代理。
 
 ## 工作区：让 AI 在授权目录中处理任务
@@ -53,7 +53,7 @@ DailyWorkMate 帮你把每天的计划接到实际工作上：与 AI 讨论问�
 
 - **多标签与分屏**：每个标签最多四个窗格，每个窗格独立运行 Shell；可拖动分隔条调整布局。
 - **恢复目录与布局**：保存未关闭标签、窗格、Shell 类型和目录；重启应用后按需启动新 Shell。应用运行期间切换页面保留现有进程。
-- **任务状态可见**：运行中的任务显示动态标记，完成后显示对勾，空闲时显示空心标记；从聊天页也能观察工作区和终端状态。
+- **任务状态可见**：运行显示动态标记，完成显示对勾，等待确认／输入显示暂停图标，错误显示警告图标。Codex 明确报告完成后立即停止激活，在终端输入可清除结果标记；重连恢复当前工作状态，不重播旧完成提示。详见[终端状态说明](docs/terminal-activity.md)。
 - **目录联动**：拖入文件夹可直接在该目录打开终端；底部路径跟随 `cd` 更新，并可在文件管理器中打开。
 - **输出操作**：选区复制、可调整的滚动历史、显示重绘，以及全屏专注模式。
 - **退出控制**：退出时等待普通终端和工作进程停止；检测到 psmux 会话时，可选择关闭、保留或取消退出。最小化到托盘可继续运行。
@@ -71,11 +71,12 @@ DailyWorkMate 帮你把每天的计划接到实际工作上：与 AI 讨论问�
 ![Token 用量监控，使用虚构演示数据](docs/screenshots/monitor.png)
 
 - **7／30／90 天视图**：查看期间 Token、请求数、失败数、成功率和平均完成耗时。
-- **消耗趋势**：切换 Token 与请求指标，通过悬停或键盘查看每天的数据；点击模型可筛选趋势，上方汇总仍显示全部模型。
-- **模型占比**：查看各模型消耗和请求量，展开完整模型列表。
+- **消耗趋势**：指标与图表整合为连续面板，支持面积图／柱状图、Token／请求指标切换，以及悬停或键盘查看日期；点击模型可筛选趋势，上方汇总仍显示全部模型。
+- **模型占比**：用分段占比条与模型排行展示 Token 和百分比，可展开完整列表；支持明暗主题及窄窗口。
 - **13 周活跃热力图**：查看活跃日期、每日请求与 Token，以及期间峰值。
 - **历史完整性提示**：统计历史至少保留 180 天；旧版本已经清理的数据标为不可用，历史不足时暂停环比，避免将缺失数据当零。
 - **日志联动**：从近期请求进入对应日志详情；请求日志和应用日志分别查看。页面可见时每 10 秒刷新，也支持手动刷新。
+- **单次请求的 Token 分项**：请求详情显示未命中缓存的输入、输出、缓存读取与写入、思考 Token，以及实际回答的模型。不估算费用。
 
 统计范围是本应用已经记录的用量。部分原生直连、内部摘要及未返回 Token 的上游响应尚未完整计入；账户额度和费用以服务商为准。
 
@@ -83,26 +84,55 @@ DailyWorkMate 帮你把每天的计划接到实际工作上：与 AI 讨论问�
 
 | 模型来源 | 功能 |
 | --- | --- |
-| **供应商与 API** | 内置渠道、API Key 预设、自定义兼容接口、多账号和模型映射。 |
+| **供应商与 API** | 内置渠道、多账号和模型映射。API Key 预设覆盖厂商、中转站和本地服务（LM Studio、oMLX、MLX-Serve，无需 Key），支持区域与 Coding/Token Plan 套餐地址、Anthropic 端点、自定义请求头和自定义兼容接口。标为免费的模型（ID 以 `:free` 结尾、供应商标为免费，或 models.dev 价格为 0）显示“免费”标识。 |
 | **Ollama** | 本地或局域网节点、节点扫描与批量导入、鉴权、模型刷新及连接检查。 |
-| **OpenCode 免费模型** | 动态免费目录与模型能力信息；支持的入口可用于聊天、工作区或兼容代理。 |
+| **OpenCode 免费模型** | 动态免费目录与模型能力信息；支持的入口可用于聊天、工作区或兼容代理。兼容代理入口目前未通过在线检查（上游返回 429），详见[免费模型连接](docs/free-models.md)。 |
 | **Kilo 免费模型** | 根据上游免费目录加载，无需个人 API Key；工作区调用要求模型支持工具。 |
+| **Cline 免费模型** | 用自己的 Cline 账号 Key 使用 Cline 的免费模型。每个模型每天有额度，用完时只暂停这个 Key 的这个模型。该预设模拟 Cline 桌面客户端，使用前请先阅读[风险提示](docs/free-models.md#cline-免费模型)。 |
 
 **模型接入 → Ollama 节点 → 全局模型路由** 提供两种选择：
 
 - **强制使用指定模型**：把适用的 API 请求统一路由到选定模型；可选择 Ollama 或支持的免费模型目标。
 - **路由原始请求模型**：按客户端请求的模型名称选择可用节点，保留客户端的模型选择。
 
-两项能力保留在同一配置中，强制模型开启时优先使用指定目标。提供路由测试按钮；保存的目标不可用时保留选择并报告错误。桌面聊天中明确选择的模型不受全局强制设置替换。
+两项能力保留在同一配置中，强制模型开启时优先使用指定目标；强制模型也可以是一个路由组。提供路由测试按钮；保存的目标不可用时保留选择并报告错误。桌面聊天中明确选择的模型不受全局强制设置替换。
 
 免费入口的目录、可用性和额度由上游控制；模型出现在列表中并不保证当前可以免费推理。图像、思考、联网和工具能力也取决于实际渠道与模型。详见[供应商参考](docs/providers/README.md)与[免费模型连接](docs/free-models.md)。
 
+### 路由组
+
+**模型接入 → 模型 → 路由组** 可以把多个模型放在同一个模型 ID `group/<id>` 后面。成员可以是已配置的模型或免费模型，路由组不能包含其他路由组。
+
+- **策略**：“按顺序”总是从第一个成员开始；“轮换”让每个请求从下一个成员开始；“加权”按整数权重分配首选成员。
+- **故障切换**：某个成员的失败如果换一个模型可能解决（限流、额度用完、服务故障、没有可用账号），就在向客户端输出任何内容之前改用下一个成员。提示词过长等错误直接返回。
+- **会话亲和**：同一会话 30 分钟内留在上次回答它的成员和账号上。会话由 `x-session-id`、`x-claude-code-session-id`、`x-opencode-session-id` 或 `session_id` 识别；都没有时，用首条用户消息加客户端 Key 识别。
+- 已启用的路由组出现在 `/v1/models` 和 Ollama 模型列表中，并包含在配置备份里。
+
 ## API 服务：让其他客户端复用模型配置
 
-- **兼容接口**：提供 OpenAI Chat Completions、Anthropic Messages，以及 Ollama 模型列表和聊天兼容接口。
+- **兼容接口**：提供 OpenAI Chat Completions 和 Responses、Anthropic Messages（含 `count_tokens` 估算），以及 Ollama 模型列表和聊天兼容接口。发给带 Anthropic 端点的供应商的 Anthropic 请求原样直通，保留提示缓存和思考签名。
 - **统一接入**：其他客户端可复用供应商、Ollama 和支持的免费模型，无需逐个维护相同配置。
 - **服务管理**：管理监听地址与端口、本地 API Key、负载均衡、失败重试、超时和模型映射。
-- **上下文与工具适配**：按渠道能力配置工具调用，使用滑动窗口、Token 限制或摘要策略管理上下文。
+- **上下文与工具适配**：按渠道能力配置工具调用，使用滑动窗口、Token 限制或摘要策略管理上下文。缺少 id 或没有结果的工具调用会被修复，开头的 `<think>` 块会转为思考内容。
+- **故障切换与冷却**：按失败原因分类（Key 无效、账号受限、余额或额度用完、限流、模型不存在、提示词过长、内容审核、服务故障），账号或单个模型按相应时长冷却，重启后仍然有效；内容审核拒绝和提示词过长原样返回，不重试也不冷却。API 供应商、自定义供应商、Anthropic 直通和免费模型的流在第一个输出之前失败时，改用其他账号或路由组的下一个成员；内置 web 供应商直接中继。所有账号都在冷却时返回 503 和 `Retry-After`。
+- **自动兼容**：API 供应商拒绝某个可选参数时，去掉该参数重发，并对该供应商和模型记住 24 小时。
+
+### Codex CLI
+
+Codex CLI 可以通过 Responses 接口使用本代理。在 `~/.codex/config.toml` 中添加一个 provider，模型可以是 `GET /v1/models` 返回的任意 ID，包括 `group/<id>`：
+
+```toml
+model = "group/coding"
+model_provider = "dailyworkmate"
+
+[model_providers.dailyworkmate]
+name = "DailyWorkMate"
+base_url = "http://127.0.0.1:11434/v1"
+wire_api = "responses"
+env_key = "DAILYWORKMATE_API_KEY"   # 该环境变量存放 API 服务中创建的本地代理 Key
+```
+
+代理不保存回复历史：需要发送完整对话（带 `previous_response_id` 返回 400），并使用 HTTP 流式请求（WebSocket 请求返回 426）。支持函数工具、Codex 的 `apply_patch` 和网页搜索，不支持 `local_shell` 和 `file_search`。使用 Kilo 和 OpenCode 免费模型时，开启网页搜索的请求会返回 400，请关闭网页搜索。以上配置已通过代理自身路由的测试，尚未用真实的 Codex CLI 会话验证。
 
 ## 外观与使用偏好
 
@@ -118,4 +148,21 @@ DailyWorkMate 帮你把每天的计划接到实际工作上：与 AI 讨论问�
 
 ## 许可证与致谢
 
-项目采用 GPL-3.0，见 [LICENSE](LICENSE) 和 [NOTICE](NOTICE)。Electron、OpenCode、Claude Code 及可选语音组件分别遵循各自许可证和使用要求。
+项目采用 GPL-3.0，见 [LICENSE](LICENSE) 和 [NOTICE](NOTICE)。
+
+DailyWorkMate 建立在以下开源项目之上，感谢它们的作者和贡献者。
+
+| 项目 | 许可证 | 用于 |
+| --- | --- | --- |
+| [Chat2API](https://github.com/xiaoY233/Chat2API)（xiaoY233） | GPL-3.0 | 本项目派生自它：网页供应商代理、适配器和管理界面。 |
+| [magpie](https://github.com/yetone/magpie)（yetone） | MIT | API 预设、Cline 免费模型、Kilo 客户端请求头、失败分类、学会降级、工具调用修复、`<think>` 拆分、Responses 转换、会话请求头和同名模型匹配。 |
+| [magpie 社区插件](https://github.com/magpie-community/plugins) | MIT | xiaozhou26 的 `zen-free` 插件：OpenCode 免费模型的请求路径、环境块和占位工具。 |
+| [dsh-our-free-model](https://github.com/Ebony-Vinyl/dsh-our-free-model)（Ebony-Vinyl） | MIT | OpenCode v2 工具定义；OpenCode 与 Kilo 免费模型调用的参考。 |
+| [terminal-mcp](https://github.com/elleryfamilia/terminal-mcp)（Ellery Familia） | MIT | 按键名到终端输入序列的转换。 |
+| [agent-of-empires](https://github.com/agent-of-empires/agent-of-empires)（Nathan Brake） | MIT | 判断智能体在等待用户的屏幕规则。 |
+| [OpenAI Codex](https://github.com/openai/codex) | Apache-2.0 | 终端活动所用 OSC 7501 任务状态的参考。 |
+| [models.dev](https://github.com/anomalyco/models.dev) | MIT | 模型元数据：输出上限和免费价格。 |
+
+移植的源码文件在文件头注明出处。[ref/README.md](ref/README.md) 列出上游文件与本项目文件的对照，以及每个项目上次融合的上游提交。
+
+Electron、OpenCode、Claude Code、node-pty 及可选语音组件（sherpa-onnx、ONNX Runtime、语音模型、[X-ASR](https://github.com/Gilgamesh-J/X-ASR) 实时识别与 [Silero VAD](https://github.com/snakers4/silero-vad)）是独立项目，分别遵循各自的许可证和使用要求。

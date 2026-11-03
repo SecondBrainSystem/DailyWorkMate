@@ -33,6 +33,13 @@ Windows development mode:
 npm run dev:win
 ```
 
+On Windows you can also double-click `debug_demo.cmd` (a menu, or `-Mode dev|isolated|check`):
+
+- `dev`: run from source with hot reload and DevTools, using your real data in `~/.dailyworkmate`. The app allows a single instance, so quit the installed app from the tray first.
+- `isolated`: data in `tmp\debug-demo` (`DAILYWORKMATE_DATA_DIR`, `DAILYWORKMATE_COMPANION_HOME`), so it runs next to the installed app; `-CopyMyData` starts from a copy of your configuration and accounts, `-Fresh` resets the demo data. If the proxy port is taken, change it under API service in the demo.
+- `check`: terminal brain unit tests, a development-mode check (React warnings fail it), a build, a real PowerShell check and UI screenshots; no model needed.
+- `-DevTools` opens DevTools at startup (F12 or Ctrl+Shift+I toggle them in any source build). `-Logging` copies Chromium logs and every renderer console message, including React development warnings, into the window; without it the window shows only the app's own output.
+
 Development entry point for macOS/Linux:
 
 ```bash

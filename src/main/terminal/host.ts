@@ -12,6 +12,8 @@ import type { ModelConnection } from '../../shared/modelConnection'
 import { closeAllTerminalProcesses, closeTerminalProcess, closeTerminalProcesses, terminalSpawner, type TerminalProcess } from '../companion/terminalProcess'
 import { appendOutput, emptyOutput, readOutput, type OutputBuffer } from './outputBuffer'
 import { findPowerShell } from './shells'
+import { TerminalMirror } from './mirror'
+import { READ_CHARS_MAX, READ_LINES_MAX, type TerminalReadMode, type TerminalReadResult, type TerminalLiveInfo } from '../../shared/terminalBrain'
 import { MAX_PANES, normalizeTabs, panesOf, removePane, siblingPane, splitPane, tabOf, validateLayout, type TerminalTab } from '../../shared/terminalTabs'
 
 export interface TerminalContext {
@@ -21,7 +23,10 @@ export interface TerminalContext {
   modelConnections?: Record<string, ModelConnection>
   modelConnectionErrors?: Record<string, string>
 }
-interface Live { session: TerminalSession; output: OutputBuffer; resume: boolean; pty?: TerminalProcess; cwdPending?: string }
+interface Live { session: TerminalSession; output: OutputBuffer; resume: boolean; pty?: TerminalProcess; cwdPending?: string; mirror?: TerminalMirror }
+/** Pushed to attached clients over their lease (see entry.ts). */
+export type TerminalHostEvent = { type: 'info'; id: string; info: TerminalLiveInfo } | { type: 'input'; id: string; at: number } | { type: 'sessions' }
+export interface TerminalInspectOptions { mode: TerminalReadMode; lines: number; maxChars?: number; markerKey?: string }
 // `tabs` is optional: files from before split panes load as one pane per tab.
 interface Saved { version: 1; preferences: TerminalPreferences; activeId: string; sessions: Array<{ session: TerminalSession; output: string; resume: boolean }>; tabs?: TerminalTab[] }
 const LIMIT = 1024 * 1024
@@ -39,6 +44,11 @@ export class TerminalHost {
   private saving: Promise<void> = Promise.resolve()
   private saveTimer?: ReturnType<typeof setTimeout>
   private shells: TerminalState['shells'] = []
+  private listeners = new Set<(event: TerminalHostEvent) => void>()
+  onEvent(listener: (event: TerminalHostEvent) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
+  private emit(event: TerminalHostEvent) {
+    for (const listener of this.listeners) { try { listener(event) } catch (error) { console.error('[Terminal host] Event listener failed:', message(error)) } }
+  }
   constructor(readonly home: string, private readonly helper: string, private readonly ptyModule: string) {}
   private file() { return path.join(this.home, 'sessions.json') }
   async initialize() {
@@ -94,7 +104,8 @@ export class TerminalHost {
         if (sessions.has(input.id)) throw new Error('Duplicate saved terminal ID')
         if (input.kind === 'opencode') { console.info('[Terminal host] Dropped legacy OpenCode tab ' + input.id + '; OpenCode now opens in Work tabs.'); continue }
         // A new host cannot restore a dead PTY's cursor, modes or alternate screen.
-        sessions.set(input.id, { session: { ...input, title: label[input.kind], createdAt: item.session.createdAt, status: 'exited', error: '' }, output: emptyOutput(), resume: item.resume })
+        const name = terminalName(item.session.name)
+        sessions.set(input.id, { session: { ...input, title: label[input.kind], ...(name ? { name } : {}), createdAt: item.session.createdAt, status: 'exited', error: '' }, output: emptyOutput(), resume: item.resume })
       } catch (error) { console.error('[Terminal host] Skipped saved terminal #' + index + ':', message(error)) }
     }
     const { tabs, problems } = normalizeTabs([...sessions.keys()], saved.tabs)
@@ -114,7 +125,7 @@ export class TerminalHost {
     return this.state()
   }
   state(): TerminalState {
-    return { defaultDirectory: os.homedir(), preferences: { ...this.preferences }, sessions: [...this.sessions.values()].map(live => ({ ...live.session })), activeId: this.activeId, shells: this.shells.map(shell => ({ ...shell })), tabs: this.tabs }
+    return { defaultDirectory: os.homedir(), preferences: { ...this.preferences }, sessions: [...this.sessions.values()].map(live => ({ ...live.session, ...(live.mirror ? { info: live.mirror.info() } : {}) })), activeId: this.activeId, shells: this.shells.map(shell => ({ ...shell })), tabs: this.tabs }
   }
   private live(id: string) {
     const live = this.sessions.get(terminalId(id))
@@ -202,12 +213,17 @@ export class TerminalHost {
     if (!current()) return
     const live = this.live(id)
     const pty = spawn(file, args, { name: 'xterm-256color', cols: live.session.cols, rows: live.session.rows, cwd: directory, env, useConptyDll: process.platform === 'win32' })
-    this.sessions.set(id, { ...live, pty, session: { ...live.session, status: 'running' } })
+    live.mirror?.dispose()
+    const mirror = new TerminalMirror({ cols: live.session.cols, rows: live.session.rows, shellPrompts: true, onChange: info => this.emit({ type: 'info', id, info }) })
+    this.sessions.set(id, { ...live, pty, mirror, session: { ...live.session, status: 'running' } })
+    this.emit({ type: 'sessions' })
     pty.onData(data => this.receive(id, pty, data))
     pty.onExit(({ exitCode }) => {
       const current = this.sessions.get(id)
       if (current?.pty !== pty) return
       this.sessions.set(id, { ...current, pty: undefined, resume: false, session: { ...current.session, status: exitCode ? 'error' : 'exited', error: exitCode ? 'Terminal exited (code ' + exitCode + ')' : '' } })
+      current.mirror?.ended()
+      this.emit({ type: 'sessions' })
       this.scheduleSave()
     })
     this.scheduleSave()
@@ -234,9 +250,11 @@ export class TerminalHost {
       } catch (error) { console.error('[Terminal] Invalid shell directory report:', message(error)) }
     }
     const moved = directory !== live.session.directory
+    void live.mirror?.write(data)
     this.sessions.set(id, { ...live, output: appendOutput(live.output, data, LIMIT), cwdPending: pending.slice(-4096), session: moved ? { ...live.session, directory } : live.session })
-    // Output is never saved; only a directory change alters sessions.json.
-    if (moved) this.scheduleSave()
+    // Output is never saved; only a directory change alters sessions.json. It also renames the tab (its folder), which
+    // the terminal supervisor shows in the assistant chat.
+    if (moved) { this.scheduleSave(); this.emit({ type: 'sessions' }) }
   }
   poll(id: string, cursor: number): TerminalOutput {
     const live = this.live(id)
@@ -244,16 +262,45 @@ export class TerminalHost {
     const { data, reset } = readOutput(live.output, cursor, LIMIT)
     return { data, cursor: live.output.cursor, reset, session: { ...live.session } }
   }
-  write(id: string, data: string) {
+  /** `brain`: typed by the terminal supervisor; `command` is the exact command it entered, for the command record. */
+  write(id: string, data: string, source: 'user' | 'brain' = 'user', command?: string) {
     const live = this.live(id)
     if (typeof data !== 'string' || data.length > 65536) throw new Error('Invalid terminal input')
+    if (source !== 'user' && source !== 'brain') throw new Error('Invalid terminal input source')
+    if (command !== undefined && (typeof command !== 'string' || command.length > 65536)) throw new Error('Invalid terminal command')
     if (live.session.status !== 'running') throw new Error('Reconnect this terminal before typing')
+    live.mirror?.input(data, source, command)
     live.pty?.write(data)
+    if (source === 'brain') this.emit({ type: 'input', id: live.session.id, at: Date.now() })
+  }
+  /** Plain-text view of a terminal for the supervisor. Waits until output received so far is rendered. */
+  async inspect(id: string, options: TerminalInspectOptions): Promise<TerminalReadResult & { info?: TerminalLiveInfo }> {
+    const live = this.live(id)
+    if (!options || !['new', 'screen', 'tail'].includes(options.mode) || !Number.isInteger(options.lines) || options.lines < 1 || options.lines > READ_LINES_MAX) throw new Error('Invalid terminal read')
+    if (options.markerKey !== undefined && !validMarkerKey(options.markerKey)) throw new Error('Invalid terminal read position')
+    const maxChars = Math.min(READ_CHARS_MAX, Number.isInteger(options.maxChars) && options.maxChars! > 0 ? options.maxChars! : READ_CHARS_MAX)
+    if (!live.mirror) return { text: '', lines: 0, truncated: false, dropped: false }
+    await live.mirror.flushed()
+    return { ...live.mirror.read({ mode: options.mode, lines: options.lines, maxChars, markerKey: options.markerKey }), info: live.mirror.info() }
+  }
+  /** Forget a grant's read positions in every terminal. */
+  dropMarkers(prefix: string) {
+    if (!validMarkerKey(prefix)) throw new Error('Invalid terminal read position')
+    for (const live of this.sessions.values()) live.mirror?.dropMarkers(prefix)
+  }
+  rename(id: string, value: unknown) {
+    const live = this.live(id)
+    const name = terminalName(value)
+    const { name: _previous, ...session } = live.session
+    this.sessions.set(live.session.id, { ...live, session: name ? { ...session, name } : session })
+    this.emit({ type: 'sessions' })
+    this.scheduleSave(); return this.state()
   }
   resize(id: string, cols: number, rows: number) {
     const live = this.live(id)
     validateTerminalCreate({ ...live.session, cols, rows })
     live.pty?.resize(cols, rows)
+    live.mirror?.resize(cols, rows)
     this.sessions.set(id, { ...live, session: { ...live.session, cols, rows } }); this.scheduleSave()
   }
   async select(id: string) {
@@ -288,7 +335,9 @@ export class TerminalHost {
   }
   async close(id: string) {
     await this.stop(id)
+    this.sessions.get(id)?.mirror?.dispose()
     this.sessions.delete(id)
+    this.emit({ type: 'sessions' })
     // The sibling takes over the closed pane's area and focus; the last pane closes its tab.
     const owner = tabOf(this.tabs, id)
     const layout = owner && removePane(owner.layout, id)
@@ -303,7 +352,8 @@ export class TerminalHost {
   async restart(id: string) {
     await this.stop(id)
     const live = this.live(id)
-    this.sessions.set(id, { ...live, output: emptyOutput(), cwdPending: '', resume: true })
+    live.mirror?.dispose()
+    this.sessions.set(id, { ...live, output: emptyOutput(), cwdPending: '', resume: true, mirror: undefined })
     await this.start(id)
     await this.save(); return this.state()
   }
@@ -330,4 +380,14 @@ export class TerminalHost {
     this.saving = operation.catch(error => console.error('[Terminal] Save failed:', error.message))
     return operation
   }
+}
+
+const validMarkerKey = (value: unknown) => typeof value === 'string' && /^[\w:.-]{1,120}$/.test(value)
+/** A user-chosen tab name: one line, at most 40 characters. Empty: use the default label. */
+export function terminalName(value: unknown): string {
+  if (value === undefined || value === null) return ''
+  if (typeof value !== 'string') throw new Error('Invalid terminal name')
+  const name = value.replace(/\s+/g, ' ').trim()
+  if (name.length > 40 || /[\u0000-\u001f\u007f]/.test(name)) throw new Error('Terminal names are one line of at most 40 characters')
+  return name
 }

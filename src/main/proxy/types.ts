@@ -62,12 +62,32 @@ export interface ChatMessageContent {
 }
 
 /**
+ * Key of the Anthropic native passthrough data on a hub request. A Symbol, so a client can never
+ * set it: JSON bodies only produce string keys. Object spread and rest copy it (dispatch and the
+ * request pipeline copy requests that way), and JSON.stringify skips it, so it is never logged
+ * or serialized into an upstream body.
+ */
+export const ANTHROPIC_PASSTHROUGH: unique symbol = Symbol('chat2api.anthropicPassthrough')
+
+export interface AnthropicPassthrough {
+  /**
+   * Original Anthropic Messages body from `/v1/messages`, sent unchanged (model aside) when the
+   * selected provider speaks Anthropic, so cache_control, thinking signatures and tool ids survive.
+   */
+  body: Record<string, unknown>
+  /** Client headers kept for the passthrough; only a validated `anthropic-beta`. */
+  headers?: Record<string, string>
+}
+
+/**
  * Chat Completions Request
  */
 export interface ChatCompletionRequest extends ModelFeatureInput {
   /** Internal transport controls; never serialize these into provider messages. */
   _signal?: AbortSignal
   _timeout?: number
+  /** Anthropic native passthrough data, set only by `routes/claude.ts` (see {@link ANTHROPIC_PASSTHROUGH}). */
+  [ANTHROPIC_PASSTHROUGH]?: AnthropicPassthrough
   model: string
   /** Original model name before mapping (used for feature detection like web search, thinking mode) */
   originalModel?: string
@@ -247,6 +267,8 @@ export interface ForwardResult {
   body?: any
   stream?: NodeJS.ReadableStream
   skipTransform?: boolean
+  /** Wire format of `body` / `stream`; `anthropic` for native Messages passthrough (default `openai`). */
+  wireFormat?: 'openai' | 'anthropic'
   error?: string
   errorCode?: string
   /** Upstream Retry-After, in milliseconds, when the failure carried one. */

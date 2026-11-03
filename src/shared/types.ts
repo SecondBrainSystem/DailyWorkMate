@@ -147,6 +147,16 @@ export interface Provider {
   /** Official API preset id and wire protocol (upstreamKind `api`). */
   apiPreset?: string
   apiProtocol?: 'openai' | 'anthropic'
+  /** Preset region (or plan) the address belongs to; absent for custom addresses. */
+  apiRegion?: string
+  /** Anthropic Messages base address, when the upstream serves one. */
+  apiAnthropicEndpoint?: string
+  /** OpenAI Responses base address, when the upstream serves one. */
+  apiResponsesEndpoint?: string
+  /** Header the key goes in, learned while reading the model list. */
+  apiAuthHeader?: 'bearer' | 'x-api-key'
+  /** Models the upstream marks as free. */
+  apiFreeModels?: string[]
 }
 
 export interface ModelMapping {

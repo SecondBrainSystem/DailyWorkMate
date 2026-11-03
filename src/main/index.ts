@@ -1,7 +1,7 @@
 import './branding'
 import { app, BrowserWindow, nativeTheme, dialog } from 'electron'
 import { join } from 'path'
-import { createWindow, getMainWindow, loadUrl, loadFile, openDevTools, confirmDiscardUnsavedChanges } from './window/manager'
+import { createWindow, getMainWindow, loadUrl, loadFile, openDevTools, toggleDevTools, confirmDiscardUnsavedChanges } from './window/manager'
 import { createTrayManager, TrayManager } from './tray/TrayManager'
 import { registerIpcHandlers } from './ipc/handlers'
 import { UpdaterManager } from './updater'
@@ -177,8 +177,14 @@ async function setupApp(): Promise<void> {
 
   await loadAppContent(mainWindow)
 
-  if (process.env.NODE_ENV === 'development') {
-    openDevTools()
+  // Development builds keep DevTools closed unless asked for; F12 or Ctrl+Shift+I toggles them.
+  if (!app.isPackaged) {
+    mainWindow.webContents.on('before-input-event', (event, input) => {
+      if (input.type !== 'keyDown') return
+      const key = input.key.toLowerCase()
+      if (key === 'f12' || (key === 'i' && input.shift && (input.control || input.meta))) { event.preventDefault(); toggleDevTools() }
+    })
+    if (process.env.DAILYWORKMATE_DEVTOOLS === '1') openDevTools()
   }
 }
 

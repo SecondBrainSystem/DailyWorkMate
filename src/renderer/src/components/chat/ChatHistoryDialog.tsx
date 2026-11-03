@@ -42,7 +42,7 @@ export function ChatHistoryDialog({ open, onOpenChange, items, activeId, busy, l
           <RefreshCw className={cn('h-4 w-4', loading && 'animate-spin')} />
         </Button>
       </div>
-      {error && <p role="alert" className="rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger"><ErrorText error={error} /></p>}
+      {error && <div role="alert" className="rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger"><ErrorText error={error} /></div>}
       <div className="min-h-0 flex-1 overflow-y-auto" aria-busy={busy || loading}>
         {loading && items.length === 0 ? <p role="status" className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground"><LoaderCircle className="h-4 w-4 animate-spin" />{t('common.loading')}</p>
           : filtered.length === 0 ? <p className="rounded-xl border border-dashed py-10 text-center text-sm text-muted-foreground">{t(search ? 'chat.history.noResults' : 'chat.history.empty')}</p>

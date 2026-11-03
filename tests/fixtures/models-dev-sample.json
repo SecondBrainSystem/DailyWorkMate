@@ -1,0 +1,128 @@
+{
+  "anthropic": {
+    "id": "anthropic",
+    "name": "Anthropic",
+    "npm": "@ai-sdk/anthropic",
+    "models": {
+      "claude-sonnet-4-20250514": {
+        "id": "claude-sonnet-4-20250514",
+        "name": "Claude Sonnet 4",
+        "attachment": true,
+        "reasoning": true,
+        "tool_call": true,
+        "temperature": true,
+        "release_date": "2025-05-22",
+        "modalities": { "input": ["text", "image", "pdf"], "output": ["text"] },
+        "cost": { "input": 3, "output": 15, "cache_read": 0.3, "cache_write": 3.75 },
+        "limit": { "context": 200000, "output": 64000 }
+      },
+      "claude-3-5-haiku-20241022": {
+        "id": "claude-3-5-haiku-20241022",
+        "name": "Claude Haiku 3.5",
+        "reasoning": false,
+        "tool_call": true,
+        "temperature": true,
+        "release_date": "2024-10-22",
+        "status": "deprecated",
+        "modalities": { "input": ["text", "image"], "output": ["text"] },
+        "cost": { "input": 0.8, "output": 4 },
+        "limit": { "context": 200000, "output": 8192 }
+      }
+    }
+  },
+  "openai": {
+    "id": "openai",
+    "name": "OpenAI",
+    "models": {
+      "gpt-4o": {
+        "id": "gpt-4o",
+        "name": "GPT-4o",
+        "reasoning": false,
+        "tool_call": true,
+        "temperature": true,
+        "release_date": "2024-05-13",
+        "modalities": { "input": ["text", "image"], "output": ["text"] },
+        "cost": { "input": 2.5, "output": 10, "cache_read": 1.25 },
+        "limit": { "context": 128000, "output": 16384 }
+      },
+      "gpt-4.1-mini": {
+        "id": "gpt-4.1-mini",
+        "name": "GPT-4.1 mini",
+        "free": true,
+        "tool_call": true,
+        "modalities": { "input": ["text", "image"], "output": ["text"] },
+        "cost": { "input": 0.4, "output": 1.6 },
+        "limit": { "context": 1047576, "output": 32768 }
+      }
+    }
+  },
+  "openrouter": {
+    "id": "openrouter",
+    "name": "OpenRouter",
+    "models": {
+      "openai/gpt-4o": {
+        "id": "openai/gpt-4o",
+        "name": "GPT-4o (OpenRouter)",
+        "tool_call": true,
+        "modalities": { "input": ["text"], "output": ["text"] },
+        "cost": { "input": 2.5, "output": 10 },
+        "limit": { "context": 64000, "output": 4096 }
+      },
+      "deepseek/deepseek-r1:free": {
+        "id": "deepseek/deepseek-r1:free",
+        "name": "DeepSeek R1 (free)",
+        "reasoning": true,
+        "tool_call": false,
+        "modalities": { "input": ["text"], "output": ["text"] },
+        "cost": { "input": 0, "output": 0 },
+        "limit": { "context": 163840, "output": 163840 }
+      },
+      "qwen/qwen3-coder": {
+        "id": "qwen/qwen3-coder",
+        "name": "Qwen3 Coder",
+        "modalities": { "input": ["text"], "output": ["text"] },
+        "cost": { "input": 0, "output": 0, "cache_read": 0.1 },
+        "limit": { "context": 262144, "output": 65536 }
+      },
+      "google/gemini-tiered": {
+        "id": "google/gemini-tiered",
+        "name": "Gemini Tiered",
+        "cost": { "input": 0, "output": 0, "context_over_200k": { "input": 2.5, "output": 15 } },
+        "limit": { "context": 1000000, "output": 65536 }
+      }
+    }
+  },
+  "deepseek": {
+    "id": "deepseek",
+    "name": "DeepSeek",
+    "models": {
+      "deepseek-reasoner": {
+        "id": "deepseek-reasoner",
+        "name": "DeepSeek Reasoner",
+        "reasoning": true,
+        "tool_call": true,
+        "temperature": false,
+        "modalities": { "input": ["text"], "output": ["text"] },
+        "cost": { "input": 0.28, "output": 0.42, "cache_read": 0.028 },
+        "limit": { "context": 128000, "output": 64000 }
+      }
+    }
+  },
+  "opencode": {
+    "id": "opencode",
+    "name": "OpenCode Zen",
+    "models": {
+      "big-pickle": {
+        "id": "big-pickle",
+        "name": "Big Pickle",
+        "tool_call": true,
+        "modalities": { "input": ["text"], "output": ["text"] },
+        "cost": { "input": 0, "output": 0, "cache_read": 0, "cache_write": 0 },
+        "limit": { "context": 200000, "output": 128000 }
+      }
+    }
+  },
+  "../evil": { "models": { "x": { "name": "bad provider id" } } },
+  "empty": { "id": "empty", "models": {} },
+  "broken": "not an object"
+}

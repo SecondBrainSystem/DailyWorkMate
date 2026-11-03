@@ -49,6 +49,12 @@ export function OpenCodeTerminal({ input, prepare, onSession, onPhase, onActivit
   // A saved native ID is returned during startup. Updating it must not restart the same terminal.
   const initial = useRef(input)
   initial.current = input
+  // The main process names this tab after the Work session for the terminal supervisor; renames follow.
+  const opened = useRef('')
+  useEffect(() => {
+    if (!opened.current || input.label === undefined) return
+    void window.electronAPI.companion.labelTerminal(opened.current, input.label).catch(error => console.error('[Work] Rename tab for the supervisor:', error))
+  }, [input.label])
   const scope = JSON.stringify({ workspace: input.workspaceId, group: input.groupId, access: input.accessScope,
     folder: input.relativePath, model: input.model })
   useEffect(() => { callbacks.current.onPhase?.(phase) }, [phase])
@@ -128,7 +134,7 @@ export function OpenCodeTerminal({ input, prepare, onSession, onPhase, onActivit
       if (next.reset) terminal.reset()
       if (next.data) await new Promise<void>(resolve => terminal.write(next.data, resolve))
       if (next.data) tracker.output()
-      attached = true
+      if (!attached) { attached = true; tracker.synchronize() }
       if (!next.running && !next.starting) tracker.ended()
       if (cancelled) return
       if (next.error) report(next.error)
@@ -198,6 +204,7 @@ export function OpenCodeTerminal({ input, prepare, onSession, onPhase, onActivit
       requested = true
       const next = await api.openTerminal({ ...initial.current, terminalId: requestId, cols: terminal.cols, rows: terminal.rows })
       if (cancelled) { await api.closeTerminal(next.id); return }
+      opened.current = next.id
       await accept(next)
       if (cancelled) return
       resize(); if (!callbacks.current.hidden) terminal.focus()
@@ -228,6 +235,6 @@ export function OpenCodeTerminal({ input, prepare, onSession, onPhase, onActivit
     <div ref={host} className="companion-terminal-host" title={t('terminal.copyHint')} />
     {phase === 'starting' && <div className="companion-terminal-loading" role="status"><LoaderCircle size={18} className="animate-spin" />{stage === 'verify' ? t('terminal.work.verifying') : t('terminal.work.starting')}
 </div>}
-    {error && <p className="companion-terminal-error" role="alert"><ErrorText error={error} /></p>}
+    {error && <div className="companion-terminal-error" role="alert"><ErrorText error={error} /></div>}
   </section>
 }

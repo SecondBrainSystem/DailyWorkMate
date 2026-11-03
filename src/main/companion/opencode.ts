@@ -18,6 +18,7 @@ import { managedRuntimeExecutable, rollbackManagedRuntime } from './runtimeUpdat
 import { isOpenCodeFreeModel, resolveOpenCodeFreeModel, type OpenCodeFreeModel } from './opencodeModels'
 import { workspaceAccess, workspaceRemoteSession, workspaceSessionPrefix } from './workspaceGroups'
 import { staleProcessesReaped, trackProcess } from './processRegistry'
+import { TERMINAL_MCP_TOKEN_ENV, TERMINAL_MCP_TOOLS, TERMINAL_TOOL_NAMES } from '../supervisor/mcpConfig'
 
 interface RemotePart { id: string; type: string; text?: string; tool?: string; state?: { status?: string; title?: string; input?: unknown; error?: string } }
 interface RemoteMessage { info: { id: string; role: string; error?: { name?: string; data?: { message?: string } } }; parts: RemotePart[] }
@@ -66,9 +67,13 @@ export function shellPolicy(owner: Owner, input: ScopeInput, grants: WorkspaceGr
   return { allowShell, autoApproveCommands: allowShell }
 }
 const joinText = (order: readonly string[], parts: ReadonlyMap<string, readonly string[]>) => order.flatMap(id => parts.get(id) || []).join('\n')
+/** The local MCP service with the assistant's terminal tools; undefined while it is not running. */
+export interface TerminalToolsEndpoint { url: string; token: string }
 export interface OpenCodeServiceOptions {
   /** Minimum milliseconds between remote refreshes while a chat turn runs; tests use 0. */
   refreshIntervals?: Partial<{ messages: number; live: number; permissions: number }>
+  /** Chat turns with terminal access get these tools; Work tabs never do. */
+  terminalTools?: () => TerminalToolsEndpoint | undefined
 }
 
 export function runtimeExecutable(home: string): string {
@@ -107,6 +112,7 @@ export class OpenCodeService {
   private refreshedAt = { messages: 0, permissions: 0 }
   private refreshing: Promise<void> | null = null
   private readonly intervals: { messages: number; live: number; permissions: number }
+  private readonly terminalTools: () => TerminalToolsEndpoint | undefined
   private beforeMessages = new Set<string>()
   private remoteSessionId = ''
   private nextAttachment = 0
@@ -114,6 +120,7 @@ export class OpenCodeService {
   constructor(private readonly storage: CompanionStorage, private readonly getProxyConfig: () => ProxyConnection, private readonly bundledExecutable?: string,
     private readonly resolveConnection?: (model: string) => Promise<ModelConnection>, options: OpenCodeServiceOptions = {}) {
     this.intervals = { messages: 1000, live: 3000, permissions: 750, ...options.refreshIntervals }
+    this.terminalTools = options.terminalTools || (() => undefined)
   }
   private executable() { return managedRuntimeExecutable(this.storage.home) || (this.bundledExecutable && existsSync(this.bundledExecutable) ? this.bundledExecutable : runtimeExecutable(this.storage.home)) }
   available() { return existsSync(this.executable()) }
@@ -138,8 +145,9 @@ export class OpenCodeService {
     return workspaceAccess([selected], [], { workspaceId: selected.id, accessScope: 'group' })
   }
   /** Start or reuse the server for this scope. The returned server is held; the caller releases the hold. */
-  private async launch(owner: Owner, input: ScopeInput, grants: WorkspaceGrant[], selected: WorkspaceGrant, model: string, active: () => void, freeModel?: OpenCodeFreeModel): Promise<Server> {
+  private async launch(owner: Owner, input: ScopeInput, grants: WorkspaceGrant[], selected: WorkspaceGrant, model: string, active: () => void, freeModel?: OpenCodeFreeModel, terminalTools?: TerminalToolsEndpoint): Promise<Server> {
     active()
+    if (terminalTools && owner !== 'agent') throw new Error('Terminal tools are available to assistant chat turns only')
     const { allowShell, autoApproveCommands } = shellPolicy(owner, input, grants)
     const connection: ModelConnection | undefined = freeModel ? undefined : this.resolveConnection
       ? await this.resolveConnection(model)
@@ -150,27 +158,27 @@ export class OpenCodeService {
     const headerEnvironment = Object.fromEntries(headerValues.map(([, value], index) => ['DAILYWORKMATE_MODEL_HEADER_' + index, value]))
     const configConnection = connection ? { ...connection, headers: Object.fromEntries(headerValues.map(([name], index) => [name, '{env:DAILYWORKMATE_MODEL_HEADER_' + index + '}'])) } : undefined
     const data = path.join(this.storage.home, 'data', 'opencode-v2')
-    const identity = JSON.stringify({ config: buildOpenCodeV2Config(grants, selected, model, baseURL, undefined, freeModel, path.join(data, 'servers'), allowShell, autoApproveCommands, configConnection), apiKey, headers: headerValues, autoApproveCommands, owner, directory: selected.path, scope: { workspaceId: input.workspaceId, groupId: input.groupId, accessScope: input.accessScope, relativePath: input.relativePath } })
+    const identity = JSON.stringify({ config: buildOpenCodeV2Config(grants, selected, model, baseURL, undefined, freeModel, path.join(data, 'servers'), allowShell, autoApproveCommands, configConnection, terminalTools && { url: terminalTools.url }), terminalToken: terminalTools?.token, apiKey, headers: headerValues, autoApproveCommands, owner, directory: selected.path, scope: { workspaceId: input.workspaceId, groupId: input.groupId, accessScope: input.accessScope, relativePath: input.relativePath } })
     const key = createHash('sha256').update(identity).digest('hex').slice(0, 16)
     const pending = this.launches.get(key)
     if (pending) {
       // A concurrent launch for the same owner and scope is starting this exact server (owner is part of the
       // identity, so chat and Work never share one): wait for it instead of starting a second process.
       await pending.catch(() => undefined)
-      return this.launch(owner, input, grants, selected, model, active, freeModel)
+      return this.launch(owner, input, grants, selected, model, active, freeModel, terminalTools)
     }
     const existing = this.servers.get(key)
     if (existing?.validated && existing.child && existing.address && !existing.retired) { existing.holds++; return existing }
     if (existing) this.shutdownServer(existing)
     const started = this.startServer(owner, key, input, grants, selected, model, active,
-      { allowShell, autoApproveCommands, apiKey, headerValues, headerEnvironment, configConnection, freeModel, baseURL })
+      { allowShell, autoApproveCommands, apiKey, headerValues, headerEnvironment, configConnection, freeModel, baseURL, terminalTools })
     this.launches.set(key, started)
     try { return await started } finally { if (this.launches.get(key) === started) this.launches.delete(key) }
   }
 
   private async startServer(owner: Owner, key: string, input: ScopeInput, grants: WorkspaceGrant[], selected: WorkspaceGrant, model: string, active: () => void,
-    options: ShellPolicy & { apiKey: string; baseURL: string; headerValues: Array<[string, string]>; headerEnvironment: Record<string, string>; configConnection?: ModelConnection; freeModel?: OpenCodeFreeModel }): Promise<Server> {
-    const { allowShell, autoApproveCommands, apiKey, baseURL, headerValues, headerEnvironment, configConnection, freeModel } = options
+    options: ShellPolicy & { apiKey: string; baseURL: string; headerValues: Array<[string, string]>; headerEnvironment: Record<string, string>; configConnection?: ModelConnection; freeModel?: OpenCodeFreeModel; terminalTools?: TerminalToolsEndpoint }): Promise<Server> {
+    const { allowShell, autoApproveCommands, apiKey, baseURL, headerValues, headerEnvironment, configConnection, freeModel, terminalTools } = options
     const data = path.join(this.storage.home, 'data', 'opencode-v2')
     // A server left by a crashed run may still hold this profile's database.
     await staleProcessesReaped(this.storage.home)
@@ -180,9 +188,10 @@ export class OpenCodeService {
     if (!this.available()) throw new Error('OpenCode is not installed. Run npm run companion:setup in the project folder.')
     const directory = path.join(data, 'servers', key)
     const guard = path.join(directory, 'guard')
-    const config = buildOpenCodeV2Config(grants, selected, model, baseURL, undefined, freeModel, guard, allowShell, autoApproveCommands, configConnection)
+    const config = buildOpenCodeV2Config(grants, selected, model, baseURL, undefined, freeModel, guard, allowShell, autoApproveCommands, configConnection, terminalTools && { url: terminalTools.url })
     await Promise.all([...['config', 'cache', 'data', 'state', 'home', 'tmp'].map(name => path.join(data, name)), directory].map(folder => mkdir(folder, { recursive: true })))
-    await installWorkspaceGuardV2(guard, grants, selected.path, allowShell)
+    // OpenCode reports MCP tools to plugins by their full name; the short names are accepted as well.
+    await installWorkspaceGuardV2(guard, grants, selected.path, allowShell, terminalTools ? [...TERMINAL_MCP_TOOLS, ...TERMINAL_TOOL_NAMES] : [])
     // The exported config contains an environment reference, never the actual proxy key.
     await writeFile(path.join(directory, 'opencode.json'), JSON.stringify(config, null, 2), { mode: 0o600 })
     const port = await new Promise<number>((resolve, reject) => {
@@ -215,6 +224,7 @@ export class OpenCodeService {
         OPENCODE_DISABLE_MODELS_FETCH: 'true', OPENCODE_PASSWORD: server.password, OPENCODE_SERVER_PASSWORD: server.password,
         DAILYWORKMATE_PROXY_KEY: apiKey,
         ...headerEnvironment,
+        ...(terminalTools ? { [TERMINAL_MCP_TOKEN_ENV]: terminalTools.token } : {}),
       },
     })
     trackProcess(this.storage.home, child, { kind: 'opencode', executable, marker: '--port ' + port, spawnedAfter, spawnedBefore: Date.now(), group: process.platform !== 'win32' })
@@ -278,11 +288,11 @@ export class OpenCodeService {
     await Promise.all(closingIn(this.storage.home))
     await rollbackManagedRuntime(this.storage.home)
   }
-  private async launchWithRollback(owner: Owner, input: ScopeInput, grants: WorkspaceGrant[], selected: WorkspaceGrant, model: string, active: () => void, freeModel?: OpenCodeFreeModel) {
-    try { return await this.launch(owner, input, grants, selected, model, active, freeModel) }
+  private async launchWithRollback(owner: Owner, input: ScopeInput, grants: WorkspaceGrant[], selected: WorkspaceGrant, model: string, active: () => void, freeModel?: OpenCodeFreeModel, terminalTools?: TerminalToolsEndpoint) {
+    try { return await this.launch(owner, input, grants, selected, model, active, freeModel, terminalTools) }
     catch (error) {
       await this.rollback(error, active)
-      return this.launch(owner, input, grants, selected, model, active, freeModel)
+      return this.launch(owner, input, grants, selected, model, active, freeModel, terminalTools)
     }
   }
 
@@ -294,6 +304,10 @@ export class OpenCodeService {
     boundedText(input.prompt, 'task', 2_000_000, true)
     boundedText(input.model, 'model', 300, true)
     const systemPrompt = input.systemPrompt === undefined ? '' : boundedText(input.systemPrompt, 'system prompt', 100000)
+    // The grant itself is checked by the terminal supervisor on every call; here it only switches the tools on.
+    const terminalGrant = input.terminalGrant === undefined ? '' : boundedText(input.terminalGrant, 'terminal access', 64, true)
+    const terminalTools = terminalGrant ? this.terminalTools() : undefined
+    if (terminalGrant && !terminalTools) throw new Error('终端工具服务没有运行，请重启应用。 / The terminal tools service is not running; restart the application.')
     this.agentStarting = true
     const active = this.guard('agent', ++this.agentAttempt)
     try {
@@ -302,7 +316,7 @@ export class OpenCodeService {
       const freeModel = isOpenCodeFreeModel(input.model) ? await resolveOpenCodeFreeModel(input.model) : undefined
       const plainChat = input.workspaceId === ''
       const { allowShell } = shellPolicy('agent', input, grants)
-      const server = await this.launchWithRollback('agent', input, grants, selected, input.model, active, freeModel)
+      const server = await this.launchWithRollback('agent', input, grants, selected, input.model, active, freeModel, terminalTools)
       try {
         active()
         const previous = this.agentServer

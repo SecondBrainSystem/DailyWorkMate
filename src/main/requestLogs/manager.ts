@@ -1,6 +1,7 @@
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { localDateKey } from '../../shared/localDate.ts'
+import { NdjsonLog } from '../lib/ndjsonLog.ts'
 
 import type { RequestLogEntry } from '../store/types.ts'
 import type {
@@ -22,23 +23,26 @@ interface RequestLogManagerOptions {
 }
 
 export class RequestLogManager {
-  private readonly logFile: string
+  private readonly log: NdjsonLog<RequestLogEntry>
   private readonly storageDir: string
   private requestLogs: RequestLogEntry[] = []
   private config: RequestLogConfig
   private initialized = false
   private persistTimer: NodeJS.Timeout | null = null
-  private dirty = false
   private retentionDays = Infinity
   setRetentionDays(days: number): void {
     this.retentionDays = Number.isFinite(days) ? Math.max(1, days) : Infinity
-    this.prune()
+    // A shorter retention is a removal the user asked for, so it must reach the file now.
+    if (this.prune()) this.rewriteFile()
   }
-  private prune(): void {
-    if (!Number.isFinite(this.retentionDays)) return
+  /** Drops entries past retention. Aged-out lines stay in the file until compaction; loading skips them. */
+  private prune(): boolean {
+    if (!Number.isFinite(this.retentionDays)) return false
     const cutoff = new Date(); cutoff.setDate(cutoff.getDate() - this.retentionDays); cutoff.setHours(0, 0, 0, 0)
     const filtered = this.requestLogs.filter(entry => entry.timestamp >= cutoff.getTime())
-    if (filtered.length !== this.requestLogs.length) { this.requestLogs = filtered; this.schedulePersist() }
+    if (filtered.length === this.requestLogs.length) return false
+    this.requestLogs = filtered
+    return true
   }
   private readonly persistDelayMs = 2000
   /** Live-view notifications: at most one per log entry per window, carrying its latest state. */
@@ -75,7 +79,7 @@ export class RequestLogManager {
 
   constructor(options: RequestLogManagerOptions) {
     this.storageDir = options.storageDir
-    this.logFile = join(options.storageDir, 'request-logs.ndjson')
+    this.log = new NdjsonLog(join(options.storageDir, 'request-logs.ndjson'))
     this.config = normalizeRequestLogConfig(options.config)
   }
 
@@ -83,18 +87,25 @@ export class RequestLogManager {
     if (this.initialized) return
 
     mkdirSync(this.storageDir, { recursive: true })
-    this.requestLogs = this.loadRequestLogs().map(entry => ({
+    const loaded = this.log.load()
+    const sanitized = loaded.map(entry => ({
       ...entry, ...sanitizeRequestLogEntry(entry, { ...this.config, includeBodies: true }),
     }))
+    this.requestLogs = trimRequestLogsToMaxEntries(sanitized, this.config)
     this.prune()
     this.initialized = true
-    if (this.requestLogs.length) this.schedulePersist()
+    // Stricter redaction or a smaller body limit than the file was written with: scrub the file too.
+    if (sanitized.some((entry, index) => SANITIZED_FIELDS.some(field => entry[field] !== loaded[index][field]))) this.rewriteFile()
   }
 
   setConfig(config: Partial<RequestLogConfig>): void {
     this.config = normalizeRequestLogConfig(config)
-    this.requestLogs = trimRequestLogsToMaxEntries(this.requestLogs, this.config)
-    this.schedulePersist()
+    const trimmed = trimRequestLogsToMaxEntries(this.requestLogs, this.config)
+    // Every config save passes through here; only a lower limit that removed entries rewrites the file.
+    if (trimmed.length !== this.requestLogs.length) {
+      this.requestLogs = trimmed
+      this.rewriteFile()
+    }
   }
 
   async migrateLegacyLogs(legacyLogs: RequestLogEntry[]): Promise<boolean> {
@@ -113,7 +124,7 @@ export class RequestLogManager {
         })),
       this.config,
     )
-    this.schedulePersist()
+    this.rewriteFile()
 
     return true
   }
@@ -133,6 +144,7 @@ export class RequestLogManager {
     this.prune()
     this.requestLogs = [...this.requestLogs, logEntry]
     this.requestLogs = trimRequestLogsToMaxEntries(this.requestLogs, this.config)
+    this.log.markChanged(logEntry.id)
     this.schedulePersist()
     this.notifyChanged(logEntry)
 
@@ -151,6 +163,7 @@ export class RequestLogManager {
     }
 
     this.requestLogs = this.requestLogs.map((entry, i) => i === index ? { ...entry, ...sanitizeRequestLogUpdates(updates, this.config) } : entry)
+    this.log.markChanged(id)
     this.schedulePersist()
     this.notifyChanged(this.requestLogs[index])
     return true
@@ -159,21 +172,14 @@ export class RequestLogManager {
   getRequestLogs(limit?: number, filter?: RequestLogFilter): RequestLogEntry[] {
     this.ensureInitialized()
     this.prune()
-    let result = [...this.requestLogs]
-
-    if (filter?.status) {
-      result = result.filter((entry) => entry.status === filter.status)
-    }
-
-    if (filter?.providerId) {
-      result = result.filter((entry) => entry.providerId === filter.providerId)
-    }
-
-    result.sort((a, b) => b.timestamp - a.timestamp)
-    if (filter?.keyword) {
-      const query = filter.keyword.toLowerCase().slice(0, 500)
-      result = result.filter(entry => [entry.model, entry.actualModel, entry.providerName, entry.accountName, entry.userInput, entry.errorMessage, entry.url].some(value => value?.toLowerCase().includes(query)))
-    }
+    const query = filter?.keyword?.toLowerCase().slice(0, 500)
+    // One filtering pass makes the only copy; entries are stored in time order, so reversing first leaves the
+    // stable sort little to do and keeps the later-added entry first when two share a millisecond.
+    const result = this.requestLogs.filter(entry => (!filter?.status || entry.status === filter.status)
+      && (!filter?.providerId || entry.providerId === filter.providerId)
+      && (!query || [entry.model, entry.actualModel, entry.providerName, entry.accountName, entry.userInput, entry.errorMessage, entry.url].some(value => value?.toLowerCase().includes(query))))
+      .reverse()
+      .sort((a, b) => b.timestamp - a.timestamp)
     const offset = Math.max(0, Math.floor(filter?.offset || 0))
     const page = result.slice(offset, limit && limit > 0 ? offset + limit : undefined)
     return filter?.summaryOnly ? page.map(({ requestBody: _request, responseBody: _response, errorStack: _stack, ...entry }) => entry) : page
@@ -187,7 +193,7 @@ export class RequestLogManager {
   clearRequestLogs(): void {
     this.ensureInitialized()
     this.requestLogs = []
-    this.schedulePersist()
+    this.rewriteFile()
   }
 
   getRequestLogStats(): RequestLogStats {
@@ -259,27 +265,10 @@ export class RequestLogManager {
     }
   }
 
-  private loadRequestLogs(): RequestLogEntry[] {
-    if (!existsSync(this.logFile)) {
-      return []
-    }
-
-    const content = readFileSync(this.logFile, 'utf-8').trim()
-    if (!content) {
-      return []
-    }
-
-    return content
-      .split('\n')
-      .filter(Boolean)
-      .map((line) => {
-        try {
-          return JSON.parse(line) as RequestLogEntry
-        } catch {
-          return null
-        }
-      })
-      .filter((entry): entry is RequestLogEntry => entry !== null)
+  /** Removals the user asked for must not linger in the file until the next compaction. */
+  private rewriteFile(): void {
+    this.log.markRewrite()
+    this.schedulePersist()
   }
 
   /**
@@ -287,13 +276,12 @@ export class RequestLogManager {
    * otherwise postpone the write forever. The first change starts the timer; later changes join it.
    */
   private schedulePersist(): void {
-    this.dirty = true
     if (this.persistTimer) return
 
     this.persistTimer = setTimeout(() => {
       this.persistTimer = null
       try { this.persistNow() } catch (error) {
-        // Entries stay dirty, so the next change or the quit flush retries the write.
+        // Changes stay pending, so the next change or the quit flush retries the write.
         console.error('[RequestLogs] Failed to save request logs:', error)
       }
     }, this.persistDelayMs)
@@ -301,15 +289,12 @@ export class RequestLogManager {
   }
 
   private persistNow(): void {
-    if (!this.dirty) {
-      return
-    }
-
-    const content = this.requestLogs.map((entry) => JSON.stringify(entry)).join('\n')
-    writeFileSync(this.logFile, content, 'utf-8')
-    this.dirty = false
+    this.log.persist(this.requestLogs)
   }
 }
+
+/** Text fields that sanitizing can shorten or redact. */
+const SANITIZED_FIELDS = ['userInput', 'errorStack', 'responsePreview', 'errorMessage', 'requestBody', 'responseBody'] as const
 
 function generateId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 11)}`

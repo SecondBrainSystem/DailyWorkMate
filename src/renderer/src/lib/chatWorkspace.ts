@@ -1,6 +1,7 @@
 import { isFeatureMode, type FeatureMode } from '../../../shared/modelFeatures.ts'
 import type { AgentTool } from '../../../shared/companion'
 import { isTranslationTarget, type TranslationTarget } from './translation.ts'
+import { normalizeTerminalAccess, type TerminalAccessSettings } from '../../../shared/terminalBrain.ts'
 
 export interface ChatAttachment {
   id: string
@@ -48,6 +49,8 @@ export interface PersistedChatState {
   agentEngine?: 'claude' | 'chat'
   /** Target language of a translation task conversation. */
   translationTarget?: TranslationTarget
+  /** Assistant chat: which terminals the model may see and type into (see terminalBrain). */
+  terminalAccess?: TerminalAccessSettings
   /** Set only in the localStorage backup: images it left out, restored from IndexedDB history by id. */
   omittedImageIds?: string[]
 }
@@ -108,6 +111,7 @@ export function normalizeChatWorkspace(parsed: unknown): PersistedChatState {
     ...(typeof input.agentWorkspaceAccess === 'string' ? { agentWorkspaceAccess: input.agentWorkspaceAccess.slice(0, 150000) } : {}),
     ...(input.agentEngine === 'claude' || input.agentEngine === 'chat' ? { agentEngine: input.agentEngine } : {}),
     ...(isTranslationTarget(input.translationTarget) ? { translationTarget: input.translationTarget } : {}),
+    ...(input.terminalAccess !== undefined ? { terminalAccess: normalizeTerminalAccess(input.terminalAccess) } : {}),
     ...(Array.isArray(input.omittedImageIds) && input.omittedImageIds.length ? { omittedImageIds: input.omittedImageIds.filter((id): id is string => typeof id === 'string').slice(0, 1000) } : {}),
   }
 }

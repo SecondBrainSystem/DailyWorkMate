@@ -4,8 +4,10 @@ import { mkdir, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
+import { startFreeProxy } from '../fixtures/free-proxy.cjs'
 
 const output = path.resolve('tmp/qa/kilo-free-test.mjs')
+const proxyDirectory = path.resolve('tmp/qa/kilo-free-proxy')
 let api
 before(async () => {
   await mkdir(path.dirname(output), { recursive: true })
@@ -13,7 +15,7 @@ before(async () => {
     outfile: output, bundle: true, format: 'esm', platform: 'node', packages: 'external' })
   api = await import(pathToFileURL(output))
 })
-after(async () => { await rm(output, { force: true }) })
+after(async () => { await rm(output, { force: true }); await rm(proxyDirectory, { recursive: true, force: true }) })
 
 const row = (id = 'vendor/model:free', extra = {}) => ({ id, isFree: true, name: 'Free model', pricing: { prompt: '0', completion: '0' },
   context_length: 100000, top_provider: { max_completion_tokens: 8192 },
@@ -186,4 +188,97 @@ test('cancellation and idle timeout abort the upstream fetch, with no listener l
   const keepAlive = setInterval(() => {}, 1000)
   try { assert.equal((await api.forwardKiloCompletion(request(), undefined, 10, deps(hanging))).success, false) }
   finally { clearInterval(keepAlive) }
+})
+
+const IDENTITY = { 'HTTP-Referer': 'https://kilocode.ai', 'X-Title': 'Kilo Code', 'User-Agent': 'Kilo-Code/7.8.3', 'X-KILOCODE-EDITORNAME': 'Kilo CLI 7.8.3' }
+const SESSION_ID = /^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/
+const finished = encode(chunk({ content: 'ok' }, { choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }], usage: { total_tokens: 3 } })) + 'data: [DONE]\n\n'
+/** Asserts the full Kilo CLI header set without Authorization, and returns the session the gateway sees. */
+function kiloSession(headers, secret) {
+  for (const [name, value] of Object.entries(IDENTITY)) assert.equal(headers[name], value, name)
+  assert.ok(!Object.keys(headers).some(name => /^authorization$/i.test(name)), 'Authorization must never reach Kilo')
+  if (secret) assert.ok(!JSON.stringify(headers).includes(secret), 'Client credentials must not reach Kilo')
+  assert.equal(headers['x-kilocode-mode'], 'code')
+  assert.match(headers['X-KILOCODE-TASKID'], SESSION_ID)
+  assert.equal(headers['x-session-affinity'], headers['X-KILOCODE-TASKID'])
+  assert.equal(headers['X-Session-Id'], headers['X-KILOCODE-TASKID'])
+  return headers['X-KILOCODE-TASKID']
+}
+
+test('client identity headers are fixed and versioned, adding session headers only for a valid session', () => {
+  assert.equal(api.KILO_CLIENT_VERSION, '7.8.3')
+  assert.deepEqual(api.kiloClientHeaders(), IDENTITY)
+  assert.deepEqual(api.kiloClientHeaders(''), IDENTITY)
+  const session = api.kiloClientHeaders('ses_abc')
+  assert.deepEqual(session, { ...IDENTITY, 'x-kilocode-mode': 'code', 'X-KILOCODE-TASKID': 'ses_abc', 'x-session-affinity': 'ses_abc', 'X-Session-Id': 'ses_abc' })
+  session['X-Title'] = 'tampered'
+  assert.equal(api.kiloClientHeaders()['X-Title'], 'Kilo Code')
+  for (const invalid of ['a\r\nInjected: 1', 'has space', 'x'.repeat(257), 42]) assert.throws(() => api.kiloClientHeaders(invalid), error => error.status === 400)
+})
+
+test('catalogue requests carry the fixed client identity only, without session headers or Authorization', async () => {
+  let sent
+  const catalogue = new api.KiloFreeModelCatalogue(async (_url, options) => { sent = options.headers; return json({ data: [row()] }) }, () => 1000)
+  await catalogue.get(true)
+  assert.deepEqual(sent, { Accept: 'application/json', ...IDENTITY })
+})
+
+test('completions carry the client identity and a stable per-conversation session, never Authorization', async () => {
+  const send = async (input, headers) => {
+    let sent
+    const result = await api.forwardKiloCompletion(input, undefined, 1000, { ...deps(async (_url, init) => { sent = init.headers; return new Response(finished) }), headers })
+    assert.equal(result.success, true, result.error)
+    assert.equal(sent['Content-Type'], 'application/json'); assert.equal(sent.Accept, 'text/event-stream')
+    return kiloSession(sent, 'local-secret')
+  }
+  const client = { authorization: 'Bearer local-secret', 'x-api-key': 'local-secret' }
+  const first = await send(request(), client)
+  assert.equal(await send(request({ messages: [{ role: 'user', content: 'hello' }, { role: 'assistant', content: 'hi' }, { role: 'user', content: 'more' }] }), client), first)
+  assert.notEqual(await send(request({ messages: [{ role: 'user', content: 'another task' }] }), client), first)
+  const named = await send(request(), { 'x-session-id': 'conversation-a' })
+  assert.equal(await send(request({ messages: [{ role: 'user', content: 'different opening' }] }), { 'x-session-id': 'conversation-a' }), named)
+  assert.notEqual(await send(request(), { 'x-session-id': 'conversation-b' }), named)
+  assert.equal(await send(request()), await send(request()))
+})
+
+test('an invalid conversation session ID is refused before contacting Kilo', async () => {
+  let fetched = false
+  const result = await api.forwardKiloCompletion(request(), undefined, 1000, { ...deps(async () => { fetched = true }), headers: { 'x-session-id': 'bad\nid' } })
+  assert.equal(result.status, 400); assert.equal(fetched, false)
+})
+
+test('real proxy routes send Kilo identity and per-conversation sessions without the local API key', async t => {
+  const proxy = await startFreeProxy(proxyDirectory)
+  try {
+    const model = api.parseKiloFreeModels({ data: [row()] })[0]
+    t.mock.method(proxy.api.KiloFreeModelCatalogue.prototype, 'get', async () => ({ models: [model], stale: false, updatedAt: 1000 }))
+    t.mock.method(proxy.api.OpenCodeFreeModelCatalogue.prototype, 'get', async () => ({ models: [], stale: false, updatedAt: 1000 }))
+    const local = globalThis.fetch
+    let sent
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+      assert.equal(url, api.KILO_BASE_URL + '/chat/completions')
+      sent = init.headers
+      return new Response(finished)
+    })
+    const call = async (route, messages, headers = {}) => {
+      sent = undefined
+      const response = await local(proxy.endpoint + route, { method: 'POST', headers: { Authorization: 'Bearer ' + proxy.key, 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({ model: model.id, messages, max_tokens: 32 }) })
+      const body = await response.text()
+      assert.equal(response.status, 200, body)
+      assert.ok(sent, 'Kilo upstream was not called')
+      return kiloSession(sent, proxy.key)
+    }
+    const followUp = [{ role: 'user', content: 'hello' }, { role: 'assistant', content: 'hi' }, { role: 'user', content: 'more' }]
+    for (const route of ['/v1/chat/completions', '/v1/messages']) {
+      const first = await call(route, [{ role: 'user', content: 'hello' }])
+      assert.equal(await call(route, followUp), first, route)
+      assert.notEqual(await call(route, [{ role: 'user', content: 'another task' }]), first, route)
+    }
+    // A client session header reaches the session derivation through dispatch, yet is never forwarded raw.
+    const anonymous = await call('/v1/chat/completions', [{ role: 'user', content: 'hello' }])
+    const named = await call('/v1/chat/completions', [{ role: 'user', content: 'hello' }], { 'X-Session-Id': 'client-conversation' })
+    assert.notEqual(named, anonymous)
+    assert.equal(await call('/v1/messages', [{ role: 'user', content: 'another task' }], { 'X-Session-Id': 'client-conversation' }), named)
+  } finally { await proxy.close() }
 })

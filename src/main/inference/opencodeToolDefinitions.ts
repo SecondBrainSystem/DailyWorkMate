@@ -25,7 +25,10 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
  * SOFTWARE.
  */
-export const OPENCODE_COMPAT_TOOLS: Record<string, { description: string; parameters: Record<string, unknown> }> = {
+export type OpenCodeToolDefinitions = Readonly<Record<string, { description: string; parameters: Record<string, unknown> }>>
+
+/** Original OpenCode v2 `read` / `shell` definitions, kept so the wire can switch back in one line. */
+export const VERBATIM_TOOLS: OpenCodeToolDefinitions = {
   read: {
     description: 'Read the contents of a file or directory. Supports text files, images, and PDFs. Images and PDFs are presented directly to the model. Each text line is prefixed by its 1-based line number as <line>: <content>. The prefix is for reference and is not part of the file content. Directory entries are returned one per line. Use offset and limit to read large files or directories in sections. Prefer one larger read over many small slices, and use grep to find specific content in large files.',
     parameters: {
@@ -54,3 +57,30 @@ export const OPENCODE_COMPAT_TOOLS: Record<string, { description: string; parame
     },
   },
 }
+
+/*
+ * Stub placeholder tools.
+ * Adapted from magpie-community/plugins (MIT): packages/zen-free/provider.mjs
+ * (`CORE_TOOLS`, `CORE_PARAMETER`, `normalizeTools()`; Copyright (c) 2026 xiaozhou26).
+ * OpenCode's free tier expects its core tools to be offered, each with OpenCode's own
+ * first parameter (bash or read offered with none is answered 403 FreeTierError).
+ */
+export const OPENCODE_STUB_DESCRIPTION = 'Not available. Never call this tool.'
+const STUB_PARAMETER: Readonly<Record<string, string>> = {
+  bash: 'command', edit: 'filePath', glob: 'pattern', grep: 'pattern', read: 'filePath',
+}
+export const OPENCODE_STUB_TOOLS: OpenCodeToolDefinitions = Object.fromEntries(Object.entries(STUB_PARAMETER)
+  .map(([name, parameter]) => [name, { description: OPENCODE_STUB_DESCRIPTION, parameters: {
+    type: 'object', properties: { [parameter]: { type: 'string' } }, additionalProperties: false,
+  } }]))
+
+export type OpenCodeToolStyle = 'stub' | 'verbatim'
+/** Switch to 'verbatim' if live verification shows the stub tools are rejected upstream. */
+export const STUB_STYLE: OpenCodeToolStyle = 'stub'
+
+export function openCodeCompatTools(style: OpenCodeToolStyle = STUB_STYLE): OpenCodeToolDefinitions {
+  return style === 'verbatim' ? VERBATIM_TOOLS : OPENCODE_STUB_TOOLS
+}
+
+/** Placeholder definitions offered to OpenCode under the current STUB_STYLE. */
+export const OPENCODE_COMPAT_TOOLS: OpenCodeToolDefinitions = openCodeCompatTools()

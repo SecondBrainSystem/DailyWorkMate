@@ -173,8 +173,8 @@ test('Claude keeps its title signal when tool output temporarily replaces the in
 
 test('Codex OSC 7501 stays working through quiet tools, screen redraws, stale titles and directory updates', () => withTimers(() => {
   const pane = setup()
-  assert.equal(reportedAgentActivity('state=working:app=codex'), true)
-  assert.equal(reportedAgentActivity('state=idle:app=codex'), false)
+  assert.equal(reportedAgentActivity('state=working:app=codex'), 'working')
+  assert.equal(reportedAgentActivity('state=idle:app=codex'), 'idle')
   assert.equal(reportedAgentActivity('state=idle:app=other'), undefined)
   assert.equal(reportedAgentActivity('state=something:app=codex'), undefined)
   pane.osc(7501, 'state=idle:app=codex'); pane.show('› Ask Codex to do anything'); pane.animate(1000)
@@ -205,3 +205,104 @@ test('legacy Codex keeps working across tool-screen gaps and detects wrapped hin
   assert.equal(pane.last(), 'done')
   pane.tracker.dispose()
 }))
+
+test('Codex completion and failure end activity even with stale working text and no further output', () => withTimers(() => {
+  for (const finish of ['done', 'error'] as const) {
+    const pane = setup()
+    pane.osc(7501, 'state=working:app=codex')
+    pane.show('• Working (3s • esc to interrupt)', '› '); pane.setTitle('⠙ Codex'); pane.animate(600)
+    pane.osc(7501, `state=${finish}:app=codex`)
+    assert.equal(pane.last(), finish, 'an explicit protocol result takes effect immediately')
+    pane.pass(60000); pane.animate(3000)
+    assert.equal(pane.last(), finish, 'stale title and screen do not revive work')
+    pane.tracker.input('next')
+    pane.osc(7501, `state=${finish}:app=codex`); pane.animate(2000)
+    assert.equal(pane.last(), 'idle', 'duplicate reports do not revive an acknowledged result')
+    pane.osc(7501, 'state=working:app=codex'); assert.equal(pane.last(), 'working')
+    pane.tracker.dispose()
+  }
+}))
+
+test('Codex approval, question and auth waits are distinct from working and finished', () => withTimers(() => {
+  const pane = setup()
+  for (const kind of ['permission', 'question', 'auth']) {
+    pane.osc(7501, 'state=working:app=codex')
+    pane.osc(7501, `state=blocked:app=codex:kind=${kind}`)
+    pane.tracker.input('y\r'); pane.tracker.directory(); pane.animate(5000)
+    assert.equal(pane.last(), 'waiting', 'only the agent can confirm that it resumed')
+    pane.osc(7501, 'state=working:app=codex'); assert.equal(pane.last(), 'working')
+  }
+  pane.osc(7501, 'state=blocked:app=codex:kind=permission'); pane.osc(7501, 'state=idle:app=codex')
+  assert.equal(pane.last(), 'idle', 'dismissing a wait is not a successful completion')
+  assert.equal(combineActivity(['done', 'waiting']), 'waiting')
+  assert.equal(combineActivity(['waiting', 'working']), 'working')
+  assert.equal(combineActivity(['done', 'error']), 'error')
+  pane.tracker.dispose()
+}))
+
+test('Codex unscoped clear releases activity on exit or terminal handoff, then shell work still tracks', () => withTimers(() => {
+  const pane = setup()
+  pane.osc(7501, 'state=working:app=codex')
+  pane.show('• Working (3s • esc to interrupt)', '› '); pane.animate(500)
+  pane.osc(7501, 'state=clear'); pane.animate(3000)
+  assert.equal(pane.last(), 'idle', 'clear does not falsely claim task success or leave stale work')
+  pane.osc(133, 'A'); pane.show('PS C:\\work>'); pane.tracker.input('npm run build\r'); pane.pass(2200)
+  assert.equal(pane.last(), 'working'); pane.osc(133, 'A'); assert.equal(pane.last(), 'done')
+  pane.tracker.dispose()
+}))
+
+test('reconnecting restores only the last reported live state and never historical completion', () => withTimers(() => {
+  for (const [final, expected] of [['working', 'working'], ['blocked', 'waiting'], ['done', 'idle'], ['error', 'idle'], ['clear', 'idle']] as const) {
+    const fake = fakeTerminal(), states: ActivityState[] = []
+    let replaying = true
+    const tracker = trackActivity(fake.terminal, { shellPrompts: true, ignore: () => replaying, onChange: state => states.push(state) })
+    fake.osc(7501, 'state=working:app=codex')
+    fake.osc(7501, `state=${final}${final === 'clear' ? '' : ':app=codex'}`)
+    assert.deepEqual(states, [])
+    replaying = false; tracker.synchronize()
+    assert.equal(states.at(-1) ?? 'idle', expected)
+    tracker.dispose()
+  }
+}))
+
+test('foreign, child and malformed state reports cannot finish the parent Codex turn', () => withTimers(() => {
+  const pane = setup()
+  pane.osc(7501, 'state=working:app=codex')
+  for (const payload of ['state=done:app=other', 'state=done', 'state=done:app=codex:id=child', 'state=done:state=working:app=codex', 'state=done=extra:app=codex', 'state=future:app=codex']) {
+    assert.equal(reportedAgentActivity(payload), undefined)
+    pane.osc(7501, payload)
+  }
+  pane.pass(60000); assert.equal(pane.last(), 'working')
+  pane.tracker.dispose()
+}))
+
+test('a real shell prompt fences stale Codex footer text, including after history replay', () => withTimers(() => {
+  const pane = setup()
+  pane.osc(7501, 'state=working:app=codex')
+  pane.osc(133, 'A'); pane.show('• Working (3s • esc to interrupt)', '› ', 'PS C:\\work>')
+  pane.animate(3000); assert.equal(pane.last(), 'done', 'old footer above a shell prompt is not current work')
+  pane.tracker.dispose()
+  const fake = fakeTerminal(), states: ActivityState[] = []
+  let replaying = true
+  const tracker = trackActivity(fake.terminal, { shellPrompts: true, ignore: () => replaying, onChange: state => states.push(state) })
+  fake.osc(7501, 'state=working:app=codex'); fake.osc(133, 'A')
+  fake.show('• Working (3s • esc to interrupt)', '› ', 'PS C:\\work>')
+  replaying = false; tracker.synchronize(); tracker.output(); mock.timers.tick(5000)
+  assert.deepEqual(states, [], 'reattaching at a shell prompt remains idle')
+  fake.show('PS C:\\work> build'); tracker.input('build\r'); mock.timers.tick(2200)
+  assert.equal(states.at(-1), 'working', 'the next shell command still works')
+  tracker.dispose()
+}))
+
+test('shared terminals are listed most in need of attention first, equal ones in their own order', async () => {
+  const { byActivity } = await import('../../src/renderer/src/lib/terminalActivity.ts')
+  const terminal = (ref: string, activity: ActivityState, extra: { waitingFor?: string; status?: string } = {}) => ({ ref, activity, status: 'running', ...extra })
+  const ordered = byActivity([
+    terminal('T1', 'idle'), terminal('T2', 'done'), terminal('T3', 'idle', { status: 'exited' }), terminal('T4', 'working'),
+    terminal('T5', 'idle'), terminal('T6', 'error'), terminal('T7', 'waiting'), terminal('T8', 'idle', { waitingFor: 'approval' }), terminal('T9', 'working'),
+  ])
+  assert.deepEqual(ordered.map(item => item.ref), ['T7', 'T8', 'T4', 'T9', 'T6', 'T2', 'T1', 'T5', 'T3'])
+  const input = [terminal('T1', 'idle'), terminal('T2', 'idle')]
+  assert.deepEqual(byActivity(input).map(item => item.ref), ['T1', 'T2'], 'all idle: T1, T2 …')
+  assert.deepEqual(input.map(item => item.ref), ['T1', 'T2'], 'the input is not reordered in place')
+})

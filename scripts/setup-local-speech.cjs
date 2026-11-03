@@ -93,25 +93,28 @@ async function main() {
     private: true, dependencies: { 'sherpa-onnx-node': VERSION },
     overrides: Object.fromEntries(platforms.map(platform => ['sherpa-onnx-' + platform, VERSION])),
   }, null, 2) + '\n')
-  const [, model, , recognition, , fast] = await Promise.all([
+  const [, model, , recognition, , fast, live] = await Promise.all([
     run(process.execPath, [npmCli, 'install', '--prefix', root, '--ignore-scripts', '--omit=dev', '--no-audit', '--no-fund']),
     installModel(),
     installNode(),
     require('./setup-local-stt.cjs')(root),
     require('./setup-speech-licenses.cjs')(root),
     require('./setup-fast-speech.cjs')(root),
+    require('./setup-live-stt.cjs')(root),
   ])
   const loaded = spawnSync(process.execPath, ['-e', `const m=require(${JSON.stringify(path.join(root, 'node_modules', 'sherpa-onnx-node'))});if(typeof m.OfflineTts!=='function')process.exit(1)`], {
     windowsHide: true, encoding: 'utf8', timeout: 30_000,
   })
   if (loaded.error || loaded.status !== 0) throw new Error('Native speech runtime could not load: ' + (loaded.error?.message || loaded.stderr.slice(-2000)))
   await fsp.copyFile(path.join(__dirname, 'local-speech-worker.cjs'), path.join(root, 'local-speech-worker.cjs'))
+  await fsp.copyFile(path.join(__dirname, 'local-recognition-worker.cjs'), path.join(root, 'local-recognition-worker.cjs'))
   await fsp.writeFile(path.join(root, 'runtime-manifest.json'), JSON.stringify({
     version: VERSION, engine: 'sherpa-onnx', package: 'sherpa-onnx-node', platform: process.platform, arch: process.arch,
     nodeVersion: NODE_VERSION, nodeArchiveSha256: NODE_SHA256,
     model: 'Kokoro v1.1 Chinese / English', ...model, archiveSha256: MODEL_SHA256,
     recognition,
     fast,
+    ...live,
     sources: [MODEL_URL, 'https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh', 'https://github.com/k2-fsa/sherpa-onnx'],
     licenses: ['Apache-2.0 (Kokoro and sherpa-onnx)', 'GPL-3.0 (eSpeak NG text frontend; see bundled notices)'],
   }, null, 2) + '\n')

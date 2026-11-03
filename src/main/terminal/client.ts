@@ -3,7 +3,8 @@ import { request as httpRequest, type ClientRequest } from 'node:http'
 import { readFile, mkdir, open } from 'node:fs/promises'
 import path from 'node:path'
 import type { TerminalManagerAPI, TerminalState } from '../../shared/terminal'
-import type { TerminalContext } from './host'
+import type { TerminalContext, TerminalHostEvent, TerminalInspectOptions } from './host'
+import type { TerminalLiveInfo, TerminalReadResult } from '../../shared/terminalBrain'
 
 interface HostInfo { protocol: number; port: number; token: string; pid: number }
 export interface TerminalClientOptions {
@@ -13,6 +14,8 @@ export interface TerminalClientOptions {
   /** Process liveness probe and how long to wait for a live but busy host; replaceable in tests. */
   alive?: (pid: number) => boolean
   busyHostWait?: number
+  /** Host events (terminal activity, supervisor input, session changes) from the lease. */
+  onEvent?: (event: TerminalHostEvent) => void
 }
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
@@ -30,6 +33,8 @@ export class TerminalClient {
   /** Context last sent to this host; an unchanged context needs no sync. */
   private synced = ''
   private closing = false
+  /** The attached host pushes events; hosts from older versions do not. */
+  private events = false
   constructor(private readonly options: TerminalClientOptions) {}
   private alive(pid: number) { return (this.options.alive || processAlive)(pid) }
   /** OpenCode runs in Work tabs owned by the main process; the host never runs it. Kept for callers. */
@@ -72,7 +77,7 @@ export class TerminalClient {
     this.info = info
     const deadline = Date.now() + (this.options.busyHostWait ?? 10000)
     while (true) {
-      try { await this.request({ action: 'ping' }, 1500); return true }
+      try { this.events = !!(await this.request({ action: 'ping' }, 1500))?.events; return true }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ECONNREFUSED' || !this.alive(info.pid)) {
           console.info('[Terminal] Replacing stopped host:', message(error)); this.info = undefined; return false
@@ -112,7 +117,7 @@ export class TerminalClient {
         const end = Date.now() + 15000
         while (true) {
           if (launchError) throw launchError
-          try { this.info = await this.readInfo(); await this.request({ action: 'ping' }, 1000); break }
+          try { this.info = await this.readInfo(); this.events = !!(await this.request({ action: 'ping' }, 1000))?.events; break }
           catch (error) { if (Date.now() > end) throw new Error('Unable to start terminal host. See terminal/host.log for details.'); await sleep(100) }
         }
       }
@@ -120,7 +125,19 @@ export class TerminalClient {
       await new Promise<void>((resolve, reject) => {
         const lease = httpRequest({ hostname: '127.0.0.1', port: info.port, path: '/lease', headers: { Authorization: 'Bearer ' + info.token } }, response => {
           if (response.statusCode !== 200) { lease.destroy(); reject(new Error('Unable to attach terminal host')); return }
-          response.resume(); response.on('error', error => { if (this.lease === lease) console.error('[Terminal] Connection lost:', error.message) }); resolve()
+          response.setEncoding('utf8')
+          let pending = ''
+          response.on('data', (chunk: string) => {
+            pending += chunk
+            const lines = pending.split('\n'); pending = lines.pop() || ''
+            if (pending.length > 1024 * 1024) pending = ''
+            for (const line of lines) {
+              if (!line.startsWith('event ')) continue
+              try { this.options.onEvent?.(JSON.parse(line.slice(6)) as TerminalHostEvent) }
+              catch (error) { console.error('[Terminal] Invalid host event:', message(error)) }
+            }
+          })
+          response.on('error', error => { if (this.lease === lease) console.error('[Terminal] Connection lost:', error.message) }); resolve()
         })
         lease.on('error', error => { reject(error); console.error('[Terminal] Lease:', error.message) }); lease.end(); this.lease = lease
       })
@@ -138,6 +155,14 @@ export class TerminalClient {
     if (result && Array.isArray(result.sessions)) this.cached = result
     return result
   }
+  /** False until connected to a host that pushes events (older hosts are polled instead). */
+  supportsEvents() { return this.events && !!this.lease && !this.lease.destroyed }
+  /** Connected now; the supervisor never starts a host just to list terminals. */
+  connected() { return !!this.info && !!this.lease && !this.lease.destroyed }
+  async inspect(id: string, options: TerminalInspectOptions): Promise<TerminalReadResult & { info?: TerminalLiveInfo }> { return this.command('inspect', { id, options }) }
+  async dropMarkers(prefix: string): Promise<void> { if (this.connected()) await this.command('dropMarkers', { prefix }) }
+  /** Input typed by the supervisor (recorded as such in the mirror and the audit log). */
+  async writeFromSupervisor(id: string, data: string, command?: string): Promise<void> { await this.command('write', { id, data, source: 'brain', ...(command !== undefined ? { command } : {}) }) }
   /** Push the current folders to the host, e.g. after authorization changes. */
   async synchronize(): Promise<TerminalState> { return await this.connect() ? this.cached! : this.refreshState(true) }
   /** Folder edits must not start an otherwise unused terminal host. The first connect gets fresh context. */
@@ -192,7 +217,7 @@ export class TerminalClient {
     }
   }
   api(pickDirectory: TerminalManagerAPI['pickDirectory']): TerminalManagerAPI {
-    return { get: () => this.refresh(), create: input => this.command('create', { input }), select: id => this.command('select', { id }), close: id => this.command('close', { id }),
+    return { get: () => this.refresh(), create: input => this.command('create', { input }), select: id => this.command('select', { id }), close: id => this.command('close', { id }), rename: (id, name) => this.command('rename', { id, name }),
       restart: id => this.command('restart', { id }), poll: (id, cursor) => this.command('poll', { id, cursor }), write: (id, data) => this.command('write', { id, data }),
       resize: (id, cols, rows) => this.command('resize', { id, cols, rows }), savePreferences: preferences => this.command('preferences', { preferences }),
       saveLayout: (tabId, layout) => this.command('layout', { tabId, layout }), pickDirectory }

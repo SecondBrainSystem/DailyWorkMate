@@ -8,6 +8,7 @@ import modelsRouter from './models'
 import completionsRouter from './completions'
 import claudeRouter from './claude'
 import ollamaRouter from './ollama'
+import responsesRouter from './responses'
 
 export {
   chatRouter,
@@ -15,6 +16,7 @@ export {
   completionsRouter,
   claudeRouter,
   ollamaRouter,
+  responsesRouter,
 }
 
 export default [
@@ -23,4 +25,5 @@ export default [
   completionsRouter,
   claudeRouter,
   ollamaRouter,
+  responsesRouter,
 ]

@@ -86,3 +86,17 @@ test('a delayed retry neither steals focus nor runs after the window closes', as
     if (!close) f.window.emit('closed')
   }
 })
+
+test('closing the window never reads webContents from the destroyed window', () => {
+  // Like Electron: after close, the BrowserWindow's webContents getter throws.
+  let destroyed = false
+  const page = Object.assign(new EventEmitter(), { isDestroyed: () => destroyed, isFocused: () => false, isDevToolsFocused: () => false, focus: () => {} })
+  const window = Object.assign(new EventEmitter(), { isDestroyed: () => destroyed, isVisible: () => true, isFocused: () => true, isEnabled: () => true })
+  Object.defineProperty(window, 'webContents', { get: () => { if (destroyed) throw new TypeError('Object has been destroyed'); return page } })
+  registerWindowInputFocus(window as unknown as Parameters<typeof registerWindowInputFocus>[0])
+  assert.equal(page.listenerCount('did-finish-load'), 1)
+  destroyed = true
+  assert.doesNotThrow(() => window.emit('closed'))
+  assert.equal(page.listenerCount('did-finish-load'), 0)
+  assert.equal(window.listenerCount('focus'), 0)
+})

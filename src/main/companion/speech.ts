@@ -3,17 +3,26 @@ import { boundedText, speechUrl } from '../../shared/companion.ts'
 import type { CompanionSettings, SpeechAudio } from '../../shared/companion'
 import type { LocalSpeechStatus } from '../../shared/localSpeech'
 import { LocalSpeechService, type LocalSpeechOptions } from './localSpeech'
+import { LocalRecognitionService } from './localRecognition'
 
 const interrupted = (message: string) => /cancelled|closed|resources changed/.test(message)
 
 export class SpeechService {
   private controllers = new Set<AbortController>()
   private local: LocalSpeechService
+  /** Recognition runs in its own worker, so cancelling or warming a voice never touches it. */
+  readonly recognition: LocalRecognitionService
   private fastFailure: { until: number; message: string } | undefined
-  constructor(options?: LocalSpeechOptions) { this.local = new LocalSpeechService(options) }
-  localStatus() { return this.local.status() }
+  constructor(options?: LocalSpeechOptions, recognition?: LocalRecognitionService) {
+    this.local = new LocalSpeechService(options)
+    this.recognition = recognition ?? new LocalRecognitionService({ runtimeDirectory: options?.runtimeDirectory, execPath: options?.execPath })
+  }
+  async localStatus(): Promise<LocalSpeechStatus> {
+    const [status, live] = await Promise.all([this.local.status(), this.recognition.installed()])
+    return { ...status, streamingAvailable: live.streaming, ...(live.model ? { streamingModel: live.model } : {}) }
+  }
   cancel() { for (const controller of this.controllers) controller.abort(); this.controllers.clear(); this.local.cancel() }
-  dispose() { this.cancel(); this.local.dispose() }
+  dispose() { this.cancel(); this.local.dispose(); this.recognition.dispose() }
   async warmup(settings: CompanionSettings): Promise<LocalSpeechStatus> {
     if (settings.ttsMode === 'api') return this.local.status()
     const engine = settings.localEngine || 'kokoro'
@@ -47,7 +56,7 @@ export class SpeechService {
     if (!types[type]) throw new Error('Unsupported recording format')
     if (settings.sttMode !== 'api') {
       if (type !== 'audio/wav') throw new Error('Local speech recognition requires WAV audio')
-      return this.request(signal => this.local.transcribe(bytes, signal))
+      return this.request(signal => this.recognition.transcribe(bytes, signal))
     }
     const url = speechUrl(settings.stt.baseUrl, 'transcriptions')
     const form = new FormData()

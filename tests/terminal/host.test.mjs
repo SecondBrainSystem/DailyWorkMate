@@ -173,3 +173,38 @@ test('six saved tabs start only on selection, share concurrent startups, and can
   const spawns = (await readFile(spawnLog, 'utf8')).split('\n').filter(Boolean).length
   assert.ok(spawns >= 2 && spawns <= 3, 'rapid selection and cancellation must not launch duplicate or closed shells: ' + spawns)
 })
+
+test('the headless mirror serves reads, names persist, and supervisor input is announced', { skip: !windows && 'CMD terminals require Windows' }, async t => {
+  let host
+  const directory = await home(t, () => host?.shutdown())
+  const module = path.join(directory, 'fake-pty.cjs')
+  await writeFile(module, fakePty)
+  host = new TerminalHost(directory, path.resolve('scripts/companion-pty-host.cjs'), module)
+  await host.initialize(); await host.sync(context)
+  const events = []
+  host.onEvent(event => events.push(event))
+  await host.create({ id: id(1), kind: 'cmd', directory: os.tmpdir(), cols: 100, rows: 30 })
+  const until = async (check, label) => { const end = Date.now() + 10000; while (!(await check())) { if (Date.now() > end) throw new Error('Timed out: ' + label); await new Promise(resolve => setTimeout(resolve, 20)) } }
+  host.write(id(1), '\x1b[32mbuild ok\x1b[0m\r\n', 'brain', 'build')
+  await until(async () => (await host.inspect(id(1), { mode: 'tail', lines: 20 })).text.includes('build ok'), 'mirror text')
+  const read = await host.inspect(id(1), { mode: 'tail', lines: 20 })
+  assert.equal(read.text.includes('\x1b'), false, 'colours are rendered away')
+  assert.ok(read.info && typeof read.info.activity === 'string')
+  assert.ok(events.some(event => event.type === 'input' && event.id === id(1)), 'supervisor input is announced')
+  assert.ok(events.some(event => event.type === 'sessions'))
+  await assert.rejects(host.inspect(id(1), { mode: 'tail', lines: 0 }), /Invalid terminal read/)
+  await assert.rejects(Promise.resolve().then(() => host.write(id(1), 'x', 'someone')), /source/)
+  assert.throws(() => host.rename(id(1), 'a\x07b'), /one line/)
+  assert.equal(host.rename(id(1), '  后端   测试 ').sessions[0].name, '后端 测试')
+  assert.ok(host.state().sessions[0].info, 'state carries live info')
+  await host.save()
+  const saved = JSON.parse(await readFile(path.join(directory, 'sessions.json'), 'utf8'))
+  assert.equal(saved.sessions[0].session.name, '后端 测试')
+  assert.equal(saved.sessions[0].session.info, undefined, 'live info is not saved')
+  await host.shutdown()
+  const restored = new TerminalHost(directory, path.resolve('scripts/companion-pty-host.cjs'), module)
+  host = restored
+  await restored.initialize()
+  assert.equal(restored.state().sessions[0].name, '后端 测试')
+  assert.equal(restored.rename(id(1), '').sessions[0].name, undefined, 'an empty name restores the default label')
+})

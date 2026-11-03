@@ -1,5 +1,6 @@
 import { isLoopbackAddress } from '../../shared/proxyListeners.ts'
 import type { ApiKey } from '../store/types.ts'
+import { safeEqual } from '../lib/safeEqual.ts'
 
 export type ApiKeyAuthResult =
   | { ok: true; keyId?: string }
@@ -22,9 +23,10 @@ export interface ApiKeyAuthInput {
 export function authorizeApiKey(input: ApiKeyAuthInput): ApiKeyAuthResult {
   const fromNetwork = !isLoopbackAddress(input.localAddress) || !isLoopbackAddress(input.remoteAddress)
   if (!input.enableApiKey && !fromNetwork) return { ok: true }
-  if (!input.providedKey) {
+  const providedKey = input.providedKey
+  if (!providedKey) {
     return { ok: false, code: 'missing_api_key', message: input.enableApiKey ? 'API key is required' : 'API key is required for requests from other devices' }
   }
-  const valid = (input.apiKeys || []).find(key => key.enabled && typeof key.key === 'string' && key.key && key.key === input.providedKey)
+  const valid = (input.apiKeys || []).find(key => key.enabled && typeof key.key === 'string' && key.key && safeEqual(key.key, providedKey))
   return valid ? { ok: true, keyId: valid.id } : { ok: false, code: 'invalid_api_key', message: 'Invalid API key' }
 }

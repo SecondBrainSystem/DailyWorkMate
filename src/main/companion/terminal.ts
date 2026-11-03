@@ -4,6 +4,7 @@ import { closeTerminalProcess, terminalSpawner, type TerminalProcess, type Termi
 import { boundedText, type TerminalInput, type TerminalSnapshot } from '../../shared/companion'
 import type { OpenCodeService } from './opencode'
 import { appendOutput, emptyOutput, readOutput, type OutputBuffer } from '../terminal/outputBuffer'
+import { WorkTerminalMirrors } from '../terminal/workMirrors'
 
 const OUTPUT_LIMIT = 2 * 1024 * 1024
 /** Each Work tab attaches to the guarded server for its folder scope; this caps the native clients. */
@@ -25,6 +26,7 @@ interface Entry {
   attachment: number | null
   /** Retained while this tab is open so a crashed display client can rejoin its live server. */
   runtime: PreparedTerminal | null
+  label?: string
   stopping?: Promise<void>
 }
 
@@ -33,7 +35,7 @@ export class OpenCodeTerminalService {
   private entries = new Map<string, Entry>()
   private closing = new Map<string, Promise<void>>()
   constructor(private readonly agent: TerminalAgent, private readonly home: string,
-    private readonly loadPty: () => TerminalSpawn = () => terminalSpawner()) {}
+    private readonly loadPty: () => TerminalSpawn = () => terminalSpawner(), readonly mirrors = new WorkTerminalMirrors()) {}
 
   async open(input: TerminalInput): Promise<TerminalSnapshot> {
     if (!input || typeof input !== 'object') throw new Error('Invalid terminal request')
@@ -42,7 +44,7 @@ export class OpenCodeTerminalService {
     if (!/^[a-f0-9-]{32,36}$/.test(id)) throw new Error('Invalid terminal ID')
     if (this.entries.has(id)) throw new Error('This OpenCode terminal is already open')
     if (this.entries.size >= MAX_OPENCODE_TERMINALS) throw new Error(`最多同时打开 ${MAX_OPENCODE_TERMINALS} 个工作标签。 / At most ${MAX_OPENCODE_TERMINALS} work tabs can be open at once.`)
-    const entry: Entry = { pty: null, current: { id, sessionId: '', running: false, starting: true, data: '', cursor: 0, error: '', reset: false }, output: emptyOutput(), attachment: null, runtime: null }
+    const entry: Entry = { pty: null, current: { id, sessionId: '', running: false, starting: true, data: '', cursor: 0, error: '', reset: false }, output: emptyOutput(), attachment: null, runtime: null, label: input.label }
     this.entries.set(id, entry)
     try {
       const runtime = await this.agent.prepareTerminal(input)
@@ -82,13 +84,16 @@ export class OpenCodeTerminalService {
     })
     entry.pty = terminal
     entry.current = { ...entry.current, sessionId: runtime.sessionId, running: true, starting: false, error: '' }
+    this.mirrors.open(id, { source: 'opencode', directory: runtime.directory, label: entry.label, ...size })
     terminal.onData(chunk => {
       if (this.entries.get(id) !== entry || entry.pty !== terminal) return
       entry.output = appendOutput(entry.output, chunk, OUTPUT_LIMIT)
+      this.mirrors.data(id, chunk)
     })
     terminal.onExit(({ exitCode }) => {
       if (entry.pty !== terminal) return
       entry.pty = null
+      this.mirrors.ended(id)
       // A naturally exited ConPTY client still owns its input pipe until kill releases it.
       if (process.platform === 'win32') {
         try { terminal.kill() }
@@ -110,6 +115,7 @@ export class OpenCodeTerminalService {
     if (!entry.current.running || !entry.pty || this.canReconnect(entry)) return
     const terminal = entry.pty
     entry.pty = null
+    this.mirrors.ended(entry.current.id)
     entry.current = { ...entry.current, running: false, starting: false,
       error: 'OpenCode 工作服务已停止，请重新启动终端。 / The OpenCode work service stopped. Start the terminal again.' }
     entry.stopping = closeTerminalProcess(terminal)
@@ -157,7 +163,7 @@ export class OpenCodeTerminalService {
     const { data, reset } = readOutput(entry.output, cursor, OUTPUT_LIMIT)
     return { ...entry.current, canReconnect: this.canReconnect(entry), cursor: entry.output.cursor, reset, data }
   }
-  write(id: string, data: string) {
+  write(id: string, data: string, source: 'user' | 'brain' = 'user', command?: string) {
     const entry = this.entry(id)
     if (typeof data !== 'string' || data.length > 65536) throw new Error('Invalid terminal input')
     if (!entry.current.running || !entry.pty) {
@@ -166,13 +172,17 @@ export class OpenCodeTerminalService {
         ? '终端显示已退出，原工作服务仍在运行。请接回终端显示。 / Terminal display has exited; the original work service remains alive. Reattach the terminal display.'
         : '原终端已退出。重新启动会创建新进程，先前任务不会自动继续。 / Terminal has exited. Starting again creates a new process; the previous task will not resume automatically.')
     }
+    this.mirrors.input(id, data, source, command)
     entry.pty.write(data)
   }
   resize(id: string, cols: number, rows: number) {
     const entry = this.entry(id)
     const size = terminalSize(cols, rows)
     entry.pty?.resize(size.cols, size.rows)
+    this.mirrors.resize(id, size.cols, size.rows)
   }
+  /** The Work session was renamed in the renderer. */
+  label(id: string, label: string) { const entry = this.entry(id); entry.label = label; this.mirrors.label(id, label) }
   /**
    * End the tabs whose folder permissions changed. They stay listed with `accessChanged`,
    * so the user can explicitly start again under the current permissions; other tabs keep running.
@@ -183,6 +193,7 @@ export class OpenCodeTerminalService {
     for (const entry of ended) {
       const terminal = entry.pty
       entry.pty = null
+      this.mirrors.ended(entry.current.id)
       entry.current = { ...entry.current, running: false, starting: false, error: '', accessChanged: true }
       try { await closeTerminalProcess(terminal) }
       catch (error) { console.error('[Companion] End terminal after permission change:', error instanceof Error ? error.message : String(error)) }
@@ -199,6 +210,7 @@ export class OpenCodeTerminalService {
       const entry = this.entries.get(id)
       if (!entry) return
       this.entries.delete(id)
+      this.mirrors.close(id)
       // Only a queued or running preparation is cancelled; the agent forgets the ID once that preparation ends.
       if (entry.current.starting && !entry.runtime) this.agent.cancelPreparation?.(id)
       const terminal = entry.pty
@@ -213,6 +225,7 @@ export class OpenCodeTerminalService {
     }
     const entries = [...this.entries.values()]
     this.entries.clear()
+    this.mirrors.closeAll()
     try { await Promise.all([...this.closing.values(), ...entries.map(async entry => { const terminal = entry.pty; entry.pty = null; entry.attachment = null; await closeTerminalProcess(terminal); await entry.stopping })]) }
     finally { await this.agent.dispose() }
   }

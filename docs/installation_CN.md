@@ -33,6 +33,13 @@ Windows 开发模式：
 npm run dev:win
 ```
 
+Windows 也可以双击 `debug_demo.cmd`（菜单，或用 `-Mode dev|isolated|check` 直接指定）：
+
+- `dev`：源码运行，热更新并打开 DevTools，使用 `~/.dailyworkmate` 中的真实数据。程序只允许单实例，请先从托盘退出已安装的程序。
+- `isolated`：数据放在 `tmp\debug-demo`（`DAILYWORKMATE_DATA_DIR`、`DAILYWORKMATE_COMPANION_HOME`），可与已安装程序同时运行；`-CopyMyData` 先复制当前配置和账户，`-Fresh` 清空演示数据。若代理端口被占用，在演示程序的 API 服务中改端口。
+- `check`：终端总脑的单元测试、开发模式检查（出现 React 警告即失败）、构建、真实 PowerShell 检查和界面截图，不需要模型。
+- `-DevTools` 启动时打开 DevTools（源码运行时随时可按 F12 或 Ctrl+Shift+I 开关）。`-Logging` 把 Chromium 日志和渲染进程的全部控制台输出（包括 React 开发警告）复制到窗口；不加时窗口只显示程序自身的输出。
+
 macOS/Linux 开发入口：
 
 ```bash

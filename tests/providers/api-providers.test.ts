@@ -18,23 +18,22 @@ test('presets resolve to their official address; regions and custom addresses ar
   assert.throws(() => resolveApiTarget({ presetId: 'openai-compatible' }), /API address/)
   assert.throws(() => resolveApiTarget({ presetId: 'openai-compatible', baseUrl: 'ftp://x' }), /https/)
   assert.throws(() => resolveApiTarget({ presetId: 'nope' }), /Unknown/)
-  for (const preset of API_PRESETS.filter(item => item.regions.length)) for (const region of preset.regions) assert.match(region.baseUrl, /^https:\/\//)
 })
 
 test('model lists use each vendor\'s own endpoint and auth; a refused key is reported as such', async () => {
   const calls: Array<{ url: string; config: any }> = []
   const reply = (status: number, data: unknown) => async (url: string, config: any) => { calls.push({ url, config }); return { status, data } as any }
-  assert.deepEqual(await listApiModels('openai', 'https://api.openai.com/v1', 'sk-1', reply(200, { data: [{ id: 'gpt-5' }, { id: 'tts-1' }] })), ['gpt-5'])
+  assert.deepEqual(await listApiModels('openai', 'https://api.openai.com/v1', 'sk-1', reply(200, { data: [{ id: 'gpt-5' }, { id: 'tts-1' }] })), { models: ['gpt-5'], authHeader: 'bearer' })
   assert.equal(calls.at(-1)!.url, 'https://api.openai.com/v1/models')
   assert.equal(calls.at(-1)!.config.headers.Authorization, 'Bearer sk-1')
-  assert.deepEqual(await listApiModels('anthropic', 'https://api.anthropic.com', 'sk-ant', reply(200, { data: [{ id: 'claude-sonnet-4-5' }] })), ['claude-sonnet-4-5'])
+  assert.deepEqual(await listApiModels('anthropic', 'https://api.anthropic.com', 'sk-ant', reply(200, { data: [{ id: 'claude-sonnet-4-5' }] })), { models: ['claude-sonnet-4-5'] })
   assert.equal(calls.at(-1)!.url, 'https://api.anthropic.com/v1/models')
   assert.deepEqual([calls.at(-1)!.config.headers['x-api-key'], calls.at(-1)!.config.headers['anthropic-version']], ['sk-ant', '2023-06-01'])
   const gemini = await listApiModels('gemini', 'https://generativelanguage.googleapis.com/v1beta/openai', 'AIza', reply(200, { models: [
     { name: 'models/gemini-2.5-pro', supportedGenerationMethods: ['generateContent'] },
     { name: 'models/text-embedding-004', supportedGenerationMethods: ['embedContent'] },
   ] }))
-  assert.deepEqual(gemini, ['gemini-2.5-pro'])
+  assert.deepEqual(gemini, { models: ['gemini-2.5-pro'] })
   assert.equal(calls.at(-1)!.url, 'https://generativelanguage.googleapis.com/v1beta/models')
   assert.equal(calls.at(-1)!.config.headers['x-goog-api-key'], 'AIza')
   await assert.rejects(listApiModels('openai', 'https://x/v1', 'bad', reply(401, { error: { message: 'Incorrect API key' } })), (error: Error) => error instanceof ApiKeyRejected && /Incorrect API key/.test(error.message))

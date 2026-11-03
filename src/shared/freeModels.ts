@@ -34,3 +34,12 @@ export interface FreeRoutingModels {
   models: { id: string; name: string }[]
   sources: { id: string; name: string; stale: boolean; error?: string }[]
 }
+
+/** Model ids ending in `:free` (OpenRouter and similar relays) are free by name. */
+export const FREE_MODEL_SUFFIX = /:free$/i
+export function hasFreeSuffix(model: string): boolean { return typeof model === 'string' && FREE_MODEL_SUFFIX.test(model.trim()) }
+
+/** The model is on an API provider's own free list (`apiFreeModels`, e.g. Cline). */
+export function inProviderFreeList(provider: { upstreamKind?: string; apiFreeModels?: readonly string[] }, model: string): boolean {
+  return provider.upstreamKind === 'api' && Array.isArray(provider.apiFreeModels) && provider.apiFreeModels.includes(model)
+}

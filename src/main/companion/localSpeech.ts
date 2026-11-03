@@ -6,8 +6,8 @@ import path from 'node:path'
 import { localSpeechSpeaker, type LocalSpeechStatus } from '../../shared/localSpeech'
 
 type LocalEngine = 'fast' | 'kokoro'
-type RequestKind = 'warmup' | 'synthesize' | 'transcribe'
-type SpeechResult = Uint8Array | string | true
+type RequestKind = 'warmup' | 'synthesize'
+type SpeechResult = Uint8Array | true
 interface PendingSpeech {
   kind: RequestKind
   engine?: LocalEngine
@@ -218,7 +218,7 @@ export class LocalSpeechService {
     this.worker = worker
     worker.on('message', (message: unknown) => {
       if (this.worker !== worker) return
-      const reply = message as { id?: unknown; audio?: unknown; text?: unknown; warmed?: unknown; error?: unknown }
+      const reply = message as { id?: unknown; audio?: unknown; warmed?: unknown; error?: unknown }
       if (typeof reply?.id !== 'string') return
       const pending = this.requests.get(reply.id)
       if (!pending) return
@@ -226,7 +226,6 @@ export class LocalSpeechService {
       pending.cleanup()
       if (typeof reply.error === 'string') pending.reject(new Error('本地语音生成失败 / Local speech failed: ' + reply.error.slice(0, 500)))
       else if (pending.kind === 'warmup' && reply.warmed === true) { this.readyEngine = pending.engine; pending.resolve(true) }
-      else if (pending.kind === 'transcribe' && typeof reply.text === 'string' && reply.text.length <= 32000) pending.resolve(reply.text)
       else if (pending.kind !== 'synthesize' || !(reply.audio instanceof Uint8Array) || reply.audio.byteLength < 44 || reply.audio.byteLength > 10 * 1024 * 1024) pending.reject(new Error('Local voice returned invalid audio'))
       else { this.readyEngine = pending.engine; this.warmupError = undefined; pending.resolve(new Uint8Array(reply.audio)) }
       this.armIdleTimer()
@@ -297,17 +296,7 @@ export class LocalSpeechService {
     return { audio, mime: 'audio/wav' }
   }
 
-  async transcribe(bytes: Uint8Array, signal?: AbortSignal): Promise<string> {
-    const generation = this.cancellation
-    if (!(bytes instanceof Uint8Array) || bytes.byteLength < 46 || bytes.byteLength > 7 * 1024 * 1024) throw new Error('Invalid local recording')
-    const runtime = await this.runtime()
-    if (signal?.aborted || generation !== this.cancellation) throw cancelled()
-    if (!runtime.status.recognitionAvailable) throw new Error(runtime.status.recognitionError || runtime.status.error)
-    this.prepare(runtime)
-    const result = await this.request({ operation: 'transcribe', audio: bytes }, 'transcribe', signal)
-    if (typeof result !== 'string') throw new Error('Local recognition returned invalid text')
-    return result
-  }
+  // Recognition runs in its own worker (localRecognition.ts), so cancelling a voice never interrupts it.
 
   private async request(payload: Record<string, unknown>, kind: RequestKind, signal?: AbortSignal, engine?: LocalEngine): Promise<SpeechResult> {
     if (signal?.aborted) throw cancelled()

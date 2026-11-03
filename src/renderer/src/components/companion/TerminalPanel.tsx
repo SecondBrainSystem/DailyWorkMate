@@ -10,6 +10,7 @@ import { observeTerminalLayout } from '@/lib/terminalLayout'
 import { combineActivity, trackActivity, type ActivityState } from '@/lib/terminalActivity'
 import { ActivityMark } from './ActivityMark'
 import { HeaderPopover } from './HeaderPopover'
+import { ScrollableSessionTabs } from './ScrollableSessionTabs'
 import { enableShiftWheelScroll, fittedSize, redrawTerminal, settledPtyResize, followScrollback, readScrollback, saveScrollback, SCROLLBACK_CHOICES, terminalOptions, writeInChunks } from '@/lib/terminalDisplay'
 import { forwardImeSpaces } from '@/lib/terminalInput'
 import { enableTerminalCopy } from '@/lib/terminalClipboard'
@@ -22,7 +23,7 @@ import '@xterm/xterm/css/xterm.css'
 const names: Record<ShellKind, string> = { powershell: 'PowerShell', cmd: 'CMD', wsl: 'WSL', opencode: 'OpenCode' }
 const badges: Record<ShellKind, string> = { powershell: 'PS', cmd: 'CMD', wsl: 'WSL', opencode: 'OC' }
 const NARROW = '(max-width: 700px)'
-const label = (session: TerminalSession) => folderLabel(session.directory) || session.title
+const label = (session: TerminalSession) => session.name || folderLabel(session.directory) || session.title
 // Panes are absolutely placed from the layout tree, so a split never re-parents (and remounts) a live xterm.
 const GAP = 3
 const placement = ({ x, y, w, h }: PaneRect): CSSProperties => {
@@ -30,6 +31,10 @@ const placement = ({ x, y, w, h }: PaneRect): CSSProperties => {
   const [left, right] = inner(x, w), [top, bottom] = inner(y, h)
   return { left: `calc(${x * 100}% + ${left}px)`, width: `calc(${w * 100}% - ${left + right}px)`, top: `calc(${y * 100}% + ${top}px)`, height: `calc(${h * 100}% - ${top + bottom}px)` }
 }
+// Each poll crosses two processes (renderer → main → terminal host). A shown pane polls fast while output
+// flows and slows down after a second without any (QUIET_POLLS polls); typing restores the fast rate.
+const QUIET_POLLS = 10
+const shownDelay = (quiet: number) => quiet < QUIET_POLLS ? 100 : quiet < QUIET_POLLS * 3 ? 250 : 500
 // Every open terminal stays mounted; switching tabs only hides the inactive ones. Destroying the
 // focused xterm textarea on each switch could leave the Windows IME detached (English only, Enter lost).
 function TerminalView({ session, tabActive, focused, visible, split, activity, style, screenReaderMode, fresh, focusOnActivate, onAttached, onSession, onActivity, onFocusPane, onClosePane }: {
@@ -56,6 +61,8 @@ function TerminalView({ session, tabActive, focused, visible, split, activity, s
     const spaces = forwardImeSpaces(terminal)
     const stopShiftWheel = enableShiftWheelScroll(terminal, host.current), stopScrollback = followScrollback(terminal)
     let cancelled = false, cursor = 0, running = session.status === 'running', timer: ReturnType<typeof setTimeout> | undefined, polling = false
+    // `again`: asked to poll while a poll was in flight, whose answer may already be stale. `quiet`: polls in a row without output.
+    let again = false, quiet = 0
     let first = true, replaying = !fresh
     let writes: Promise<unknown> = Promise.resolve()
     // Working / done / idle per pane: shells mark every prompt with OSC 7, and agent TUIs (Claude Code, Codex,
@@ -85,11 +92,15 @@ function TerminalView({ session, tabActive, focused, visible, split, activity, s
       // Replaying saved output must not send old terminal-probe answers into today's shell prompt.
       if (!running || cancelled || replaying) return
       tracker.input(value)
-      writes = writes.then(() => writeInChunks(value, chunk => api.write(session.id, chunk), () => cancelled)).catch(report)
+      // Typing after a quiet stretch must not wait out the slowed polling for its echo.
+      writes = writes.then(() => writeInChunks(value, chunk => api.write(session.id, chunk), () => cancelled))
+        .then(() => { const slowed = quiet >= QUIET_POLLS; quiet = 0; if (slowed) pollNow.current() }).catch(report)
     })
     const poll = async () => {
       if (cancelled) return
-      polling = true
+      polling = true; again = false
+      // Undefined: stop polling.
+      let delay: number | undefined
       try {
         const next = await api.poll(session.id, cursor)
         if (cancelled) return
@@ -98,19 +109,30 @@ function TerminalView({ session, tabActive, focused, visible, split, activity, s
         if (next.data) await new Promise<void>(resolve => terminal.write(next.data, resolve))
         if (cancelled) return
         if (next.data) tracker.output()
-        if (first) { first = false; replaying = false; callbacks.current.onAttached() }
+        if (first) { first = false; replaying = false; tracker.synchronize(); callbacks.current.onAttached() }
         // A shell that finished starting after the last layout change never received the fitted size.
         const started = !running && next.session.status === 'running'
         cursor = next.cursor; running = next.session.status === 'running'; callbacks.current.onSession(next.session)
         if (started) resize.current()
         if (!running) tracker.ended()
+        quiet = next.data ? 0 : quiet + 1
+        // An ended shell has no more output: the host drops anything after exit. Reconnect remounts this view,
+        // and a restored tab that resumes its shell under the same id polls again through pollNow.
+        const ended = next.session.status === 'exited' || next.session.status === 'error'
         // Background tabs keep their activity indicator; a hidden Terminal view only needs to keep up slowly.
-        if (!cancelled) timer = setTimeout(() => void poll(), callbacks.current.shown ? 100 : callbacks.current.visible ? 800 : 2500)
-      } catch (reason) { report(reason); pollFailed = !cancelled; if (!cancelled) timer = setTimeout(() => void poll(), 1500) }
+        delay = ended ? undefined : callbacks.current.shown ? shownDelay(quiet) : callbacks.current.visible ? 800 : 2500
+      } catch (reason) { report(reason); pollFailed = !cancelled; delay = 1500 }
       finally { polling = false }
+      if (cancelled) return
+      if (again) delay = 0
+      if (delay !== undefined) timer = setTimeout(() => void poll(), delay)
     }
     // Showing the view again must not wait out a long background delay.
-    pollNow.current = () => { if (!polling && !cancelled) { clearTimeout(timer); void poll() } }
+    pollNow.current = () => {
+      if (cancelled) return
+      if (polling) { again = true; return }
+      clearTimeout(timer); void poll()
+    }
     resize.current(); if (callbacks.current.shown && callbacks.current.focused) terminal.focus(); void poll()
     return () => {
       cancelled = true; clearTimeout(timer); tracker.dispose(); callbacks.current.onActivity(session.id, 'idle')
@@ -121,6 +143,13 @@ function TerminalView({ session, tabActive, focused, visible, split, activity, s
       terminal.dispose()
     }
   }, [session.id, session.createdAt, screenReaderMode])
+  // Selecting a restored tab starts its saved shell under the same id; polling ended with the old one.
+  const status = useRef(session.status)
+  useEffect(() => {
+    const ended = status.current === 'exited' || status.current === 'error'
+    status.current = session.status
+    if (ended && (session.status === 'starting' || session.status === 'running')) pollNow.current()
+  }, [session.status])
   useEffect(() => {
     const terminal = display.current
     if (!terminal) return
@@ -226,6 +255,26 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
     void api.get().then(accept).catch(report)
   }, [createdTerminalId, api])
   const accept = (next: TerminalState) => { if (mounted.current) { accepted.current = next; setState(next) } }
+  // Tab renaming happens in place (Electron has no prompt dialog); the name is saved by the terminal host.
+  const [renaming, setRenaming] = useState<{ id: string; value: string } | null>(null)
+  const rename = async (id: string, value: string) => {
+    setRenaming(null)
+    try { if (api) accept(await api.rename(id, value)) } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)) }
+  }
+  // Briefly mark tabs the assistant just typed into, so its input never goes unnoticed.
+  const [brainInput, setBrainInput] = useState<Record<string, number>>({})
+  useEffect(() => {
+    const supervisor = window.electronAPI?.supervisor
+    if (!supervisor) return
+    const timers = new Set<ReturnType<typeof setTimeout>>()
+    const stop = supervisor.onEvent(event => {
+      if (event.type !== 'input' || !mounted.current) return
+      setBrainInput(current => ({ ...current, [event.id]: event.at }))
+      const timer = setTimeout(() => { timers.delete(timer); if (mounted.current) setBrainInput(current => { const { [event.id]: at, ...rest } = current; return at === event.at ? rest : current }) }, 8000)
+      timers.add(timer)
+    })
+    return () => { stop(); for (const timer of timers) clearTimeout(timer) }
+  }, [])
   const report = (reason: unknown) => { if (mounted.current) setError(reason instanceof Error ? reason.message : String(reason)) }
   useEffect(() => {
     mounted.current = true
@@ -271,7 +320,7 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
   const activeTab = state ? tabOf(tabs, state.activeId) ?? tabs[0] : undefined
   const active = state?.sessions.find(session => session.id === state.activeId)
   const paneSessions = (tab: TerminalTab) => panesOf(tab.layout).flatMap(id => sessions.get(id) ? [sessions.get(id)!] : [])
-  const paneActivity = (session: TerminalSession): ActivityState => session.status === 'starting' ? 'working' : session.status === 'running' ? activity[session.id] ?? 'idle' : activity[session.id] === 'done' ? 'done' : 'idle'
+  const paneActivity = (session: TerminalSession): ActivityState => session.status === 'starting' ? 'working' : session.status === 'running' ? activity[session.id] ?? 'idle' : activity[session.id] === 'error' ? 'error' : activity[session.id] === 'done' ? 'done' : 'idle'
   const working = (session: TerminalSession) => paneActivity(session) === 'working'
   const updateSession = (session: TerminalSession) => {
     const current = accepted.current
@@ -361,24 +410,28 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
     <div className="unified-terminal-tabs">
       {!optionsSlot && optionsButton}
       {active && <button type="button" className="companion-icon-button terminal-current-folder" aria-label={t('terminal.openCurrentFolder')} title={active.directory} onClick={() => { void window.electronAPI.companion.openTerminalDirectory(active.id).catch(report) }}><FolderOpen size={16} /></button>}
-      <div role="tablist" aria-label={t('terminal.tabs.label')}>{tabs.map((tab, index) => {
+      <ScrollableSessionTabs activeId={activeTab?.id} visible={visible} label={t('terminal.tabs.label')}>{tabs.map((tab, index) => {
         const panes = paneSessions(tab)
         // The tab is named after its focused pane and shows activity while any of its panes is busy.
         const lead = sessions.get(tab.focused) || panes[0]
         if (!lead) return null
         const selected = tab.id === activeTab?.id, tabState = combineActivity(panes.map(paneActivity))
-        return <div className={'unified-terminal-tab' + (selected ? ' is-active' : '')} key={tab.id}>
+        return <div className={'unified-terminal-tab' + (selected ? ' is-active' : '')} key={tab.id} data-session-tab>
           <button type="button" role="tab" id={'terminal-tab-' + tab.id} aria-controls={'terminal-panel-' + tab.id} aria-selected={selected} tabIndex={selected ? 0 : -1} disabled={busy} onClick={() => { focusOnActivate.current = true; select(tab.focused) }} onKeyDown={event => {
             if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key) || event.altKey) return
             event.preventDefault()
             const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length
-            select(tabs[next].focused); document.getElementById('terminal-tab-' + tabs[next].id)?.focus()
-          }} title={lead.title + ' · ' + lead.directory + (panes.length > 1 ? ' · ' + t('terminal.pane.count', { n: panes.length }) : '') + (tabState !== 'idle' ? ' · ' + t('terminal.activity.' + tabState) : '')}><TerminalIcon size={14} /><span className="terminal-task">{label(lead)}</span><span className="terminal-kind">{badges[lead.kind]}</span>
+            select(tabs[next].focused); document.getElementById('terminal-tab-' + tabs[next].id)?.focus({ preventScroll: true })
+          }} onDoubleClick={() => setRenaming({ id: lead.id, value: lead.name || '' })} title={lead.title + ' · ' + lead.directory + (panes.length > 1 ? ' · ' + t('terminal.pane.count', { n: panes.length }) : '') + (tabState !== 'idle' ? ' · ' + t('terminal.activity.' + tabState) : '')}><TerminalIcon size={14} />{renaming?.id === lead.id ? <input className="terminal-task terminal-rename" autoFocus aria-label={t('terminalBrain.renamePrompt')} placeholder={label({ ...lead, name: undefined })} maxLength={40} value={renaming.value}
+              onClick={event => event.stopPropagation()} onKeyDown={event => { event.stopPropagation(); if (event.key === 'Enter' && !event.nativeEvent.isComposing) void rename(lead.id, renaming.value); if (event.key === 'Escape') setRenaming(null) }}
+              onChange={event => setRenaming({ id: lead.id, value: event.target.value })} onBlur={() => void rename(lead.id, renaming.value)} />
+              : <span className="terminal-task">{label(lead)}</span>}<span className="terminal-kind">{badges[lead.kind]}</span>
+            {panes.some(session => brainInput[session.id]) && <span className="terminal-tab-brain" title={t('terminalBrain.brainInput')}>AI</span>}
             {panes.length > 1 && <span className="terminal-pane-count" aria-hidden="true">{panes.length}</span>}
             <ActivityMark state={tabState} idle={<i className={'terminal-dot ' + lead.status} aria-hidden="true" />} /></button>
           <button type="button" className="terminal-close" aria-label={t('terminal.tabs.close', { title: lead.title })} title={panes.length > 1 ? t('terminal.tabs.closeTabTitle') : t('terminal.tabs.closeTitle')} disabled={busy} onClick={async () => { if (panes.some(session => session.status === 'running') && !await confirm(t('terminal.tabs.closeConfirm'))) return; void closeSessions(panes) }}><X size={13} /></button>
         </div>
-      })}</div>
+      })}</ScrollableSessionTabs>
       <Button variant="ghost" size="sm" aria-label={t('terminal.tabs.newLabel')} disabled={busy || !state || state.sessions.length >= 16} onClick={() => setCreating(value => !value)}><Plus size={15} /><span className="terminal-tool-label">{t('terminal.tabs.new')}</span></Button>
       {active && <>
         {/* Disabled buttons show no tooltip, so the reason sits on a wrapper. */}

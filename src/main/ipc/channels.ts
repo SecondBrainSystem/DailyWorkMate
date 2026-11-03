@@ -2,14 +2,24 @@ export const IpcChannels = {
   INFERENCE: { request: 'inference:request', cancel: 'inference:cancel', data: 'inference:data' },
   TERMINAL: {
     get: 'terminal:get', create: 'terminal:create', select: 'terminal:select', close: 'terminal:close', restart: 'terminal:restart',
-    poll: 'terminal:poll', write: 'terminal:write', resize: 'terminal:resize', savePreferences: 'terminal:savePreferences', pickDirectory: 'terminal:pickDirectory', saveLayout: 'terminal:saveLayout',
+    poll: 'terminal:poll', write: 'terminal:write', resize: 'terminal:resize', savePreferences: 'terminal:savePreferences', pickDirectory: 'terminal:pickDirectory', saveLayout: 'terminal:saveLayout', rename: 'terminal:rename',
+  },
+  /** Assistant chat access to terminals; `event` is pushed from the main process. */
+  SUPERVISOR: {
+    list: 'supervisor:list', grant: 'supervisor:grant', revoke: 'supervisor:revoke', call: 'supervisor:call', cancel: 'supervisor:cancel',
+    approve: 'supervisor:approve', pending: 'supervisor:pending', notify: 'supervisor:notify', event: 'supervisor:event',
+  },
+  /** Live local speech recognition; `audio` is one-way (renderer → main), `event` is pushed from the main process. */
+  RECOGNITION: {
+    prepare: 'recognition:prepare', start: 'recognition:start', audio: 'recognition:audio', finish: 'recognition:finish',
+    cancel: 'recognition:cancel', event: 'recognition:event',
   },
   COMPANION: {
     inspectFolders: 'companion:inspectFolders', importWorkspaces: 'companion:importWorkspaces',
     openWorkspace: 'companion:openWorkspace', openTerminalDirectory: 'companion:openTerminalDirectory',
     openTerminal: 'companion:openTerminal', pollTerminal: 'companion:pollTerminal',
     reconnectTerminal: 'companion:reconnectTerminal',
-    writeTerminal: 'companion:writeTerminal', resizeTerminal: 'companion:resizeTerminal', closeTerminal: 'companion:closeTerminal',
+    writeTerminal: 'companion:writeTerminal', resizeTerminal: 'companion:resizeTerminal', closeTerminal: 'companion:closeTerminal', labelTerminal: 'companion:labelTerminal',
     localSpeechStatus: 'companion:localSpeechStatus',
     warmupSpeech: 'companion:warmupSpeech',
     openCodeStatus: 'companion:openCodeStatus', checkOpenCodeUpdate: 'companion:checkOpenCodeUpdate',
@@ -61,6 +71,8 @@ export const IpcChannels = {
   OLLAMA_LIST: 'ollama:list',
   OLLAMA_ROUTING_MODELS: 'ollama:routingModels',
   OLLAMA_TEST_ROUTING: 'ollama:testRouting',
+  ROUTING_GROUPS_GET: 'routingGroups:get',
+  ROUTING_GROUPS_SAVE: 'routingGroups:save',
   OLLAMA_IMPORT_TEXT: 'ollama:importText',
   OLLAMA_SCAN: 'ollama:scan',
   OLLAMA_CANCEL_SCAN: 'ollama:cancelScan',
@@ -134,6 +146,7 @@ export const IpcChannels = {
   APP_CLEAR_CACHE: 'app:clearCache',
   APP_GET_STARTUP_OPTIONS: 'app:getStartupOptions',
   API_PROVIDERS_ADD: 'apiProviders:add',
+  API_PROVIDERS_UPDATE: 'apiProviders:update',
   APP_SET_STARTUP_OPTIONS: 'app:setStartupOptions',
   APP_RELAUNCH: 'app:relaunch',
 

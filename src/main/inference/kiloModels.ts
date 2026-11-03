@@ -14,6 +14,28 @@ export class KiloModelError extends Error {
   }
 }
 
+/** The Kilo CLI release presented to the gateway. Adapted from yetone/magpie (MIT): internal/provider/kilo.go */
+export const KILO_CLIENT_VERSION = '7.8.3'
+const KILO_SESSION_ID = /^[\x21-\x7e]{1,256}$/
+
+/**
+ * What the Kilo CLI sends the gateway: attribution, User-Agent and editor, and for a conversation its mode
+ * and session as the task, which the gateway keys its prompt cache on. Never Authorization: the gateway
+ * serves free models to callers without a credential and answers a bearer it cannot verify with 401.
+ * Adapted from yetone/magpie (MIT): internal/provider/kilo.go
+ */
+export function kiloClientHeaders(session?: string): Record<string, string> {
+  const fixed = {
+    'HTTP-Referer': 'https://kilocode.ai',
+    'X-Title': 'Kilo Code',
+    'User-Agent': `Kilo-Code/${KILO_CLIENT_VERSION}`,
+    'X-KILOCODE-EDITORNAME': `Kilo CLI ${KILO_CLIENT_VERSION}`,
+  }
+  if (session === undefined || session === '') return fixed
+  if (typeof session !== 'string' || !KILO_SESSION_ID.test(session)) throw new KiloModelError('Kilo 会话 ID 无效。 / Invalid Kilo session ID.', 400)
+  return { ...fixed, 'x-kilocode-mode': 'code', 'X-KILOCODE-TASKID': session, 'x-session-affinity': session, 'X-Session-Id': session }
+}
+
 /** Stop a caller's wait without aborting a catalogue refresh shared by other windows. */
 export async function waitForKiloOperation<T>(operation: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return operation
@@ -84,7 +106,8 @@ export class KiloFreeModelCatalogue {
     this.lastAttempt = this.now()
     this.pending = (async () => {
       try {
-        const response = await this.request(KILO_BASE_URL + '/models', { headers: { Accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(15_000) })
+        // Client identity only: a catalogue read belongs to no conversation.
+        const response = await this.request(KILO_BASE_URL + '/models', { headers: { Accept: 'application/json', ...kiloClientHeaders() }, redirect: 'error', signal: AbortSignal.timeout(15_000) })
         if (!response.ok) { await response.body?.cancel(); throw new KiloModelError('Kilo 模型目录请求失败 / Catalogue request failed (HTTP ' + response.status + ')') }
         this.stored = { models: parseKiloFreeModels(await readBoundedJson(response)), updatedAt: this.now(), stale: false }
       } catch (error) {

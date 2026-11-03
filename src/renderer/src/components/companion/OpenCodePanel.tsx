@@ -113,7 +113,7 @@ export function OpenCodePanel({ onClose, onUpdated, disabled }: {
         <p className="text-sm text-[var(--text-muted)]">{t('companion.opencode.freeNote')}</p>
         <p className="text-xs text-[var(--text-muted)]">{t('companion.opencode.source')}<br />{t('companion.opencode.modelsUpdated')}: {date(catalogue?.updatedAt)}</p>
         {catalogue?.stale && <p role="status" className="text-xs text-warning">{t('companion.opencode.stale')}</p>}
-        {(modelsError || catalogue?.error) && <p role="alert" className="break-words text-sm text-danger"><ErrorText error={modelsError || catalogue?.error || ''} /></p>}
+        {(modelsError || catalogue?.error) && <div role="alert" className="break-words text-sm text-danger"><ErrorText error={modelsError || catalogue?.error || ''} /></div>}
       </section>
       <div className="flex justify-end"><Button variant="outline" disabled={installing} onClick={onClose}>{t('companion.opencode.close')}</Button></div>
     </DialogContent>

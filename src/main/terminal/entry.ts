@@ -18,6 +18,8 @@ async function run() {
   const clients = new Set<import('node:http').ServerResponse>()
   let closing = false, draining = false, idle: ReturnType<typeof setTimeout> | undefined
   const infoFile = path.join(home, 'host.json')
+  // Each attached client receives host events as `event <json>` lines on its lease.
+  host.onEvent(event => { const line = 'event ' + JSON.stringify(event) + '\n'; for (const client of clients) client.write(line) })
   const stop = async () => {
     if (closing) return
     closing = true; clearTimeout(idle)
@@ -50,7 +52,7 @@ async function run() {
       const value = JSON.parse(raw)
       let result: unknown
       switch (value.action) {
-        case 'ping': result = { protocol: 1, modelConnections: true }; break
+        case 'ping': result = { protocol: 1, modelConnections: true, events: true }; break
         case 'sync': result = await host.sync(value.context as TerminalContext); break
         case 'state': result = host.state(); break
         case 'create': result = await host.create(value.input as TerminalCreateInput); break
@@ -58,7 +60,10 @@ async function run() {
         case 'close': result = await host.close(value.id); break
         case 'restart': result = await host.restart(value.id); break
         case 'poll': result = host.poll(value.id, value.cursor); break
-        case 'write': host.write(value.id, value.data); result = null; break
+        case 'write': host.write(value.id, value.data, value.source, value.command); result = null; break
+        case 'inspect': result = await host.inspect(value.id, value.options); break
+        case 'dropMarkers': host.dropMarkers(value.prefix); result = null; break
+        case 'rename': result = host.rename(value.id, value.name); break
         case 'resize': host.resize(value.id, value.cols, value.rows); result = null; break
         case 'layout': result = host.saveLayout(value.tabId, value.layout); break
         case 'preferences': result = await host.setPreferences(value.preferences as TerminalPreferences); break

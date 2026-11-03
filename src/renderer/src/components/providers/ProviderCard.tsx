@@ -43,6 +43,8 @@ interface ProviderCardProps {
   onManageAccounts: (id: string) => void
   onUpdateModels?: (id: string) => void
   onManageModels?: (id: string) => void
+  /** Official API providers: opens their request headers and protocol addresses. */
+  onApiSettings?: (id: string) => void
   className?: string
 }
 
@@ -65,6 +67,7 @@ export function ProviderCard({
   onManageAccounts,
   onUpdateModels,
   onManageModels,
+  onApiSettings,
   className,
 }: ProviderCardProps) {
   const { t } = useTranslation()
@@ -99,7 +102,7 @@ export function ProviderCard({
   return (
     <Card className={cn(!provider.enabled && 'opacity-80', className)}>
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3 p-5 pb-4">
-        <div className="flex min-w-0 flex-1 items-start gap-3">
+        <div className="flex min-w-[12rem] flex-1 items-start gap-3">
           <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl border bg-card shadow-xs">
             {isApi ? (
               <ApiProviderIcon preset={provider.apiPreset} name={provider.name} />
@@ -113,9 +116,9 @@ export function ProviderCard({
               <Server className="h-5 w-5 text-muted-foreground" />
             )}
           </div>
-          <div className="min-w-0 space-y-1">
+          <div className="min-w-0 flex-1 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-base font-semibold leading-snug tracking-tight">{providerName}</h3>
+              <h3 className="min-w-0 text-base font-semibold leading-snug tracking-tight break-words">{providerName}</h3>
               <Badge variant="outline" className="text-[0.6875rem]">
                 {isApi ? 'API' : isBuiltin ? t('providers.builtin') : t('providers.custom')}
               </Badge>
@@ -163,6 +166,12 @@ export function ProviderCard({
                   {t('providers.api.refreshModels')}
                 </DropdownMenuItem>
               )}
+              {isApi && onApiSettings && (
+                <DropdownMenuItem onClick={() => onApiSettings(provider.id)} data-api-settings-open={provider.id}>
+                  <Settings className="mr-2 h-4 w-4" />
+                  {t('providers.api.settings.open')}
+                </DropdownMenuItem>
+              )}
               {(isBuiltin || isApi) && (
                 <DropdownMenuItem onClick={() => onManageModels?.(provider.id)}>
                   <Settings className="mr-2 h-4 w-4" />
@@ -202,7 +211,7 @@ export function ProviderCard({
       </div>
       <CardContent className="pt-0">
         <div className="flex flex-wrap items-center justify-between gap-4 border-t pt-4">
-          <dl className="grid min-w-0 flex-1 grid-cols-3 gap-4 text-sm">
+          <dl className="grid min-w-[12rem] flex-1 grid-cols-1 gap-4 text-sm sm:grid-cols-3" data-provider-stats="">
             <div className="min-w-0">
               <dt className="text-xs text-muted-foreground">{t('providers.accounts')}</dt>
               <dd className="mt-0.5 font-medium tabular-nums">

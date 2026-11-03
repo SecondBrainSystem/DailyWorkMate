@@ -77,7 +77,10 @@ beforeEach(() => {
   module.proxyStatusManager.resetStatistics()
 })
 
-const dispatch = (text = 'hello', stream = false, signal, headers = {}) => module.dispatchChatCompletion({model:'model',messages:[{role:'user',content:text}],stream}, 'qa', undefined, headers, signal)
+// A request without a text is its own conversation: session affinity (WP12) keys session-less
+// requests by their first user message, so a shared default text would bind them all to one node.
+let conversation = 0
+const dispatch = (text = `hello ${++conversation}`, stream = false, signal, headers = {}) => module.dispatchChatCompletion({model:'model',messages:[{role:'user',content:text}],stream}, 'qa', undefined, headers, signal)
 
 test('OpenCode tool rounds reuse the successful node while independent sessions keep balancing', async () => {
   mode = 'ok'
@@ -86,8 +89,8 @@ test('OpenCode tool rounds reuse the successful node while independent sessions 
   assert.equal((await dispatch('first tool round', false, undefined, headers)).selection.provider.id, '0')
   assert.equal((await dispatch('next tool round', false, undefined, headers)).selection.provider.id, '0')
   assert.equal((await dispatch('other conversation', false, undefined, { 'x-opencode-session-id':'ses_affinity_other' })).selection.provider.id, '1')
-  assert.equal((await dispatch('ordinary API client')).selection.provider.id, '0')
-  assert.equal((await dispatch('ordinary API client')).selection.provider.id, '1')
+  assert.equal((await dispatch('ordinary API client, first conversation')).selection.provider.id, '0')
+  assert.equal((await dispatch('ordinary API client, second conversation')).selection.provider.id, '1')
 })
 
 test('OpenCode affinity follows same-model failover and cannot override fixed or revoked nodes', async () => {
@@ -126,7 +129,8 @@ test('long UTF-8 input survives node failover intact; subsequent requests skip t
     module.loadBalancer.clearAccountFailure('0')
     module.loadBalancer.resetRoundRobinIndex()
     module.state.config = {...module.state.config, loadBalanceStrategy:strategy}
-    const text = '长文本翻译。'.repeat(20000) + 'END'
+    // One conversation per strategy, so the previous strategy's successful node is not reused.
+    const text = '长文本翻译。'.repeat(20000) + strategy + 'END'
     const {result, selection} = await dispatch(text)
     assert.equal(result.success, true)
     assert.equal(selection.provider.id, '1')

@@ -14,6 +14,8 @@ let status = { isRunning: !process.argv.includes('--companion-qa-proxy-stopped')
 const allProxyModels = [{ id: 'qa-model' }, { id: 'qa-model-alt' }, { id: 'qa-model-bad' }]
 // 'companion-qa-no-proxy-models' simulates every provider and Ollama node being unavailable.
 const currentProxyModels = () => localStorage.getItem('companion-qa-no-proxy-models') ? [] : allProxyModels
+// --companion-qa-kilo-error=<text> reports a failed Kilo free-model refresh with the catalogue, like the proxy does.
+const kiloError = process.argv.find(arg => arg.startsWith('--companion-qa-kilo-error='))?.slice('--companion-qa-kilo-error='.length)
 let agent = { sessionId: 'qa-session', running: false, text: '', error: '', tools: [], permissions: [] }
 let approved = false
 let plainReply = ''
@@ -42,7 +44,10 @@ function createInferenceFixture(getPort, record = () => {}, catalogue) {
     async cancel(id) { pending.get(id)?.abort(); pending.delete(id) },
     async request(input) {
       record('inference:' + input.path, input.body)
-      if (input.path === '/v1/models' && catalogue) return { status: 200, headers: { 'content-type': 'application/json' }, body: { data: catalogue() } }
+      // Same header allowlist as src/main/inference/service.ts.
+      const allowed = ['content-type', 'x-enable-thinking', 'x-enable-vision', 'x-reasoning-effort', 'x-web-search', 'x-deep-research', 'x-dailyworkmate-model-selection', 'x-opencode-session', 'x-refresh-free-models']
+      if (Object.keys(input.headers || {}).some(name => !allowed.includes(name.toLowerCase()))) throw new Error('Unsupported inference header')
+      if (input.path === '/v1/models' && catalogue) return { status: 200, headers: { 'content-type': 'application/json' }, body: { data: catalogue(), ...(kiloError ? { kilo: { stale: true, error: kiloError } } : {}) } }
       const controller = new AbortController()
       pending.set(input.id, controller)
       try {
@@ -77,7 +82,20 @@ function createInferenceFixture(getPort, record = () => {}, catalogue) {
 contextBridge.exposeInMainWorld('electronAPI', {
   inference: createInferenceFixture(async () => port, record, currentProxyModels),
   getPathForFile: file => webUtils.getPathForFile(file),
-  ...(process.argv.includes('--unified-terminal') ? { terminal: Object.fromEntries(['get','create','select','close','restart','poll','write','resize','savePreferences','pickDirectory','saveLayout'].map(name => [name, (...args) => ipcRenderer.invoke('qa:terminal:' + name, ...args)])) } : {}),
+  ...(process.argv.includes('--unified-terminal') ? { terminal: Object.fromEntries(['get','create','select','close','restart','poll','write','resize','savePreferences','pickDirectory','saveLayout','rename'].map(name => [name, (...args) => ipcRenderer.invoke('qa:terminal:' + name, ...args)])) } : {}),
+  ...(process.argv.includes('--terminal-brain') ? { supervisor: {
+    ...Object.fromEntries(['list', 'grant', 'revoke', 'call', 'cancel', 'approve', 'pending', 'notify'].map(name => [name, (...args) => ipcRenderer.invoke('qa:supervisor:' + name, ...args)])),
+    onEvent: listener => { const handler = (_event, value) => listener(value); ipcRenderer.on('qa:supervisor:event', handler); return () => ipcRenderer.removeListener('qa:supervisor:event', handler) },
+  } } : {}),
+  // The real recognition IPC channels, served by the real main-process handlers in scripts/check-live-voice-dev.cjs.
+  ...(process.argv.includes('--live-recognition') ? { recognition: {
+    prepare: () => ipcRenderer.invoke('recognition:prepare'),
+    start: sampleRate => ipcRenderer.invoke('recognition:start', sampleRate),
+    audio: (session, samples) => ipcRenderer.send('recognition:audio', session, samples),
+    finish: session => ipcRenderer.invoke('recognition:finish', session),
+    cancel: session => ipcRenderer.invoke('recognition:cancel', session),
+    onEvent: listener => { const handler = (_event, value) => listener(value); ipcRenderer.on('recognition:event', handler); return () => ipcRenderer.removeListener('recognition:event', handler) },
+  } } : {}),
   app: { openExternal: async url => { record('openExternal', url); return true } },
   config: { get: async () => config, update: async updates => { config = { ...config, ...updates }; return true }, onConfigChanged: () => () => {} },
   store: { get: async key => key === 'config' ? config : [], set: async () => {} },
@@ -99,7 +117,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     writeTerminal: (id, data) => ipcRenderer.invoke('qa:writeTerminal', id, data),
     resizeTerminal: (id, cols, rows) => ipcRenderer.invoke('qa:resizeTerminal', id, cols, rows),
     closeTerminal: id => ipcRenderer.invoke('qa:closeTerminal', id),
-    localSpeechStatus: async () => ({ available: true, recognitionAvailable: true, engine: 'sherpa-onnx', model: 'Kokoro v1.1 Chinese / English', fastAvailable: true, fastModel: 'Matcha Chinese', ready: true, warming: false, readyEngine: 'fast' }),
+    localSpeechStatus: async () => ({ available: true, recognitionAvailable: true, engine: 'sherpa-onnx', model: 'Kokoro v1.1 Chinese / English', fastAvailable: true, fastModel: 'Matcha Chinese', ready: true, warming: false, readyEngine: 'fast',
+      ...(process.argv.includes('--live-recognition') ? { streamingAvailable: true, streamingModel: 'X-ASR zh-en (160 ms streaming, punctuation)' } : {}) }),
     warmupSpeech: async () => ({ available: true, recognitionAvailable: true, fastAvailable: true, ready: true, warming: false, readyEngine: 'fast' }),
     openCodeStatus: async () => { record('openCodeStatus'); return runtime },
     checkOpenCodeUpdate: async () => {
@@ -155,7 +174,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       : relativePath ? [{ name: 'nested', relativePath: relativePath + '/nested', directory: true }, { name: 'notes.txt', relativePath: relativePath + '/notes.txt', directory: false }] : [{ name: 'docs', relativePath: 'docs', directory: true }, { name: 'notes.txt', relativePath: 'notes.txt', directory: false }],
     readFile: async (id, relativePath) => process.argv.includes('--daily-todo-qa') ? ipcRenderer.invoke('qa:daily:readFile', id, relativePath) : 'ATTACHMENT_QA',
     cancelSpeech: async () => {},
-    transcribe: async () => 'VOICE_QA',
+    transcribe: async () => localStorage.getItem('companion-qa-transcript') || 'VOICE_QA',
     synthesize: async () => { throw new Error('Local speech resources unavailable in this fixture') },
     startAgent: async input => {
       record('startAgent', input)

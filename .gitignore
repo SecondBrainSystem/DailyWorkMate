@@ -95,3 +95,8 @@ backup/
 # Current provider reference (not internal plans or bug logs)
 !/docs/providers/
 !/docs/free-models.md
+!/docs/terminal-activity.md
+
+# Reference projects: links and sync records only, never upstream copies
+/ref/*
+!/ref/*.md

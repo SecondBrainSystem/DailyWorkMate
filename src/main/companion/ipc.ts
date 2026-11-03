@@ -10,11 +10,16 @@ import { ClaudeCodeAgent, ClaudeCodeTerminalService } from './claudeCode'
 import { closeAllTerminalProcesses, terminalSpawner } from './terminalProcess'
 import { shouldCloseWorkTerminalsForNavigation } from './terminalLifecycle'
 import { TerminalClient } from '../terminal/client'
+import type { TerminalHostEvent } from '../terminal/host'
+import { registerSupervisorHandlers } from '../supervisor/ipc'
 import { managedRuntimeExecutable } from './runtimeUpdates'
 import { startReapingStaleProcesses } from './processRegistry'
 import { OpenCodeRuntimeUpdates } from './runtimeUpdates'
 import { configureOpenCodeFreeModelCache, getOpenCodeFreeModels } from './opencodeModels'
 import { SpeechService } from './speech'
+import { registerRecognitionHandlers } from './recognitionIpc'
+import { LocalRecognitionService } from './localRecognition'
+import { DEFAULT_RECOGNITION_WORDS, parseRecognitionWords } from '../../shared/recognition'
 import { storeManager } from '../store/store'
 import { resolveModelConnection } from '../inference/modelConnection'
 import { listWorkspaceFiles, readWorkspaceFile, resolveWorkspacePath } from './workspaces'
@@ -48,11 +53,16 @@ export function registerCompanionHandlers(window: BrowserWindow) {
   // Helpers left by a crashed run are stopped before any new one starts (launches wait for this).
   void startReapingStaleProcesses(storage.home)
   const bundledExecutable = app.isPackaged ? path.join(process.resourcesPath, 'companion-runtime', 'opencode.exe') : runtimeExecutable(storage.home)
-  const agent = new OpenCodeService(storage, () => storeManager.getConfig(), bundledExecutable, model => resolveModelConnection(model, 'opencode'))
+  // Set once the terminal supervisor exists (it needs the Work tab services created below).
+  let terminalTools: () => { url: string; token: string } | undefined = () => undefined
+  let activateTerminalTurn: (grantId: string) => void = () => {}
+  const agent = new OpenCodeService(storage, () => storeManager.getConfig(), bundledExecutable, model => resolveModelConnection(model, 'opencode'), { terminalTools: () => terminalTools() })
   const claudeAgent = new ClaudeCodeAgent(storage, () => storeManager.getConfig(), undefined, model => resolveModelConnection(model, 'claude'))
   // Chat turns go to the engine that started them until it finishes.
   let activeEngine: AgentEngine = 'opencode'
-  terminalManager = new TerminalClient({ home: path.join(storage.home, 'data', 'terminal'),
+  // Host events reach the terminal supervisor once it exists (it needs the Work tab services created below).
+  let hostEvents: (event: TerminalHostEvent) => void = () => {}
+  terminalManager = new TerminalClient({ home: path.join(storage.home, 'data', 'terminal'), onEvent: event => hostEvents(event),
     entry: path.join(app.getAppPath(), 'out', 'main', 'terminalHost.js'),
     helper: app.isPackaged ? path.join(process.resourcesPath, 'companion-terminal', 'companion-pty-host.cjs') : path.join(app.getAppPath(), 'scripts', 'companion-pty-host.cjs'),
     ptyModule: app.isPackaged ? path.join(process.resourcesPath, 'companion-terminal', 'node-pty') : path.join(app.getAppPath(), 'node_modules', 'node-pty'),
@@ -97,6 +107,13 @@ export function registerCompanionHandlers(window: BrowserWindow) {
   const terminal = new OpenCodeTerminalService(agent, storage.home, ptySpawner)
   const claudeTerminal = new ClaudeCodeTerminalService(storage, () => storeManager.getConfig(), ptySpawner, undefined, model => resolveModelConnection(model, 'claude'))
   const terminalFor = (id: string) => claudeTerminal.has(id) ? claudeTerminal : terminal
+  const brain = registerSupervisorHandlers(window, { manager, home: storage.home, work: [
+    { source: 'opencode', mirrors: terminal.mirrors, write: (id, data, source, command) => terminal.write(id, data, source, command) },
+    { source: 'claude', mirrors: claudeTerminal.mirrors, write: (id, data, source, command) => claudeTerminal.write(id, data, source, command) },
+  ] })
+  hostEvents = brain.hostEvent
+  terminalTools = brain.terminalTools
+  activateTerminalTurn = brain.activateTurn
   const refreshAccess = async () => { await terminal.refreshAccess(); await claudeTerminal.refreshAccess() }
   resetCompanionData = async () => { await terminal.close(); await claudeTerminal.close(); await claudeAgent.stop(); const state = await manager.synchronize(); for (const session of state.sessions) await manager.command('close', { id: session.id }); await manager.command('preferences', { preferences: { ...state.preferences, restoreOnStartup: false, keepRunningOnExit: false } }); await manager.detach(); await storage.reset() }
   window.webContents.on('render-process-gone', () => { void terminal.close(); void claudeTerminal.close() })
@@ -107,7 +124,14 @@ export function registerCompanionHandlers(window: BrowserWindow) {
   configureOpenCodeFreeModelCache(path.join(storage.home, 'data', 'opencode-models.json'))
   let installing = false
   const stopUpdates = updates.startPeriodicChecks()
-  const speech = new SpeechService()
+  // Development builds keep the last 30 live utterances (WAV + text) to compare recognition models on real speech;
+  // DAILYWORKMATE_RECOGNITION_SAMPLES=0 turns this off, an absolute folder turns it on for packaged builds too.
+  const samplesSetting = process.env.DAILYWORKMATE_RECOGNITION_SAMPLES
+  const samplesDirectory = samplesSetting === '0' ? undefined : samplesSetting && path.isAbsolute(samplesSetting) ? samplesSetting
+    : app.isPackaged ? undefined : path.join(app.getAppPath(), 'tmp', 'qa', 'recognition-samples')
+  const speech = new SpeechService(undefined, new LocalRecognitionService({ samplesDirectory }))
+  const removeRecognitionHandlers = registerRecognitionHandlers(window, speech.recognition, () => !!app.isQuitting,
+    async () => [...DEFAULT_RECOGNITION_WORDS, ...parseRecognitionWords((await storage.get()).settings.recognitionWords)])
   /** Avatar images (up to ~27 MB encoded) and legacy messages are sent only when asked for. */
   const snapshot = async (includeAssets = true) => {
     let avatarModelUrl = '', avatarModelError = ''
@@ -144,6 +168,10 @@ export function registerCompanionHandlers(window: BrowserWindow) {
     writeTerminal: async (id, data) => terminalFor(id).write(id, data),
     resizeTerminal: async (id, cols, rows) => terminalFor(id).resize(id, cols, rows),
     closeTerminal: async id => { await claudeTerminal.close(id); await terminal.close(id) },
+    labelTerminal: async (id, label) => {
+      if (typeof label !== 'string' || label.length > 200) throw new Error('Invalid Work tab name')
+      terminalFor(id).label(id, label)
+    },
     openCodeStatus: () => updates.status(),
     checkOpenCodeUpdate: () => updates.check(true),
     installOpenCodeUpdate: async () => {
@@ -214,10 +242,21 @@ export function registerCompanionHandlers(window: BrowserWindow) {
       if (agent.agentBusy() || claudeAgent.isBusy()) throw new Error('An agent task is already running or stopping')
       // Route stop requests to this engine while it is still starting, so startup can be cancelled.
       activeEngine = engine
-      return engine === 'claude' ? claudeAgent.start(input) : agent.start(input)
+      // Terminal tools reach OpenCode chat turns only, under the grant of the turn that is starting.
+      if (input.terminalGrant !== undefined && engine === 'claude') throw new Error('Claude Code chat turns do not take terminal tools')
+      activateTerminalTurn(input.terminalGrant || '')
+      try {
+        const started = await (engine === 'claude' ? claudeAgent.start(input) : agent.start(input))
+        if (!started.running) activateTerminalTurn('')
+        return started
+      } catch (error) { activateTerminalTurn(''); throw error }
     },
-    pollAgent: () => activeEngine === 'claude' ? claudeAgent.poll() : agent.poll(),
-    stopAgent: () => activeEngine === 'claude' ? claudeAgent.stop() : agent.stop(),
+    pollAgent: async () => {
+      const status = await (activeEngine === 'claude' ? claudeAgent.poll() : agent.poll())
+      if (!status.running) activateTerminalTurn('')
+      return status
+    },
+    stopAgent: async () => { activateTerminalTurn(''); await (activeEngine === 'claude' ? claudeAgent.stop() : agent.stop()) },
     replyPermission: (id: string, allow: boolean) => activeEngine === 'claude' ? claudeAgent.reply(id, allow) : agent.reply(id, allow),
   }
   const channels = Object.entries(IpcChannels.COMPANION)
@@ -238,7 +277,7 @@ export function registerCompanionHandlers(window: BrowserWindow) {
   let cleaning: Promise<void> | undefined
   // Runs once the quit is committed (or the window is gone); every step runs even if another fails.
   const cleanup = () => cleaning ||= (async () => {
-    const results = await Promise.allSettled([(async () => stopUpdates())(), (async () => speech.dispose())(),
+    const results = await Promise.allSettled([(async () => stopUpdates())(), (async () => { removeRecognitionHandlers(); speech.dispose() })(), (async () => brain.dispose())(),
       terminal.close(), claudeTerminal.close(), claudeAgent.stop(), manager.detach(), closeAllTerminalProcesses()])
     const failures = results.filter(result => result.status === 'rejected')
     if (failures.length) throw new AggregateError(failures.map(result => result.reason), 'Unable to stop all companion processes')

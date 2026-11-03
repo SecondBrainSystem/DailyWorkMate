@@ -6,9 +6,9 @@
 import axios, { AxiosRequestConfig, AxiosResponse } from 'axios'
 import http2 from 'http2'
 import { createHash } from 'node:crypto'
-import { PassThrough } from 'stream'
+import { PassThrough, Readable } from 'stream'
 import { Account, Provider } from '../store/types'
-import { ForwardResult, ChatCompletionRequest, ProxyContext, type ChatMessage as ContextChatMessage } from './types'
+import { ANTHROPIC_PASSTHROUGH, ForwardResult, ChatCompletionRequest, ProxyContext, type ChatMessage as ContextChatMessage } from './types'
 import { proxyStatusManager } from './status'
 import { storeManager } from '../store/store'
 import { DeepSeekAdapter } from './adapters/deepseek'
@@ -38,7 +38,78 @@ import {
   createContextManagementService,
   SummaryGenerator,
 } from './services/contextManagementService'
-import { forwardAnthropicApi } from './adapters/anthropicApi'
+import { forwardAnthropicApi, forwardAnthropicNative, speaksAnthropic } from './adapters/anthropicApi'
+import { apiOutputLimit } from '../catalog/apiModelMeta'
+import { capMaxTokens } from '../providers/apiProviders'
+import {
+  applyDegradations,
+  degradationMemory,
+  describeDegradation,
+  detectDegradation,
+  isRememberable,
+  MAX_DEGRADATION_RETRIES,
+  refusalText,
+  sameDegradation,
+  type Degradation,
+} from './degradation'
+import { classifyFailure, statusFromErrorText } from './failureClass'
+
+type ClineEnvelope = { ok: true; data: Record<string, unknown> } | { ok: false; error: string }
+
+/**
+ * Cline puts a whole (non-streamed) reply in {success, data}: {success:true, data:{chat.completion}}
+ * is the completion, {success:false, error:…} an upstream error. Any other body is not an envelope.
+ * Adapted from yetone/magpie (MIT): internal/gateway/cline_envelope.go
+ */
+function clineEnvelope(body: unknown): ClineEnvelope | undefined {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return undefined
+  const { success, data, error, message } = body as Record<string, unknown>
+  if (success === true) {
+    return typeof data === 'object' && data !== null && !Array.isArray(data) ? { ok: true, data: data as Record<string, unknown> } : undefined
+  }
+  if (success !== false) return undefined
+  const nested = typeof error === 'object' && error !== null ? (error as Record<string, unknown>).message : undefined
+  const text = [error, nested, message].find((value): value is string => typeof value === 'string' && value.trim() !== '')
+  return { ok: false, error: text ?? 'Cline 请求失败 / Cline request failed' }
+}
+
+/** A failure Cline sent with a 2xx: the status its text names, else the one its kind implies, else 502. */
+function clineFailureStatus(error: string, body: unknown): number {
+  let raw = ''
+  try { raw = JSON.stringify(body) } catch (cause) { console.warn('[Forwarder] Could not serialize a Cline error body:', cause) }
+  const named = statusFromErrorText(error) ?? statusFromErrorText(raw)
+  if (named) return named
+  const kind = classifyFailure({ error }).kind
+  return kind === 'quota' || kind === 'rate' ? 429 : kind === 'auth' ? 401 : kind === 'credit' ? 402 : 502
+}
+
+/** A JSON reply (not an event stream) to what was sent as a streamed request. */
+function isJsonReply(headers: unknown): boolean {
+  const type = headers && typeof headers === 'object' ? String((headers as Record<string, unknown>)['content-type'] ?? '') : ''
+  return /json/i.test(type) && !/event-stream/i.test(type)
+}
+
+/** A whole chat completion as the SSE stream it would have been: one content chunk and one finish chunk per choice. */
+function completionToSse(completion: Record<string, unknown>): string {
+  const base = { id: completion.id, object: 'chat.completion.chunk', created: completion.created ?? Math.floor(Date.now() / 1000), model: completion.model }
+  const choices = Array.isArray(completion.choices) ? completion.choices as Array<Record<string, any>> : []
+  const chunks = choices.flatMap((choice, position) => {
+    const index = typeof choice.index === 'number' ? choice.index : position
+    const message = choice.message ?? {}
+    const delta = {
+      role: 'assistant',
+      ...(message.content != null ? { content: message.content } : {}),
+      ...(message.reasoning_content ? { reasoning_content: message.reasoning_content } : {}),
+      ...(Array.isArray(message.tool_calls) ? { tool_calls: message.tool_calls.map((call: Record<string, unknown>, at: number) => ({ index: at, ...call })) } : {}),
+    }
+    return [
+      { ...base, choices: [{ index, delta, finish_reason: null }] },
+      { ...base, choices: [{ index, delta: {}, finish_reason: choice.finish_reason ?? 'stop' }] },
+    ]
+  })
+  const usage = completion.usage ? [{ ...base, choices: [], usage: completion.usage }] : []
+  return [...chunks, ...usage].map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join('') + 'data: [DONE]\n\n'
+}
 
 function shouldDeleteSession(): boolean {
   return sessionManager.shouldDeleteAfterChat()
@@ -319,57 +390,126 @@ export class RequestForwarder {
     context: ProxyContext
   ): Promise<ForwardResult> {
     const startTime = Date.now()
+    // The Anthropic passthrough (set only by routes/claude.ts, under a Symbol key a client cannot
+    // produce) is for Anthropic upstreams only. The old string-keyed fields can only come from a
+    // client body: they are dropped and never forwarded.
+    const { [ANTHROPIC_PASSTHROUGH]: passthrough, ...withoutPassthrough } = request
+    const { _anthropicNative: forgedNative, _clientHeaders: forgedHeaders, ...hubRequest } = withoutPassthrough as ChatCompletionRequest & { _anthropicNative?: unknown; _clientHeaders?: unknown }
+    if (forgedNative !== undefined || forgedHeaders !== undefined) {
+      console.warn('[Forwarder] Ignored client-supplied internal fields _anthropicNative / _clientHeaders', { requestId: context.requestId, providerId: provider.id })
+    }
+    request = hubRequest
 
     const dedicatedForwarder = this.providerForwarders.find(forwarder =>
       (forwarder.name === 'ollama' || provider.type === 'builtin') && forwarder.matches(provider))
     if (dedicatedForwarder) {
       return dedicatedForwarder.forward({ ...request, _signal: context.signal, _timeout: storeManager.getConfig().requestTimeout }, account, provider, actualModel, startTime, context.signal)
     }
-    // Official Claude API keys speak the Messages API; other official APIs use the OpenAI path below.
-    if (provider.upstreamKind === 'api' && provider.apiProtocol === 'anthropic') {
-      return forwardAnthropicApi(request, account, provider, actualModel, storeManager.getConfig().requestTimeout || 120000, context.signal)
+    // Claude API keys, and Claude models on API providers with an Anthropic endpoint, use the
+    // Messages API: an Anthropic client's body goes through unchanged, an OpenAI request is converted.
+    if (speaksAnthropic(provider, actualModel)) {
+      const timeout = storeManager.getConfig().requestTimeout || 120000
+      // models.dev output limit, read live: sets the default max_tokens and caps a larger one.
+      const outputLimit = apiOutputLimit(provider, actualModel)
+      return passthrough
+        ? forwardAnthropicNative(passthrough.body, account, provider, actualModel, timeout, context.signal, passthrough.headers, outputLimit)
+        : forwardAnthropicApi(request, account, provider, actualModel, timeout, context.signal, outputLimit)
     }
 
     try {
       const chatPath = provider.chatPath || '/chat/completions'
       const url = buildUpstreamUrl(provider.apiEndpoint, chatPath)
       const headers = this.buildHeaders(provider, account)
-      const body = { ...this.buildRequestBody(request, actualModel, account), ...openAIThinkingFields(request, actualModel, provider.apiEndpoint) }
+      const built: Record<string, unknown> = { ...this.buildRequestBody(request, actualModel, account, provider), ...openAIThinkingFields(request, actualModel, provider.apiEndpoint) }
 
-      const axiosConfig: AxiosRequestConfig = {
-        method: 'POST',
-        url,
-        headers,
-        data: body,
-        timeout: proxyStatusManager.getConfig().timeout,
-        signal: context.signal,
-        responseType: request.stream ? 'stream' : 'json',
-        validateStatus: () => true,
+      // Learned degradation: optional fields this provider's model refused before are left out from
+      // the start, and a new refusal is resent on the same key (outside dispatch's retry budget).
+      const learns = provider.type !== 'builtin' && Boolean(provider.id) && Boolean(actualModel)
+      let applied: Degradation[] = learns ? degradationMemory.list(provider.id, actualModel) : []
+      let body = applyDegradations(built, applied)
+
+      const send = (data: Record<string, unknown>): Promise<AxiosResponse> => {
+        const axiosConfig: AxiosRequestConfig = {
+          method: 'POST',
+          url,
+          headers,
+          data,
+          timeout: proxyStatusManager.getConfig().timeout,
+          signal: context.signal,
+          responseType: request.stream ? 'stream' : 'json',
+          validateStatus: () => true,
+        }
+        return this.axiosInstance.request(axiosConfig)
       }
 
-      const response: AxiosResponse = await this.axiosInstance.request(axiosConfig)
+      let response: AxiosResponse = await send(body)
+      let resent = 0
+      while (response.status >= 400) {
+        const errorBody = await readUpstreamErrorBody(response.data)
+        const error = await this.extractErrorMessage({ ...response, data: errorBody })
+        const degradation = learns && resent < MAX_DEGRADATION_RETRIES
+          ? detectDegradation(response.status, refusalText(error, errorBody), body)
+          : undefined
+        if (!degradation || applied.some(item => sameDegradation(item, degradation))) {
+          return {
+            success: false,
+            status: response.status,
+            error,
+            ...retryAfter(response.headers),
+            latency: Date.now() - startTime,
+          }
+        }
+        resent += 1
+        // Logged when learned only: a remembered degradation applied up front is not logged again.
+        const learned = `${provider.name || provider.id} refused a field for ${actualModel} (HTTP ${response.status}); resending ${describeDegradation(degradation)}`
+        console.warn(`[Forwarder] ${learned}`)
+        storeManager.addLog('warn', learned, {
+          requestId: context.requestId, providerId: provider.id, model: actualModel,
+          data: { degradation: degradation.kind, ...(degradation.kind === 'drop_field' ? { field: degradation.field } : {}), ...(degradation.kind === 'cap_max_tokens' ? { maxTokens: degradation.value } : {}), status: response.status, remembered: isRememberable(degradation) },
+        })
+        if (isRememberable(degradation)) degradationMemory.remember(provider.id, actualModel, degradation)
+        applied = [...applied, degradation]
+        body = applyDegradations(body, [degradation])
+        response = await send(body)
+      }
       const latency = Date.now() - startTime
 
-      if (response.status >= 400) {
-        return {
-          success: false,
-          status: response.status,
-          error: await this.extractErrorMessage(response),
-          ...retryAfter(response.headers),
-          latency,
-        }
-      }
-
       if (request.stream) {
+        // Cline answers a streamed request it turns away (a daily limit) with a JSON body, not SSE:
+        // read it by the same envelope rules as a whole reply, so the error keeps its status and model.
+        let source: Readable = response.data
+        if (provider.apiPreset === 'cline' && isJsonReply(response.headers)) {
+          const parsed = await readUpstreamErrorBody(response.data)
+          const envelope = clineEnvelope(parsed)
+          if (envelope?.ok === false) {
+            return { success: false, status: clineFailureStatus(envelope.error, parsed), error: envelope.error, latency }
+          }
+          const completion = envelope?.ok ? envelope.data : parsed
+          if (!isOllamaResponse(completion, 'openai_chat')) {
+            return {
+              success: false,
+              status: 502,
+              error: await this.extractErrorMessage({ ...response, data: parsed }),
+              latency,
+            }
+          }
+          source = Readable.from([completionToSse(completion as Record<string, unknown>)])
+        }
         return {
           success: true,
           status: response.status,
           headers: this.extractHeaders(response.headers),
-          stream: convertUpstreamStream(response.data, createValidatedOpenAIStream()),
+          stream: convertUpstreamStream(source, createValidatedOpenAIStream()),
           skipTransform: true,
           latency,
         }
       }
+
+      const envelope = provider.apiPreset === 'cline' ? clineEnvelope(response.data) : undefined
+      if (envelope?.ok === false) {
+        return { success: false, status: clineFailureStatus(envelope.error, response.data), error: envelope.error, latency }
+      }
+      if (envelope?.ok) response = { ...response, data: envelope.data }
 
       if (!isOllamaResponse(response.data, 'openai_chat')) {
         return {
@@ -1325,6 +1465,15 @@ export class RequestForwarder {
 
     const credentials = account.credentials
 
+    // API keys whose upstream takes them in x-api-key: that header only, never Authorization. Both are
+    // set (or removed) after the provider's headers, so a custom header cannot replace the key; an
+    // empty key (a local service) sends neither.
+    if (provider.upstreamKind === 'api' && provider.apiAuthHeader === 'x-api-key') {
+      const withoutAuth = Object.fromEntries(Object.entries(headers)
+        .filter(([name]) => !/^(?:authorization|x-api-key)$/i.test(name)))
+      return credentials.apiKey ? { ...withoutAuth, 'x-api-key': credentials.apiKey } : withoutAuth
+    }
+
     if (credentials.authorization) {
       headers['Authorization'] = credentials.authorization
     } else if (credentials.token) {
@@ -1353,12 +1502,15 @@ export class RequestForwarder {
   }
 
   /**
-   * Build Request Body
+   * Build Request Body. For an API provider whose model has a known models.dev output limit,
+   * max_tokens / max_completion_tokens above it are lowered to it (never raised, never added); a
+   * limit learned from a refusal (degradation) can only lower them further.
    */
   private buildRequestBody(
     request: ChatCompletionRequest,
     actualModel: string,
-    account: Account
+    account: Account,
+    provider?: Provider
   ): any {
     const forwardedFields = [
       'temperature', 'top_p', 'n', 'stop', 'max_tokens', 'max_completion_tokens',
@@ -1366,10 +1518,12 @@ export class RequestForwarder {
       'response_format', 'tools', 'tool_choice', 'parallel_tool_calls',
       'stream_options', 'web_search_options',
     ] as const
+    const outputLimit = provider && (request.max_tokens !== undefined || request.max_completion_tokens !== undefined)
+      ? apiOutputLimit(provider, actualModel) : undefined
     return {
       ...Object.fromEntries(forwardedFields
         .filter(key => request[key] !== undefined)
-        .map(key => [key, request[key]])),
+        .map(key => [key, key === 'max_tokens' || key === 'max_completion_tokens' ? capMaxTokens(request[key], outputLimit) : request[key]])),
       model: actualModel,
       messages: request.messages,
       stream: request.stream || false,

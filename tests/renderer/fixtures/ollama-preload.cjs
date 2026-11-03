@@ -129,6 +129,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
     delete: async id => {nodes=nodes.filter(node=>node.id!==id);return true},
   },
+  routingGroups: {
+    get: async () => [
+      { id: 'qa-group', name: 'QA Group', members: ['qwen3:8b', 'kilo-free/qa/free'], strategy: 'order', enabled: true },
+      { id: 'off', name: 'Disabled QA Group', members: ['qwen3:8b'], strategy: 'order', enabled: false },
+    ],
+  },
   logs: { get: async filter => {await delay(25);return [{id:'log',providerId:filter.providerId || 'node-a',level:'info',timestamp:Date.now(),message:'Model probe succeeded: qwen3:8b',latency:123}]} },
 })
 contextBridge.exposeInMainWorld('ollamaQA', {

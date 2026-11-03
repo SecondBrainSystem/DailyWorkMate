@@ -62,7 +62,6 @@ const server = http.createServer(async (req, res) => {
 })
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const js = code => window.webContents.executeJavaScript(code, true)
-const expandWorkspace = () => js(`document.querySelector('[data-workspace-toggle][aria-expanded="false"]')?.click()`)
 const button = text => `[...document.querySelectorAll('button')].find(el => el.textContent.trim() === ${JSON.stringify(text)})`
 async function waitFor(code, label) {
   for (let i = 0; i < 120; i++) { if (await js(code)) return; await sleep(60) }
@@ -74,7 +73,6 @@ async function fill(selector, value) {
   await sleep(80)
 }
 async function select(selector, value) {
-  if (selector.includes('Chat workspace')) { await expandWorkspace(); await sleep(80) }
   await waitFor(`!!document.querySelector(${JSON.stringify(selector)}) && !document.querySelector(${JSON.stringify(selector)}).disabled`, 'selectable control')
   await js(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(el, ${JSON.stringify(value)}); el.dispatchEvent(new Event('change', { bubbles: true })); })()`)
   await sleep(80)
@@ -90,7 +88,8 @@ async function screenshot(name) {
   fs.writeFileSync(path.join(output, name), (await window.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG())
 }
 const ready = `!!document.querySelector('[data-companion-ready="true"]')`
-const openFolders = `document.querySelector('[aria-label="Folder access"]')`
+// Folder access: the workspace chip's manage button in Chat, the header button in Work and Terminal.
+const openFolders = `(document.querySelector('.companion-chat-context [data-workspace-manage]') || document.querySelector('[aria-label="Folder access"]'))`
 const idle = `${ready} && document.querySelector('.companion-messages').getAttribute('aria-busy') === 'false'`
 async function checkToolRecovery() {
   const recoverySelector = 'select[aria-label="Retry tool model"]'
@@ -575,7 +574,6 @@ app.whenReady().then(async () => {
   await waitFor(`!document.querySelector('[role="dialog"]')`, 'folder dialog closed')
   await click(`document.querySelector('[aria-label="New chat"]')`)
   await waitFor(`${ready} && !document.querySelector('.companion-message')`, 'fresh chat for chat only')
-  await expandWorkspace(); await sleep(80)
   await select('select[aria-label="Agent"]', 'chat')
   await select('select[aria-label="Chat workspace"]', 'none')
   const chatOnlyIdle = `document.querySelector('.companion-messages')?.getAttribute('aria-busy') === 'false'`

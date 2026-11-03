@@ -188,7 +188,6 @@ for (const [operation, handler] of Object.entries(operations)) ipcMain.handle('w
 })
 
 const js = code => window.webContents.executeJavaScript(code, true)
-const expandWorkspace = () => js(`document.querySelector('[data-workspace-toggle][aria-expanded="false"]')?.click()`)
 const button = text => `[...document.querySelectorAll('button')].find(el => el.textContent.trim() === ${JSON.stringify(text)} && el.getClientRects().length)`
 async function wait(code, label, timeout = 25000) {
   fs.appendFileSync(path.join(scratch, 'progress.log'), label + '\n')
@@ -203,7 +202,6 @@ async function fill(surface, text) {
 }
 async function selectWorkspace(value) {
   const selector = 'select[aria-label="Chat workspace"]'
-  await expandWorkspace()
   await wait(`!!document.querySelector(${JSON.stringify(selector)})`, 'workspace selector')
   await js(`(() => { const element = document.querySelector(${JSON.stringify(selector)}); if (![...element.options].some(option => option.value === ${JSON.stringify(value)})) throw new Error('Missing workspace option: ' + ${JSON.stringify(value)}); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(element,${JSON.stringify(value)}); element.dispatchEvent(new Event('change',{bubbles:true})); })()`)
   await wait(`document.querySelector(${JSON.stringify(selector)}).value === ${JSON.stringify(value)}`, 'selected ' + value)
@@ -225,11 +223,21 @@ async function send(surface, action) {
   return input
 }
 async function finish(surface, text) { await wait(`document.body.innerText.includes(${JSON.stringify(text)}) && !(${stopButton(surface)})`, surface + ' response ' + text) }
+/** The workspace chip's manage button opens Assistant's folder access dialog, which asks before changing or removing
+ * access; Chat's own small dialog applies at once. */
+async function confirmIfAsked() {
+  await delay(150)
+  if (await js(`document.querySelectorAll('[role="dialog"][data-state="open"]').length > 1`)) {
+    await click(topDialogButton('Confirm'))
+    await wait(`document.querySelectorAll('[role="dialog"][data-state="open"]').length === 1`, 'access confirmation closed')
+  }
+}
 async function setWritable(surface, writable) {
   await click(button('Manage access'))
   await wait(`!!document.querySelector('[role="dialog"] select[aria-label="QA workspace access"]')`, surface + ' grant dialog')
   const value = writable ? 'write' : 'read'
   await js(`(() => { const element = document.querySelector('select[aria-label="QA workspace access"]'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(element,${JSON.stringify(value)}); element.dispatchEvent(new Event('change',{bubbles:true})); })()`)
+  await confirmIfAsked()
   await wait(`document.querySelector('select[aria-label="QA workspace access"]').value === ${JSON.stringify(value)}`, 'grant updated')
   await click(button('Close'))
   await wait(`!document.querySelector('[role="dialog"]')`, 'grant dialog closed')
@@ -445,6 +453,7 @@ async function checkSurface(surface) {
   await selectWorkspace('folder:qa-folder')
   await click(button('Manage access'))
   await click(`document.querySelector('[role="dialog"] button[aria-label="Remove access QA workspace"]')`)
+  await confirmIfAsked()
   await wait(`!document.querySelector('[role="dialog"] select[aria-label="QA workspace access"]')`, surface + ' grant revoked')
   await click(button('Close'))
   await wait(`!document.querySelector('[role="dialog"]')`, surface + ' revoked grant dialog closed')
@@ -507,7 +516,7 @@ async function checkInputRecovery() {
   await keyboardText('.companion-composer textarea', 'before workspace dialogs')
   for (const outcome of ['cancel', 'add', 'error']) {
     workspacePickerOutcome = outcome
-    await nativeClick(`document.querySelector('.companion-folder-button')`)
+    await nativeClick(`document.querySelector('.companion-chat-context [data-workspace-manage]')`)
     const before = calls.filter(call => call.operation === 'companion:addWorkspace').length
     await nativeClick(button('Add folder'))
     await wait(`!(${button('Add folder')}).disabled`, 'folder picker releases busy state: ' + outcome)
@@ -519,7 +528,7 @@ async function checkInputRecovery() {
   }
   results.push('Assistant: folder selection, cancellation and failure release Add folder and accept keyboard input again')
 
-  await nativeClick(`document.querySelector('.companion-folder-button')`)
+  await nativeClick(`document.querySelector('.companion-chat-context [data-workspace-manage]')`)
   const original = snapshot.workspaces.find(folder => folder.id === 'qa-folder').writable
   const access = `document.querySelector('[data-authorized-folder="qa-folder"] select')`
   const changeAccess = () => js(`(() => { const element = ${access}; element.value = ${JSON.stringify(original ? 'read' : 'write')}; element.dispatchEvent(new Event('change', {bubbles:true})); })()`)
@@ -550,7 +559,6 @@ async function checkInputRecovery() {
   await nativeClick(topDialogButton('Confirm'))
   await wait(`${ready('CHAT')} && ${noModal}`, 'clear complete')
   await keyboardText('[data-chat-ready] textarea', 'chat after clear')
-  await expandWorkspace()
   await nativeClick(button('Manage access'))
   workspacePickerOutcome = 'cancel'
   await nativeClick(button('Add folder'))

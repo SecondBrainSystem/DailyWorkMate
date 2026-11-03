@@ -7,6 +7,7 @@ import { useErrorText } from '@/lib/errors'
 import type { CompanionSettings as Settings } from '@shared/companion'
 import type { CompanionCopy } from './copy'
 import { LOCAL_SPEECH_VOICES, type LocalSpeechStatus } from '../../../../shared/localSpeech'
+import { parseRecognitionWords } from '../../../../shared/recognition'
 
 export function CompanionSettings({ settings, home, copy, onClose, onSave }: {
   settings: Settings; home: string; copy: CompanionCopy; onClose: () => void; onSave: (settings: Settings) => Promise<void>
@@ -55,7 +56,9 @@ export function CompanionSettings({ settings, home, copy, onClose, onSave }: {
       <label className="companion-field">{copy.readingMode}<select value={draft.readingMode} onChange={event => setDraft({ ...draft, readingMode: event.target.value as Settings['readingMode'] })}><option value="summary">{copy.summary}</option><option value="full">{copy.full}</option></select><span>{copy.readingHint}</span></label>
       <label className="companion-field">{copy.volume} · {Math.round(draft.speechVolume * 100)}%<input type="range" min="0" max="1" step="0.05" value={draft.speechVolume} onChange={event => setDraft({ ...draft, speechVolume: Number(event.target.value) })} /></label>
       <label className="companion-field">{copy.stt}<select value={draft.sttMode || 'local'} onChange={event => setDraft({ ...draft, sttMode: event.target.value as 'local' | 'api' })}><option value="local">{copy.localRecognition}</option><option value="api">{copy.api}</option></select></label>
-      {draft.sttMode === 'api' ? endpoint('stt') : <p role="status" className="text-xs text-[var(--text-muted)]">{localStatus ? localStatus.recognitionAvailable ? copy.localReady + ' · SenseVoiceSmall' : localStatus.recognitionError || localStatus.error || copy.localMissing : '…'}</p>}
+      {draft.sttMode === 'api' ? endpoint('stt') : <><p role="status" className="text-xs text-[var(--text-muted)]">{localStatus ? localStatus.streamingAvailable ? copy.localReady + ' · ' + copy.liveRecognition + ' · ' + (localStatus.streamingModel || 'X-ASR') : localStatus.recognitionAvailable ? copy.localReady + ' · SenseVoiceSmall' : localStatus.recognitionError || localStatus.error || copy.localMissing : '…'}</p>
+        {localStatus?.streamingAvailable && <label className="companion-field">{copy.recognitionWords}<textarea data-recognition-words rows={3} maxLength={4000} placeholder={copy.recognitionWordsPlaceholder} value={draft.recognitionWords || ''} onChange={event => setDraft({ ...draft, recognitionWords: event.target.value })} />
+          <span className="text-xs text-[var(--text-muted)]">{copy.recognitionWordsHint.replace('{{count}}', String(parseRecognitionWords(draft.recognitionWords).length))}</span></label>}</>}
       <label className="companion-field">{copy.voice}<select value={draft.ttsMode === 'api' ? 'api' : 'local'} onChange={event => setDraft({ ...draft, ttsMode: event.target.value as 'local' | 'api' })}><option value="local">{copy.local}</option><option value="api">{copy.api}</option></select></label>
       {draft.ttsMode === 'api' ? <>{endpoint('tts')}{field('voice', copy.voiceId)}</> : <>
         <label className="companion-field">{copy.speechEngine}<select value={draft.localEngine || 'fast'} onChange={event => setDraft({ ...draft, localEngine: event.target.value as Settings['localEngine'] })}><option value="fast">{copy.fastVoice}</option><option value="kokoro">{copy.multiVoice}</option></select><span>{copy.fastVoiceHint}</span></label>

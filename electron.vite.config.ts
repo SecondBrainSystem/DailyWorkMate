@@ -4,6 +4,12 @@ import react from '@vitejs/plugin-react'
 
 export default defineConfig({
   main: {
+    resolve: {
+      alias: {
+        // Its package.json names a `module` file that is not published; use the headless ES build.
+        '@xterm/headless': resolve(__dirname, 'node_modules/@xterm/headless/lib-headless/xterm-headless.mjs')
+      }
+    },
     plugins: [
       externalizeDepsPlugin({
         exclude: [
@@ -20,7 +26,11 @@ export default defineConfig({
           'unified',
           'remark-parse',
           'remark-gfm',
-          'electron-updater'
+          'electron-updater',
+          // Terminal mirrors in the main process and the terminal host; node_modules is not packaged.
+          '@xterm/headless',
+          // Terminal tools served to OpenCode chat turns over MCP.
+          '@modelcontextprotocol/sdk'
         ]
       })
     ],

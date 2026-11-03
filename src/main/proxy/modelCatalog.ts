@@ -1,10 +1,13 @@
 import { createRoutingSnapshot, loadBalancer, type RoutingSnapshot } from './loadbalancer'
 import { modelMapper } from './modelMapper'
 import type { ModelInfo } from './types'
+import { routingGroupIdOf } from '../../shared/routingGroups'
+import { listRoutingGroupModels } from './routingGroups'
 
 /** Read the configured routing catalog without starting HTTP or probing a model. */
 export function availableModelInfo(modelId: string, snapshot: RoutingSnapshot = createRoutingSnapshot()): ModelInfo | undefined {
   const { config } = snapshot
+  if (routingGroupIdOf(modelId) !== undefined) return listRoutingGroupModels(config.routingGroups).find(model => model.id === modelId)
   const preferredProviderId = modelMapper.getPreferredProvider(modelId)
   const provider = snapshot.providers.find(candidate =>
     candidate.enabled && (!preferredProviderId || candidate.id === preferredProviderId)

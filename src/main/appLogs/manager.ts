@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { redactSecrets } from '../../shared/redaction.ts'
 import { localDateKey } from '../../shared/localDate.ts'
+import { NdjsonLog } from '../lib/ndjsonLog.ts'
 import type { LogEntry } from '../store/types.ts'
 import type { AppLogFilter, AppLogStats, AppLogTrendPoint } from './types.ts'
 
@@ -12,20 +13,19 @@ interface AppLogManagerOptions {
 }
 
 export class AppLogManager {
-  private readonly logFile: string
+  private readonly log: NdjsonLog<LogEntry>
   private readonly storageDir: string
   private logs: LogEntry[] = []
   private maxEntries: number
   private retentionDays = Infinity
-  setRetentionDays(days: number) { this.retentionDays = days; if (this.initialized) { this.logs = this.trimLogs(this.logs); this.schedulePersist() } }
+  setRetentionDays(days: number) { this.retentionDays = days; if (this.initialized) this.applyLimits() }
   private initialized = false
   private persistTimer: NodeJS.Timeout | null = null
-  private dirty = false
   private readonly persistDelayMs = 2000
 
   constructor(options: AppLogManagerOptions) {
     this.storageDir = options.storageDir
-    this.logFile = join(options.storageDir, 'app-logs.ndjson')
+    this.log = new NdjsonLog(join(options.storageDir, 'app-logs.ndjson'))
     this.maxEntries = Math.max(0, options.maxEntries ?? 7000)
   }
 
@@ -33,16 +33,24 @@ export class AppLogManager {
     if (this.initialized) return
 
     mkdirSync(this.storageDir, { recursive: true })
-    this.logs = this.trimLogs(this.loadLogs().map(entry => redactSecrets(entry) as LogEntry))
+    this.logs = this.trimLogs(this.log.load().map(entry => redactSecrets(entry) as LogEntry))
     this.initialized = true
-    if (this.logs.length) this.schedulePersist()
+    // Rewrite once per start, as before: it applies current redaction to the file and compacts it.
+    if (this.logs.length) this.rewriteFile()
   }
 
   setMaxEntries(maxEntries: number): void {
     this.ensureInitialized()
     this.maxEntries = Math.max(0, maxEntries)
-    this.logs = this.trimLogs(this.logs)
-    this.schedulePersist()
+    this.applyLimits()
+  }
+
+  /** A lower limit or shorter retention is a removal the user asked for, so it must reach the file now. */
+  private applyLimits(): void {
+    const kept = this.trimLogs(this.logs)
+    if (kept.length === this.logs.length) return
+    this.logs = kept
+    this.rewriteFile()
   }
 
   async migrateLegacyLogs(legacyLogs: LogEntry[]): Promise<boolean> {
@@ -60,7 +68,7 @@ export class AppLogManager {
     this.logs = this.trimLogs(
       [...byId.values()].sort((a, b) => a.timestamp - b.timestamp),
     )
-    this.schedulePersist()
+    this.rewriteFile()
     return true
   }
 
@@ -69,6 +77,7 @@ export class AppLogManager {
     entry = redactSecrets(entry) as LogEntry
     this.logs = [...this.logs, entry]
     this.logs = this.trimLogs(this.logs)
+    this.log.markChanged(entry.id)
     this.schedulePersist()
     return entry
   }
@@ -76,13 +85,14 @@ export class AppLogManager {
   replaceLogs(logs: LogEntry[]): void {
     this.ensureInitialized()
     this.logs = this.trimLogs(logs.map(entry => redactSecrets(entry) as LogEntry).sort((a, b) => a.timestamp - b.timestamp))
-    this.schedulePersist()
+    this.rewriteFile()
   }
 
   getLogs(filter?: AppLogFilter): LogEntry[] {
     this.ensureInitialized()
+    // Aged-out lines stay in the file until compaction; loading drops them again.
     const kept = this.trimLogs(this.logs)
-    if (kept.length !== this.logs.length) { this.logs = kept; this.schedulePersist() }
+    if (kept.length !== this.logs.length) this.logs = kept
     let result = [...this.logs]
 
     if (filter?.level && filter.level !== 'all') {
@@ -106,7 +116,8 @@ export class AppLogManager {
       result = result.filter((entry) => entry.timestamp <= filter.endTime!)
     }
 
-    result.sort((a, b) => b.timestamp - a.timestamp)
+    // Entries are kept in time order; reversing first keeps the later entry first when two share a millisecond.
+    result = result.reverse().sort((a, b) => b.timestamp - a.timestamp)
 
     if (filter?.offset !== undefined) {
       result = result.slice(filter.offset)
@@ -127,7 +138,7 @@ export class AppLogManager {
   clearLogs(): void {
     this.ensureInitialized()
     this.logs = []
-    this.schedulePersist()
+    this.rewriteFile()
   }
 
   getStats(): AppLogStats {
@@ -203,29 +214,6 @@ export class AppLogManager {
     }
   }
 
-  private loadLogs(): LogEntry[] {
-    if (!existsSync(this.logFile)) {
-      return []
-    }
-
-    const content = readFileSync(this.logFile, 'utf-8').trim()
-    if (!content) {
-      return []
-    }
-
-    return content
-      .split('\n')
-      .filter(Boolean)
-      .map((line) => {
-        try {
-          return JSON.parse(line) as LogEntry
-        } catch {
-          return null
-        }
-      })
-      .filter((entry): entry is LogEntry => entry !== null)
-  }
-
   private trimLogs(logs: LogEntry[]): LogEntry[] {
     if (this.maxEntries <= 0) {
       return []
@@ -235,26 +223,30 @@ export class AppLogManager {
     return kept.length > this.maxEntries ? kept.slice(-this.maxEntries) : kept
   }
 
-  private schedulePersist(): void {
-    this.dirty = true
+  /** Removals the user asked for must not linger in the file until the next compaction. */
+  private rewriteFile(): void {
+    this.log.markRewrite()
+    this.schedulePersist()
+  }
 
-    if (this.persistTimer) {
-      clearTimeout(this.persistTimer)
-    }
+  /**
+   * Throttle, not debounce: logging more often than persistDelayMs would otherwise postpone the
+   * write until quit, and a crash would lose everything since the start.
+   */
+  private schedulePersist(): void {
+    if (this.persistTimer) return
 
     this.persistTimer = setTimeout(() => {
       this.persistTimer = null
-      this.persistNow()
+      try { this.persistNow() } catch (error) {
+        // Changes stay pending, so the next log or the quit flush retries the write.
+        console.error('[AppLogs] Failed to save application logs:', error)
+      }
     }, this.persistDelayMs)
+    this.persistTimer.unref?.()
   }
 
   private persistNow(): void {
-    if (!this.dirty) {
-      return
-    }
-
-    const content = this.logs.map((entry) => JSON.stringify(entry)).join('\n')
-    writeFileSync(this.logFile, content, 'utf-8')
-    this.dirty = false
+    this.log.persist(this.logs)
   }
 }

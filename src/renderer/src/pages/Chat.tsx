@@ -760,7 +760,7 @@ export function Chat() {
           <div title={nativeChat ? t(openCodeModel ? 'chat.openCode.defaultCapabilities' : 'chat.workspace.defaultCapabilities') : t('modelFeatures.chatHint') + (!visionEnabled ? ' ' + t('chat.visionOffHint') : '')}>
             <ModelFeatureControls compact value={features} onChange={setFeatures} disabled={!historyReady || historyBusy || isSending || nativeChat} />
           </div>
-          <ChatWorkspaceAccess collapsible inline selection={agentState.selection} disabled={!historyReady || historyBusy || isSending || workspaceAgent.running} snapshot={workspaceSnapshot || undefined} onSnapshot={setWorkspaceSnapshot} onChange={(selection: ChatWorkspaceSelection) => { setAgentState({ selection, sessionId: '', access: '' }); workspaceAgent.reset(); setError('') }} />
+          <ChatWorkspaceAccess separator selection={agentState.selection} disabled={!historyReady || historyBusy || isSending || workspaceAgent.running} snapshot={workspaceSnapshot || undefined} onSnapshot={setWorkspaceSnapshot} onChange={(selection: ChatWorkspaceSelection) => { setAgentState({ selection, sessionId: '', access: '' }); workspaceAgent.reset(); setError('') }} />
         </div>
         {openCodeModel && <p className="mt-2 text-xs text-muted-foreground">{t('chat.openCode.note')}</p>}
         {isKiloFreeModel(model) && <p className="mt-2 text-xs text-muted-foreground">{t('freeModels.kiloPrivacy')}</p>}
@@ -865,7 +865,7 @@ export function Chat() {
                         </details>
                       )}
                       {message.content ? <MessageMarkdown text={message.content} /> : message.status ? (message.status === 'stopped' ? <span className="text-muted-foreground">{t('chat.stopped')}</span> : null) : isSending && index === messages.length - 1 ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <span className="text-muted-foreground">{t('chat.emptyResponse')}</span>}
-                      {message.status === 'error' && <p role="alert" className="mt-2 whitespace-pre-wrap break-words text-sm text-destructive"><ErrorText error={message.error || t('chat.failedMessage')} rateLimitMessage={message.model?.startsWith('opencode-free/') ? t('chat.openCode.rateLimit') : undefined} /></p>}
+                      {message.status === 'error' && <div role="alert" className="mt-2 whitespace-pre-wrap break-words text-sm text-destructive"><ErrorText error={message.error || t('chat.failedMessage')} rateLimitMessage={message.model?.startsWith('opencode-free/') ? t('chat.openCode.rateLimit') : undefined} /></div>}
                       {!!message.tools?.length && <WorkspaceAgentStatus snapshot={{ sessionId: '', running: isSending && index === messages.length - 1, text: message.content, error: '', tools: message.tools, permissions: [] }} />}
                       {(message.content || message.status || message.reasoning) && !isSending && (
                         <div className={cn('mt-2 flex items-center gap-3 text-xs', message.role === 'assistant' ? 'text-muted-foreground' : 'text-primary-foreground/75')}>
@@ -906,7 +906,7 @@ export function Chat() {
             {verifyingModel && <div role="status" className="mb-3 flex items-center gap-2 text-sm text-muted-foreground"><LoaderCircle className="h-4 w-4 animate-spin" />{t('chat.verify.inProgress')}</div>}
             {modelNotice && <div role="status" className="mb-3 rounded-md bg-muted px-3 py-2 text-sm">{modelNotice}</div>}
             {isSending && <WorkspaceAgentStatus snapshot={workspaceAgent.snapshot} showTools={false} onReply={workspaceAgent.reply} />}
-            {workspaceAgent.error && isSending && <p role="alert" className="mb-2 text-destructive"><ErrorText error={workspaceAgent.error} /></p>}
+            {workspaceAgent.error && isSending && <div role="alert" className="mb-2 text-destructive"><ErrorText error={workspaceAgent.error} /></div>}
             {error && <div role="alert" className="mb-3 flex items-start gap-2 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" /><ErrorText error={error} /></div>}
             {storageWarning && <p role="status" className="mb-2 text-xs text-destructive">{t('chat.storageWarning')}</p>}
             {attachments.length > 0 && (

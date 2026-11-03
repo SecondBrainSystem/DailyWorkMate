@@ -67,7 +67,7 @@ app.whenReady().then(async () => {
   await wait(`!!document.querySelector('[data-companion-ready="true"]')`, 'fresh assistant')
   await type('.companion-composer textarea', 'firstchat')
   assert.equal(await js(`window.electronAPI.companion.get().then(result => result.workspaces.length)`), 0)
-  await js(`document.querySelector('button[aria-label="Folder access"]').click()`)
+  await js(`document.querySelector('.companion-chat-context [data-workspace-manage]').click()`)
   await wait(`!![...document.querySelectorAll('button')].find(el => el.textContent.trim() === 'Manage groups')`, 'folder panel')
   await js(`[...document.querySelectorAll('button')].find(el => el.textContent.trim() === 'Manage groups').click()`)
   await wait(`document.querySelector('[role="dialog"]')?.textContent.includes('Group name')`, 'group panel')

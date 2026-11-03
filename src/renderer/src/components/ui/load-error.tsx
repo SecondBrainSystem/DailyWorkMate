@@ -20,7 +20,7 @@ export function LoadError({ message, onRetry, retrying = false, className }: Loa
       <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-danger" />
       <div className="min-w-0 flex-1">
         <p className="font-medium text-danger">{t('common.loadFailed')}</p>
-        <p className="mt-0.5 break-words text-muted-foreground"><ErrorText error={message} /></p>
+        <div className="mt-0.5 break-words text-muted-foreground"><ErrorText error={message} /></div>
       </div>
       {onRetry && (
         <Button variant="outline" size="sm" onClick={onRetry} disabled={retrying}>

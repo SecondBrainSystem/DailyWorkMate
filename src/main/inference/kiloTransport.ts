@@ -1,8 +1,9 @@
 import { explicitThinking } from '../../shared/modelFeatures.ts'
 import type { KiloFreeModel } from '../../shared/freeModels.ts'
 import type { ChatCompletionRequest, ForwardResult } from '../proxy/types'
-import { KILO_BASE_URL, KiloModelError, kiloFreeModels } from './kiloModels.ts'
+import { KILO_BASE_URL, KiloModelError, kiloClientHeaders, kiloFreeModels } from './kiloModels.ts'
 import { forwardFreeChat } from './freeTransport'
+import { openCodeProxySession } from './opencodeTransport.ts'
 
 export function buildKiloRequest(request: ChatCompletionRequest, model: KiloFreeModel): Record<string, unknown> {
   if (request.web_search || request.web_search_options || request.deep_research) throw new KiloModelError('Kilo 免费通道不支持联网搜索或深度研究参数。 / Kilo free models do not support search or deep research parameters.', 400)
@@ -30,12 +31,13 @@ export function buildKiloRequest(request: ChatCompletionRequest, model: KiloFree
 }
 
 export function forwardKiloCompletion(request: ChatCompletionRequest, signal?: AbortSignal, timeout = 120_000,
-  dependencies: { fetch?: typeof fetch; resolve?: (id: string) => Promise<KiloFreeModel> } = {}): Promise<ForwardResult> {
+  dependencies: { fetch?: typeof fetch; resolve?: (id: string) => Promise<KiloFreeModel>; headers?: Record<string, unknown> } = {}): Promise<ForwardResult> {
   return forwardFreeChat(request, {
     label: 'Kilo', code: 'kilo', fetch: dependencies.fetch,
     prepare: async () => ({
       url: KILO_BASE_URL + '/chat/completions',
-      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+      // Client headers only seed the locally hashed session ID; none of them, and never Authorization, is forwarded.
+      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...kiloClientHeaders(openCodeProxySession(request, dependencies.headers)) },
       body: buildKiloRequest(request, await (dependencies.resolve ?? (id => kiloFreeModels.resolve(id)))(request.model)),
     }),
   }, signal, timeout)

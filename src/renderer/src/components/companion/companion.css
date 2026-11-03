@@ -85,12 +85,22 @@ html{--terminal-bg:#16181d;--terminal-fg:#e4e4e7;--terminal-strong:#f4f4f5;--ter
 .unified-terminal-preferences input{accent-color:var(--companion-accent);margin-top:3px;width:16px;height:16px}
 .unified-terminal-preferences small{display:block;color:var(--text-muted);font-size:11px;line-height:1.7;margin-top:3px}
 .unified-terminal-preferences>p{flex-basis:100%;font-size:11px;line-height:1.6;color:var(--text-muted);margin:0}
-.unified-terminal-tabs{display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding:7px 10px;border-bottom:1px solid var(--terminal-border)}
-.unified-terminal-tabs>div[role=tablist]{display:flex;flex:1;min-width:0;overflow-x:auto;gap:5px}
+.unified-terminal-tabs{display:flex;align-items:center;flex-wrap:wrap;min-width:0;gap:4px;padding:7px 10px;border-bottom:1px solid var(--terminal-border)}
+/* Keep tools outside the clipped viewport; only the session labels scroll. */
+:is(.unified-terminal-tabs,.work-session-bar)>:not(.session-tab-strip){flex-shrink:0}
+.session-tab-strip{display:flex;flex:1 1 160px;align-items:center;gap:4px;min-width:min(100%,160px);max-width:100%;overflow:hidden;container-type:inline-size;container-name:session-tabs}
+.session-tab-viewport{flex:1;min-width:0;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;scrollbar-width:none;container-type:inline-size}
+.session-tab-viewport::-webkit-scrollbar{display:none}
+.session-tab-items{display:flex;align-items:center;gap:5px;width:max-content;padding:2px}
+.session-tab-items>[data-session-tab]{max-width:calc(100cqw - 4px)}
+.session-tab-scroll{display:grid;flex:0 0 28px;place-items:center;width:28px;height:32px;border:1px solid var(--terminal-border);border-radius:6px;color:var(--terminal-fg);background:var(--terminal-raised)}
+.session-tab-scroll:hover:not(:disabled){background:var(--terminal-hover)}
+.session-tab-scroll:disabled{opacity:.35;cursor:default}
 .unified-terminal-tab{display:flex;flex-shrink:0;align-items:center;border:1px solid transparent;border-radius:7px;overflow:hidden;color:var(--terminal-muted)}
 .unified-terminal-tab.is-active{background:var(--terminal-raised);border-color:color-mix(in srgb,var(--terminal-accent) 35%,transparent);color:var(--terminal-fg)}
-.unified-terminal-tab [role=tab]{display:flex;align-items:center;gap:8px;padding:9px 8px 9px 10px;font-size:12px;min-height:36px}
-.terminal-close{padding:10px 8px;min-height:36px}.terminal-close:hover{background:var(--terminal-hover);color:var(--terminal-danger)}
+.unified-terminal-tab [role=tab]{display:flex;align-items:center;gap:8px;min-width:0;padding:9px 8px 9px 10px;font-size:12px;min-height:36px}
+.unified-terminal-tab [role=tab]>svg{flex-shrink:0}
+.terminal-close{flex-shrink:0;padding:10px 8px;min-height:36px}.terminal-close:hover{background:var(--terminal-hover);color:var(--terminal-danger)}
 .terminal-dot{width:6px;height:6px;border-radius:50%;background:var(--terminal-dim)}.terminal-dot.running{background:var(--terminal-ok)}.terminal-dot.starting{background:var(--terminal-warn)}.terminal-dot.error{background:var(--terminal-danger)}
 /* Running command: a breathing dot with an expanding halo, like Claude Code's working indicator. */
 .terminal-activity{position:relative;flex-shrink:0;width:8px;height:8px;border-radius:50%;background:var(--terminal-busy);animation:terminal-breathe 1.4s ease-in-out infinite}
@@ -122,8 +132,12 @@ html{--terminal-bg:#16181d;--terminal-fg:#e4e4e7;--terminal-strong:#f4f4f5;--ter
 /* Work sessions: one tab per native OpenCode session, each bound to its folder scope */
 .work-sessions{display:flex;flex-direction:column;min-width:0;background:var(--terminal-bg);color:var(--terminal-fg)}
 .work-sessions[hidden],.work-sessions [hidden]{display:none}
-.work-session-bar{display:flex;align-items:center;gap:4px;padding:6px 8px;border-bottom:1px solid var(--terminal-border)}
-.work-session-tabs{display:flex;flex:1;align-items:center;gap:3px;min-width:0;overflow-x:auto;scrollbar-width:thin;scrollbar-color:var(--terminal-scrollbar) transparent}
+.work-session-bar{display:flex;flex-wrap:wrap;align-items:center;min-width:0;gap:4px;padding:6px 8px;border-bottom:1px solid var(--terminal-border)}
+.work-session-tabs .session-tab-items{gap:3px}
+.work-session-tabs [data-session-tab]{max-width:min(16rem,calc(100cqw - 4px))}
+/* Use the whole strip for badge breakpoints, so showing arrows cannot toggle badge widths. */
+@container session-tabs (max-width:284px){.work-session-tab .work-chip{display:none}}
+@container session-tabs (max-width:224px){.unified-terminal-tab :is(.terminal-kind,.terminal-pane-count){display:none}}
 .work-session-tab{display:flex;flex-shrink:0;align-items:center;max-width:16rem;border:1px solid transparent;border-radius:7px;color:var(--terminal-muted)}
 .work-session-tab:hover{background:var(--terminal-raised)}
 .work-session-tab.is-active{background:var(--terminal-hover);border-color:color-mix(in srgb,var(--terminal-accent) 35%,transparent);color:var(--terminal-strong)}
@@ -134,7 +148,7 @@ html{--terminal-bg:#16181d;--terminal-fg:#e4e4e7;--terminal-strong:#f4f4f5;--ter
 .work-session-close{display:grid;flex-shrink:0;place-items:center;width:24px;height:24px;margin-right:3px;border-radius:5px;color:inherit;opacity:.7}
 .work-session-close:hover{opacity:1;background:var(--terminal-hover);color:var(--terminal-danger)}
 .work-sessions :is(button,select):focus-visible{outline:2px solid var(--companion-accent);outline-offset:1px}
-.work-bar-button{flex-shrink:0;color:var(--terminal-soft)!important}.work-bar-button:hover:not(:disabled){background:var(--terminal-hover)!important}
+.work-bar-button{flex-shrink:0;gap:4px;color:var(--terminal-soft)!important}.work-bar-button:hover:not(:disabled){background:var(--terminal-hover)!important}
 .work-chip{display:inline-flex;flex-shrink:0;align-items:center;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:500;line-height:16px;white-space:nowrap;background:color-mix(in srgb,currentColor 12%,transparent);color:inherit;opacity:.85}
 .work-chip[data-access]{background:color-mix(in srgb,currentColor 14%,transparent);opacity:1}.work-chip[data-access=edit]{color:var(--access-edit)}.work-chip[data-access=read]{color:var(--access-read)}.work-chip[data-access=mixed]{color:var(--access-mixed)}
 .work-sessions .work-chip[data-access=edit]{color:var(--terminal-access-edit)}.work-sessions .work-chip[data-access=read]{color:var(--terminal-access-read)}.work-sessions .work-chip[data-access=mixed]{color:var(--terminal-access-mixed)}
@@ -174,7 +188,7 @@ html{--terminal-bg:#16181d;--terminal-fg:#e4e4e7;--terminal-strong:#f4f4f5;--ter
 .is-work .work-sessions>div:not([hidden]):has(>.work-panel){display:flex;flex:1;flex-direction:column;min-height:0}
 .is-work :is(.unified-terminal-tabs,.unified-terminal-create,.unified-terminal-footer,.work-session-bar,.companion-terminal-toolbar,.companion-terminal-notice,.companion-terminal-error,.folder-drop-hint){flex-shrink:0}
 .is-work .companion-terminal-error{max-height:30%;overflow:auto}
-@media(max-width:700px){.work-session-bar{flex-wrap:wrap}.work-session-tabs{flex-basis:100%}.work-session-model,.work-session-details .work-chip{display:none}}
+@media(max-width:700px){.work-session-model,.work-session-details .work-chip{display:none}}
 /* Collapsible terminal startup options */
 .companion-stage-options{width:100%;margin-top:12px}
 .companion-stage-options>summary{cursor:pointer;list-style:none;text-align:center;font-size:12px;color:var(--text-muted);padding:4px 0;user-select:text}
@@ -235,10 +249,10 @@ html:has(.companion-page.is-focus-mode) .app-content>.app-page:not(:has(.is-focu
 .unified-terminal-preferences .terminal-scrollback-field{flex-direction:column;align-items:stretch;gap:5px;cursor:default;max-width:24rem}
 .terminal-scrollback-field select{height:32px;padding:4px 8px;font-size:12px;border:1px solid var(--glass-border);border-radius:7px;background:var(--bg-primary);color:var(--text-primary)}
 .terminal-scrollback-field small{margin-top:0}
-/* Toolbar: split buttons sit inside title spans, so give every toolbar button the same icon gap.
-   Narrow windows keep one toolbar row: labels stay readable to screen readers and in tooltips. */
+/* Compact toolbar labels at narrow widths; controls can wrap when the tabs need more room.
+   Labels stay readable to screen readers and in tooltips. */
 .unified-terminal-tabs :is(button,span>button){gap:5px}
-@media(max-width:700px){.terminal-tool-label{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}.unified-terminal-tabs{flex-wrap:nowrap}}
+@media(max-width:700px){.terminal-tool-label,.work-bar-label{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}}
 .is-work .unified-terminal-stack{min-height:min(14rem,40vh)}
 /* Per-pane repaint for TUIs whose display drifted */
 .unified-terminal-footer{align-items:center}
@@ -249,9 +263,11 @@ html:has(.companion-page.is-focus-mode) .app-content>.app-page:not(:has(.is-focu
 /* Activity: working pulses, a finished run shows a check until the user types in that pane, and an idle
    session is a quiet ring, so a live shell is not mistaken for a running program. */
 .terminal-done{flex-shrink:0;color:#2f9e6b;animation:terminal-done-pop .35s ease-out}
+.terminal-waiting{flex-shrink:0;color:var(--warning)}
+.terminal-error{flex-shrink:0;color:var(--error)}
 @keyframes terminal-done-pop{0%{transform:scale(.4);opacity:0}70%{transform:scale(1.15);opacity:1}100%{transform:scale(1)}}
 .terminal-dot.running{background:transparent;box-shadow:inset 0 0 0 1.5px currentColor;opacity:.75}
-.companion-tabs :is(.terminal-activity,.terminal-done){margin-left:3px}
+.companion-tabs :is(.terminal-activity,.terminal-done,.terminal-waiting,.terminal-error){margin-left:3px}
 @media(prefers-reduced-motion:reduce){.terminal-done{animation:none}}
 /* Compact header (Work and Terminal): the page title, model controls, tips and terminal options fold into one
    tab row with icon buttons, and the panel takes the height they used. Chat always shows the full header. */
@@ -274,3 +290,80 @@ html:has(.companion-page.is-focus-mode) .app-content>.app-page:not(:has(.is-focu
 .header-popover-panel.unified-terminal-preferences>p{margin:0}
 .companion-hints-status{margin:0;font-weight:600;color:var(--text-primary)}
 .header-popover-panel .folder-drop-hint{padding:0;border:0;font-size:inherit}
+/* Terminal access (assistant chat as a terminal supervisor) */
+.terminal-brain-panel{width:min(26rem,calc(100vw - 2rem))}
+.terminal-brain-list{display:grid;gap:2px;max-height:12rem;overflow:auto;margin:0;padding:4px;border:1px solid var(--glass-border);border-radius:8px;list-style:none}
+.terminal-brain-list li{display:flex;align-items:center;gap:6px;min-width:0;padding:2px 4px;border-radius:6px}
+.terminal-brain-list li:hover{background:var(--glass-bg,rgb(127 127 127 / .08))}
+.terminal-brain-strip{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;font-size:12px}
+.terminal-brain-chip{display:inline-flex;align-items:center;max-width:16rem;border:1px solid var(--glass-border);border-radius:999px;background:var(--bg-primary)}
+.terminal-brain-chip>button:first-child{display:inline-flex;align-items:center;gap:5px;min-width:0;padding:2px 4px 2px 9px;color:var(--text-secondary)}
+.terminal-brain-chip.attention{border-color:rgb(245 158 11 / .7);box-shadow:0 0 0 2px rgb(245 158 11 / .15)}
+.terminal-brain-eye{display:inline-flex;align-items:center;padding:2px 8px 2px 4px;color:var(--text-muted)}
+.terminal-brain-eye[aria-pressed="true"]{color:var(--companion-accent)}
+.terminal-brain-approval{margin-bottom:8px;padding:10px 12px;border:1px solid var(--glass-border);border-radius:10px;background:var(--bg-primary);font-size:12px}
+.terminal-brain-approval.risky{border-color:rgb(245 158 11 / .55);background:rgb(245 158 11 / .08)}
+.terminal-brain-text{display:block;width:100%;margin-top:6px;padding:6px 8px;border:1px solid var(--glass-border);border-radius:6px;background:transparent;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;resize:vertical}
+.terminal-brain-note{display:block;width:100%;margin-top:6px;padding:4px 8px;border:1px solid var(--glass-border);border-radius:6px;background:transparent;font-size:12px}
+.terminal-brain-key{padding:1px 6px;border:1px solid var(--glass-border);border-radius:4px;font-family:ui-monospace,Consolas,monospace}
+.terminal-tab-brain{margin-left:4px;color:var(--companion-accent);font-size:10px;font-weight:600}
+.terminal-rename{min-width:6rem;padding:0 4px;border:1px solid var(--companion-accent);border-radius:4px;background:var(--bg-primary);color:var(--text-primary);font:inherit}
+
+/* Assistant chat: the panel fills the window height and the conversation gets whatever the controls leave
+   (no 50vh cap). Workspace, engine, shared terminals and terminal access share one context row under the tabs. */
+.companion-page:not(.is-work) .companion-chat{height:max(520px,calc(100dvh - 10rem));min-height:0}
+.companion-page:not(.is-work) .companion-compact-controls~.companion-layout .companion-chat{height:max(480px,calc(100dvh - 15.5rem))}
+.companion-page:not(.is-work) .companion-messages{max-height:none;min-height:6rem}
+.companion-page:not(.is-work) .companion-chat-header{padding:10px 16px;gap:8px}
+/* The context line: workspace and engine chips (2rem, one look) on the left; shared terminals and terminal access on
+   the right. The terminal chips scroll sideways without a scrollbar and fade at an edge with more behind it. */
+.companion-chat-context{display:flex;flex-shrink:0;flex-wrap:wrap;align-items:center;gap:6px 8px;padding:6px 16px;border-bottom:1px solid var(--glass-border)}
+.companion-page .companion-chat-context :is(.header-popover-chip,.terminal-brain-strip){font-size:.8125rem}
+.companion-chat-context section[data-chat-workspace]{height:2rem;max-width:min(19rem,100%);border-color:var(--glass-border);border-radius:9px;background:var(--bg-primary);color:var(--text-primary);font-size:.8125rem}
+.companion-chat-context [data-workspace-manage]{border-color:var(--glass-border);border-radius:0 9px 9px 0;color:var(--text-muted)}
+.companion-chat-context [data-workspace-manage]:hover{background:var(--companion-accent-soft);color:var(--companion-accent)}
+.companion-chip-select{position:relative;display:inline-flex;flex-shrink:0;align-items:center;height:2rem;min-width:0;border:1px solid var(--glass-border);border-radius:9px;background:var(--bg-primary);color:var(--text-muted)}
+.companion-chip-select>svg{position:absolute;left:9px;pointer-events:none}
+.companion-chip-select select{height:100%;min-width:0;max-width:11rem;padding:0 4px 0 28px;border-radius:9px;background:transparent;color:var(--text-primary);font-size:.8125rem;field-sizing:content;cursor:pointer;outline:none}
+.companion-chip-select select:disabled{cursor:not-allowed;opacity:.6}
+.companion-chat-context :is(.companion-chip-select,section[data-chat-workspace]):hover{border-color:color-mix(in srgb,var(--companion-accent) 40%,var(--glass-border))}
+.companion-chat-context :is(.companion-chip-select,section[data-chat-workspace]):focus-within{border-color:var(--companion-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--companion-accent) 18%,transparent)}
+.companion-terminal-group{display:flex;flex:1 1 9rem;align-items:center;justify-content:flex-end;gap:6px;min-width:0;max-width:100%;margin-left:auto}
+/* One clipped line of wrapping chips: a chip that wraps below does not fit; it is hidden and counted on "+N". */
+.companion-terminal-group>.terminal-brain-strip{flex:0 1 auto;flex-wrap:wrap;justify-content:flex-end;gap:4px;height:1.75rem;min-width:0;margin:0;overflow:hidden}
+.companion-terminal-group .terminal-brain-chip[data-overflow]{visibility:hidden}
+[data-terminal-overflow] .header-popover-chip{gap:2px;height:1.75rem;padding:0 6px 0 9px;border-radius:999px;font-size:.8125rem}
+.terminal-brain-all{width:min(22rem,calc(100vw - 2rem))}
+.terminal-brain-all .terminal-brain-list{max-height:min(50vh,18rem)}
+.terminal-brain-pick{display:flex;flex:1;align-items:center;gap:6px;min-width:0;padding:3px 2px;text-align:left;color:var(--text-secondary)}
+.terminal-brain-pick:hover{color:var(--companion-accent)}
+.companion-terminal-group>.terminal-brain-strip.is-empty{flex:1 1 14rem;flex-wrap:wrap;justify-content:flex-end;overflow:visible;font-size:.75rem;line-height:1.5;text-align:right}
+.companion-terminal-group:has(.is-empty){flex:1 1 20rem}
+.companion-terminal-group .terminal-brain-chip{min-width:0;height:1.75rem;max-width:12rem}
+.companion-terminal-group .terminal-brain-chip>button:first-child{padding:0 2px 0 8px;height:100%}
+.companion-terminal-group .terminal-brain-name{max-width:8rem}
+.companion-terminal-group .terminal-brain-eye{height:100%;padding:0 7px 0 3px}
+.terminal-brain-state{color:#b45309;white-space:nowrap}
+.dark .terminal-brain-state,[data-theme=dark] .terminal-brain-state{color:#fbbf24}
+.header-popover-chip{display:inline-flex;align-items:center;gap:6px;height:2rem;min-width:2rem;max-width:12rem;padding:0 8px;border:1px solid var(--glass-border);border-radius:9px;background:var(--bg-primary);color:var(--text-secondary);font-size:12px;white-space:nowrap}
+.header-popover-chip:hover{border-color:color-mix(in srgb,var(--companion-accent) 40%,var(--glass-border));color:var(--companion-accent)}
+[data-terminal-access="on"] .header-popover-chip{border-color:color-mix(in srgb,var(--companion-accent) 35%,transparent);background:var(--companion-accent-soft);color:var(--companion-accent)}
+.header-popover-chip .header-popover-badge{top:-3px;right:-3px}
+.terminal-brain-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px}
+.terminal-brain-actions .terminal-brain-note{flex:1 1 12rem;width:auto;margin-top:0}
+/* Tighter tab row in Chat, so the tabs and the model controls fit one line once the chat is ~700 px wide; the avatar
+   column gives the chat a little more of the width for that (it still holds the 300 px octopus). */
+@media(min-width:1001px){.companion-layout{grid-template-columns:minmax(250px,.7fr) minmax(340px,1.4fr)}}
+.companion-page:not(.is-work) .companion-tabs button{padding:6px 10px}
+/* The model controls fill the rest of the tab row and the model list narrows (down to 6rem) before the controls drop to a
+   line of their own. */
+.companion-page:not(.is-work) .companion-session-controls{flex:1 1 0;min-width:min(18rem,100%);justify-content:flex-end}
+.companion-page:not(.is-work) .companion-model-select{flex:1 1 6rem;min-width:6rem;max-width:11rem}
+/* A narrow chat panel (avatar column shown in a small window): the view tabs keep their icons and drop the words
+   (still read out and shown as tooltips) and the model list narrows, so tabs and model controls stay on one row.
+   Kept last: it overrides the row rules above. */
+.companion-chat{container-type:inline-size;container-name:companion-chat}
+@container companion-chat (max-width:660px){
+  .companion-tabs .companion-tab-label{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+  .companion-page .companion-chat-header .companion-session-controls{min-width:0}
+}

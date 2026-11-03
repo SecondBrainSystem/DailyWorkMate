@@ -95,10 +95,11 @@ export function validateChatRequest(input: unknown): asserts input is ChatComple
         throw new ModelFeatureError('tool_calls must be an array on an assistant message', 'messages')
       }
       for (const call of message.tool_calls) {
-        if (!call || call.type !== 'function' || typeof call.id !== 'string' || !call.id
+        // A missing or empty id is allowed: preprocessChatRequest gives the call a deterministic one.
+        if (!call || call.type !== 'function' || (call.id !== undefined && call.id !== null && typeof call.id !== 'string')
           || typeof call.function?.name !== 'string' || !call.function.name.trim()
           || typeof call.function.arguments !== 'string') {
-          throw new ModelFeatureError('Invalid tool call: id, function name and JSON arguments are required', 'messages')
+          throw new ModelFeatureError('Invalid tool call: function name and JSON arguments are required, and an id must be a string', 'messages')
         }
         try {
           const args = JSON.parse(call.function.arguments)
@@ -108,8 +109,9 @@ export function validateChatRequest(input: unknown): asserts input is ChatComple
         }
       }
     }
-    if (message.role === 'tool' && (typeof message.tool_call_id !== 'string' || !message.tool_call_id)) {
-      throw new ModelFeatureError('Tool results require tool_call_id', 'messages')
+    // A missing or empty tool_call_id is filled in by preprocessChatRequest; one of another type is rejected.
+    if (message.role === 'tool' && message.tool_call_id !== undefined && message.tool_call_id !== null && typeof message.tool_call_id !== 'string') {
+      throw new ModelFeatureError('tool_call_id must be a string', 'messages')
     }
   }
   if (request.tools !== undefined && (!Array.isArray(request.tools) || request.tools.some(tool =>

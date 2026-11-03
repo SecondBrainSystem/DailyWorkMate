@@ -48,7 +48,8 @@ test('local status checks synthesis and recognition resources; no API is needed'
     const status = await service.status()
     assert.equal(status.available, true); assert.equal(status.recognitionAvailable, true)
     assert.equal((await synthesize(service)).mime, 'audio/wav')
-    assert.equal(await service.transcribe(new Uint8Array(48)), 'offline recognition')
+    // Recognition moved to its own worker: tests/companion/local-recognition.test.mjs.
+    assert.equal(typeof service.transcribe, 'undefined')
     await assert.rejects(service.synthesize('hello', 'invalid', 'en', 1), /Unknown local/)
     await assert.rejects(service.synthesize('hello', 'auto', 'en', 3), /rate/)
     await assert.rejects(synthesize(service, 'x'.repeat(2001)), /2000/)

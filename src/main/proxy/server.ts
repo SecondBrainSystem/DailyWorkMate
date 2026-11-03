@@ -19,6 +19,7 @@ import { describeProxyListenError } from './listenError'
 import { authorizeApiKey } from './apiKeyAuth'
 import { isLoopbackAddress } from '../../shared/proxyListeners'
 import { freeModelSource } from '../../shared/freeModels'
+import { fallbackUserInput } from './requestLogInput'
 
 const SLOW_REQUEST_THRESHOLD_MS = 1500
 
@@ -139,7 +140,7 @@ export class ProxyServer {
 
       await next()
 
-      if (/^\/(?:v1\/(?:chat\/completions|completions|messages)|api\/(?:chat|generate|tags|show|version))$/.test(ctx.path) && !ctx.state.requestLogged) {
+      if (/^\/(?:v1\/(?:chat\/completions|completions|messages|responses)|api\/(?:chat|generate|tags|show|version))$/.test(ctx.path) && !ctx.state.requestLogged) {
         let recorded = false
         const record = (disconnected = false) => {
           if (recorded) return
@@ -158,11 +159,13 @@ export class ProxyServer {
             timestamp: startTime, status: failed ? 'error' : 'success', statusCode: failure ? 502 : ctx.status,
             method: ctx.method, url: ctx.path, model: String(request?.model || ''),
             actualModel: selected?.actualModel || free?.apiModel,
+            servedModel: typeof ctx.state.servedModel === 'string' ? ctx.state.servedModel : undefined,
+            usage: ctx.state.requestUsage,
             providerId: selected?.provider.id || free?.id,
             providerName: selected?.provider.name || free?.name,
             accountId: selected?.account.id, accountName: selected?.account.name,
             requestBody: request && keepBodies ? JSON.stringify(request) : undefined,
-            userInput: typeof request?.prompt === 'string' ? request.prompt : JSON.stringify(request?.messages?.filter((message: any) => message.role === 'user').slice(-1) || []),
+            userInput: fallbackUserInput(request),
             responseStatus: failure ? 502 : ctx.status, responseBody: body, responsePreview: body.slice(0, 500),
             latency: Date.now() - startTime, isStream: Boolean(request?.stream), errorMessage: failure || (failed ? body.slice(0, 500) : undefined),
           })
@@ -212,6 +215,7 @@ export class ProxyServer {
           'GET /v1/models/:model',
           'POST /v1/completions',
           'POST /v1/messages',
+          'POST /v1/responses',
           'POST /api/chat',
           'GET /api/tags',
         ],

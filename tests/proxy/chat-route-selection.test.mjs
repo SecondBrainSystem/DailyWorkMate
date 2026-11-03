@@ -21,7 +21,7 @@ before(async () => {
       builder.onResolve({ filter: /\/(?:store\/store|loadbalancer|forwarder|stream|modelMapper)$/ }, args => ({ path: args.path.split('/').at(-1), namespace: 'qa' }))
       builder.onLoad({ filter: /.*/, namespace: 'qa' }, args => ({ resolveDir: process.cwd(), contents: {
         store: `let config = {}; export const getConfig = () => config; export const setConfig = value => { config = value }; export const storeManager = { getConfig: () => config }`,
-        loadbalancer: `let selected; export const getSelection = () => selected; export const loadBalancer = { selectAccount: (...args) => { selected = args; return undefined } }`,
+        loadbalancer: `let selected; export const getSelection = () => selected; export const loadBalancer = { selectAccount: (...args) => { selected = args; return undefined }, hardRestingRecovery: () => undefined }`,
         forwarder: 'export const requestForwarder = {}',
         stream: 'export const streamHandler = {}',
         modelMapper: `import { getConfig } from './src/main/store/store'; export const modelMapper = { getPreferredProvider: () => getConfig().modelPin || (!getConfig().ollamaRouting?.forceModel || getConfig().explicitTest ? 'normal-provider' : undefined), getPreferredAccount: () => 'normal-account' }`,

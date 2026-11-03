@@ -27,6 +27,8 @@ import { Search, Copy, CheckCircle2, XCircle, Cpu, Check, Square, Database, Chev
 import { cn } from '@/lib/utils'
 import type { Account, EffectiveModel } from '@/types/electron'
 import { LoadError } from '@/components/ui/load-error'
+import { internalInferenceFetch } from '@/lib/internalInferenceClient'
+import { hasFreeSuffix, inProviderFreeList } from '@shared/freeModels'
 
 import { providerIcons } from '@/lib/providerIcons'
 
@@ -38,6 +40,18 @@ interface ModelInfo {
   accountId?: string
   accountName?: string
   status: 'available' | 'unavailable'
+  /** Free to use (see `freeFlag`). */
+  free: boolean
+}
+
+/**
+ * The proxy's /v1/models decides: the main process applies every rule there (`:free` ids, provider
+ * free lists, models.dev prices, and "every serving provider is free"; mappings by their actual model).
+ * Only for a name it does not list, or when it could not be read, the local rules stand in. No prices.
+ */
+function freeFlag(listed: ReadonlyMap<string, boolean> | null, name: string, fallback: () => boolean): boolean {
+  const flag = listed?.get(name)
+  return flag !== undefined ? flag : fallback()
 }
 
 interface ModelRowProps {
@@ -69,9 +83,16 @@ const ModelRow = memo(({ model, isSelected, onSelect, t }: ModelRowProps) => {
         )}
       </TableCell>
       <TableCell>
-        <code className="rounded-md bg-muted px-2 py-1 font-mono text-[0.8125rem]">
-          {model.name}
-        </code>
+        <div className="flex flex-wrap items-center gap-2">
+          <code className="rounded-md bg-muted px-2 py-1 font-mono text-[0.8125rem]">
+            {model.name}
+          </code>
+          {model.free && (
+            <Badge variant="secondary" className="text-success" title={t('models.free.hint')} data-free-model-badge>
+              {t('models.free.badge')}
+            </Badge>
+          )}
+        </div>
       </TableCell>
       <TableCell>
         <div className="flex items-center gap-2">
@@ -131,6 +152,28 @@ export function ModelList() {
   const [loadError, setLoadError] = useState<string | null>(null)
   useProviderRefresh(error => setLoadError(String(error)))
   const [isReloading, setIsReloading] = useState(false)
+  /** Model id -> `free` from /v1/models; null until read, or when it could not be read. */
+  const [listedFree, setListedFree] = useState<ReadonlyMap<string, boolean> | null>(null)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void (async () => {
+      try {
+        const response = await internalInferenceFetch('/v1/models', { signal: controller.signal })
+        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        const body = await response.json() as { data?: { id?: unknown; free?: unknown }[] }
+        const flags = (Array.isArray(body.data) ? body.data : [])
+          .filter(model => typeof model?.id === 'string')
+          .map(model => [model.id as string, model.free === true] as const)
+        if (!controller.signal.aborted) setListedFree(new Map(flags))
+      } catch (error) {
+        // The badge then comes from the provider's own free list and `:free` ids only.
+        if (!controller.signal.aborted) setListedFree(null)
+        if (!controller.signal.aborted) console.warn('[Models] Could not read free model flags:', error instanceof Error ? error.message : String(error))
+      }
+    })()
+    return () => controller.abort()
+  }, [providers, modelsLastUpdated])
   
   const loadEffectiveModels = useCallback(async () => {
     setIsReloading(true)
@@ -207,6 +250,7 @@ export function ModelList() {
           accountId: providerAccounts[0]?.id,
           accountName: providerAccounts[0]?.name,
           status,
+          free: freeFlag(listedFree, model.displayName, () => hasFreeSuffix(model.displayName) || hasFreeSuffix(model.actualModelId) || inProviderFreeList(provider, model.actualModelId)),
         })
       }
     }
@@ -223,12 +267,13 @@ export function ModelList() {
             ? (accounts.find(a => a.id === mapping.preferredAccountId)?.name)
             : undefined,
           status: 'available',
+          free: freeFlag(listedFree, mapping.requestModel, () => hasFreeSuffix(mapping.requestModel) || hasFreeSuffix(mapping.actualModel)),
         })
       }
     }
     
     return models
-  }, [providers, accounts, modelMappings, effectiveModelsMap, t])
+  }, [providers, accounts, modelMappings, effectiveModelsMap, listedFree, t])
   
   const filteredModels = useMemo(() => {
     let filtered = modelList

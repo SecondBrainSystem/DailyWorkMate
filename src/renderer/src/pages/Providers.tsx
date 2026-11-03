@@ -32,6 +32,7 @@ import { Button } from '@/components/ui/button'
 import { useConfirm } from '@/components/ui/confirmation-provider'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { AddApiProviderDialog } from '@/components/providers/AddApiProviderDialog'
+import { ApiProviderSettings } from '@/components/providers/ApiProviderSettings'
 import type { ApiProviderResult } from '@shared/apiProviders'
 
 type ViewMode = 'providers' | 'accounts' | 'account-detail'
@@ -57,6 +58,8 @@ export function Providers() {
   const [section, setSection] = useState<Section>(readSection)
   const chooseSection = (next: Section) => { setSection(next); try { localStorage.setItem(SECTION_KEY, next) } catch { /* per-device convenience only */ } }
   const [apiDialog, setApiDialog] = useState<{ open: boolean; preset?: string }>({ open: false })
+  /** API provider whose headers and addresses are being edited. */
+  const [apiSettingsId, setApiSettingsId] = useState<string | null>(null)
   
   const [showAddProviderDialog, setShowAddProviderDialog] = useState(false)
   const [showCustomProviderForm, setShowCustomProviderForm] = useState(false)
@@ -311,6 +314,12 @@ export function Providers() {
       title: result.addedKey ? t('providers.api.keyAdded', { name }) : t('providers.api.added', { name }),
       description: t('providers.api.modelCount', { count: result.models.length }) + (result.sharedModels.length ? ' ' + t('providers.api.shared', { models: result.sharedModels.slice(0, 6).join(', ') + (result.sharedModels.length > 6 ? '…' : '') }) : ''),
     })
+  }
+
+  /** After an API provider's headers or addresses are saved: reload providers so the card and forms see them. */
+  const handleApiSettingsSaved = async (name: string) => {
+    useProvidersStore.getState().setProviders(await window.electronAPI.providers.getAll())
+    toast({ title: t('providers.api.settings.saved', { name }) })
   }
 
   const handleManageModels = (providerId: string) => {
@@ -703,7 +712,7 @@ export function Providers() {
       <PageHeader icon={Server} title={t('providers.title')} description={t('providers.subtitle')} />
 
       <Tabs value={section} onValueChange={value => chooseSection(value as Section)}>
-        <TabsList aria-label={t('providers.section.label')}>
+        <TabsList aria-label={t('providers.section.label')} className="h-auto min-h-10 max-w-full flex-wrap justify-start">
           <TabsTrigger value="web" data-provider-section="web">{t('providers.section.web')} · {sectionCounts.web}</TabsTrigger>
           <TabsTrigger value="api" data-provider-section="api">{t('providers.section.api')} · {sectionCounts.api}</TabsTrigger>
         </TabsList>
@@ -757,6 +766,7 @@ export function Providers() {
                 onManageAccounts={handleManageAccounts}
                 onUpdateModels={handleUpdateModels}
                 onManageModels={handleManageModels}
+                onApiSettings={id => setApiSettingsId(id)}
               />
             ))}
         </div>
@@ -768,6 +778,14 @@ export function Providers() {
         onOpenChange={open => setApiDialog(current => ({ ...current, open }))}
         providers={store.providers}
         onAdded={(result, name) => { void handleApiAdded(result, name).catch(error => toast({ title: t('common.error'), description: String(error), variant: 'destructive' })) }}
+        onOpenSettings={id => { setApiDialog(current => ({ ...current, open: false })); setApiSettingsId(id) }}
+      />
+
+      <ApiProviderSettings
+        open={!!apiSettingsId}
+        provider={store.providers.find(provider => provider.id === apiSettingsId)}
+        onOpenChange={open => { if (!open) setApiSettingsId(null) }}
+        onSaved={(_result, name) => { void handleApiSettingsSaved(name).catch(error => toast({ title: t('common.error'), description: String(error), variant: 'destructive' })) }}
       />
 
       <AddProviderDialog

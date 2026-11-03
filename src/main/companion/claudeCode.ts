@@ -11,6 +11,7 @@ import type { ModelConnection } from '../../shared/modelConnection'
 import { workspaceAccess } from './workspaceGroups.ts'
 import { closeTerminalProcess, type TerminalProcess, type TerminalSpawn } from './terminalProcess.ts'
 import { staleProcessesReaped, trackProcess } from './processRegistry.ts'
+import { WorkTerminalMirrors } from '../terminal/workMirrors.ts'
 
 /** How to start Claude Code: a native executable, or npm's script run by this app's own Node runtime. */
 export interface ClaudeCodeLaunch { file: string; prefix: string[]; display: string; env?: Record<string, string> }
@@ -317,8 +318,10 @@ export class ClaudeCodeTerminalService {
   private readonly loadPty: () => TerminalSpawn
   private readonly locate: () => ClaudeCodeLaunch | null
   private readonly resolveConnection?: (model: string) => Promise<ModelConnection>
+  readonly mirrors: WorkTerminalMirrors
   constructor(storage: Storage, getProxyConfig: () => ProxyConnection, loadPty: () => TerminalSpawn, locate: () => ClaudeCodeLaunch | null = () => findClaudeCode(),
-    resolveConnection?: (model: string) => Promise<ModelConnection>) {
+    resolveConnection?: (model: string) => Promise<ModelConnection>, mirrors = new WorkTerminalMirrors()) {
+    this.mirrors = mirrors
     this.storage = storage; this.getProxyConfig = getProxyConfig; this.loadPty = loadPty; this.locate = locate; this.resolveConnection = resolveConnection
   }
   get configDir() { return path.join(this.storage.home, 'data', 'claude-code', 'config') }
@@ -355,14 +358,17 @@ export class ClaudeCodeTerminalService {
         env: { ...claudeCodeEnvironment(process.env, connection, model, this.configDir, launch), TERM: 'xterm-256color', COLORTERM: 'truecolor' } })
       entry.pty = terminal
       entry.current = { ...entry.current, sessionId: sessionPrefix(sessionScope) + sessionId, running: true, starting: false }
+      this.mirrors.open(id, { source: 'claude', directory: scope.directory, label: input.label, cols: input.cols, rows: input.rows })
       terminal.onData(chunk => {
         if (this.entries.get(id) !== entry) return
         entry.output = (entry.output + chunk).slice(-OUTPUT_LIMIT)
         entry.cursor += chunk.length
+        this.mirrors.data(id, chunk)
       })
       terminal.onExit(({ exitCode }) => {
         if (entry.pty !== terminal) return
         entry.pty = null
+        this.mirrors.ended(id)
         if (process.platform === 'win32') { try { terminal.kill() } catch { /* already released */ } }
         entry.current = { ...entry.current, running: false, starting: false, error: exitCode ? 'Claude Code exited (code ' + exitCode + ')' : '' }
       })
@@ -384,19 +390,23 @@ export class ClaudeCodeTerminalService {
     const start = entry.cursor - entry.output.length
     return { ...entry.current, cursor: entry.cursor, reset: cursor < start, data: entry.output.slice(Math.max(0, cursor - start)) }
   }
-  write(id: string, data: string) {
+  write(id: string, data: string, source: 'user' | 'brain' = 'user', command?: string) {
     const entry = this.entry(id)
     if (typeof data !== 'string' || data.length > 65536) throw new Error('Invalid terminal input')
     if (!entry.current.running || !entry.pty) throw new Error(entry.current.starting
       ? 'Claude Code 终端仍在启动，请稍候。 / Claude Code terminal is still starting; wait before typing.'
       : 'Claude Code 已退出，无法接回原进程。重新启动会创建新进程，先前任务不会自动继续。 / Claude Code has exited. Starting again creates a new process; the previous task will not resume automatically.')
+    this.mirrors.input(id, data, source, command)
     entry.pty.write(data)
   }
   resize(id: string, cols: number, rows: number) {
     const entry = this.entry(id)
     if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 2 || cols > 500 || rows < 2 || rows > 250) throw new Error('Invalid terminal dimensions')
     entry.pty?.resize(cols, rows)
+    this.mirrors.resize(id, cols, rows)
   }
+  /** The Work session was renamed in the renderer. */
+  label(id: string, label: string) { this.entry(id); this.mirrors.label(id, label) }
   /** End tabs whose folders or permissions changed; each view reconnects under the current grants. */
   async refreshAccess() {
     for (const entry of this.entries.values()) {
@@ -405,6 +415,7 @@ export class ClaudeCodeTerminalService {
       if (now === entry.access) continue
       const terminal = entry.pty
       entry.pty = null
+      this.mirrors.ended(entry.current.id)
       entry.current = { ...entry.current, running: false, starting: false, error: '', accessChanged: true }
       try { terminal.kill() } catch (error) { console.error('[Claude Code] End terminal after permission change:', error instanceof Error ? error.message : String(error)) }
     }
@@ -415,6 +426,7 @@ export class ClaudeCodeTerminalService {
       const entry = this.entries.get(key)
       if (!entry) continue
       this.entries.delete(key)
+      this.mirrors.close(key)
       const terminal = entry.pty
       entry.pty = null
       await closeTerminalProcess(terminal)

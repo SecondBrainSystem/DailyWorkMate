@@ -30,14 +30,20 @@ module.exports = async context => {
     const metadata = JSON.parse(fs.readFileSync(speechManifest, 'utf8'))
     if (metadata.platform === context.electronPlatformName && metadata.arch === arch) {
       if (metadata.fast?.family !== 'matcha') throw new Error('Fast local speech is missing. Run npm run companion:speech:setup.')
-      for (const relative of ['bin/node.exe', 'licenses/THIRD-PARTY-NOTICES.txt', metadata.directory + '/' + metadata.file, metadata.recognition?.directory + '/' + metadata.recognition?.file,
-        metadata.fast.directory + '/' + metadata.fast.file, metadata.fast.directory + '/' + metadata.fast.vocoder, metadata.fast.directory + '/tokens.txt', metadata.fast.directory + '/lexicon.txt']) {
+      if (metadata.streaming?.family !== 'transducer' || metadata.final?.family !== 'transducer' || !metadata.vad?.file) throw new Error('Live speech recognition is missing. Run npm run companion:speech:live.')
+      const live = metadata.streaming
+      const final = metadata.final
+      for (const relative of ['bin/node.exe', 'licenses/THIRD-PARTY-NOTICES.txt', 'licenses/X-ASR-LICENSE.txt', 'licenses/SILERO-VAD-LICENSE.txt', metadata.directory + '/' + metadata.file, metadata.recognition?.directory + '/' + metadata.recognition?.file,
+        metadata.fast.directory + '/' + metadata.fast.file, metadata.fast.directory + '/' + metadata.fast.vocoder, metadata.fast.directory + '/tokens.txt', metadata.fast.directory + '/lexicon.txt',
+        ...[live.encoder, live.decoder, live.joiner, 'tokens.txt'].map(name => live.directory + '/' + name),
+        ...[final.encoder, final.decoder, final.joiner, 'tokens.txt'].map(name => final.directory + '/' + name), metadata.vad.file]) {
         const resolved = path.resolve(speech, relative)
         if (!relative || !resolved.startsWith(speech + path.sep) || !fs.existsSync(resolved)) throw new Error('Local speech package is incomplete. Run npm run companion:speech:setup.')
       }
       const destination = path.join(resources, 'speech-runtime')
       fs.cpSync(speech, destination, { recursive: true, filter: source => !/\.(?:zip|bz2|pdb)$/i.test(source) && !source.split(path.sep).includes('test_wavs') })
       fs.copyFileSync(path.join(__dirname, 'local-speech-worker.cjs'), path.join(destination, 'local-speech-worker.cjs'))
+      fs.copyFileSync(path.join(__dirname, 'local-recognition-worker.cjs'), path.join(destination, 'local-recognition-worker.cjs'))
     } else console.warn('[Companion] Local speech runtime belongs to a different OS/architecture; skipping.')
   } else console.warn('[Companion] Local speech resources missing. Run npm run companion:speech:setup to bundle offline voices and recognition.')
   if (!fs.existsSync(manifestFile)) {

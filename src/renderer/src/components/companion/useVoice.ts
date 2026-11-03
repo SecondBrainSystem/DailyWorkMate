@@ -5,6 +5,14 @@ import type { CompanionCopy } from './copy'
 import { playbackSpeechChunks, speechText, speechExcerpt, summarizeForSpeech } from '@/lib/companionSpeech'
 import { recordingWave } from '@/lib/localSpeechAudio'
 import { createVoiceLevel } from '@/lib/voiceLevel'
+import { startLiveCapture, type LiveCapture } from '@/lib/liveRecognition'
+import type { RecognitionEndReason } from '@shared/recognition'
+
+/**
+ * Live recognition reports each finished segment as soon as the pause after it is heard, then the end of the
+ * utterance. `start` comes first, when the microphone opens.
+ */
+export type LiveVoiceEvent = { type: 'start' } | { type: 'segment'; text: string } | { type: 'utterance'; text: string } | { type: 'end'; reason: RecognitionEndReason }
 
 // IPC cancellation is global to the speech worker. A replacement request must wait for it,
 // including cancellation from a previous Hook instance or StrictMode cleanup.
@@ -15,9 +23,16 @@ function queueSpeechCancellation(): Promise<void> {
   return speechCancellationBarrier
 }
 
-export function useVoice(settings: CompanionSettings, copy: CompanionCopy, onTranscript: (text: string) => void, onError: (message: string) => void) {
+export function useVoice(settings: CompanionSettings, copy: CompanionCopy, onTranscript: (text: string) => void, onError: (message: string) => void, onLive?: (event: LiveVoiceEvent) => void) {
   const [recording, setRecording] = useState(false)
   const [transcribing, setTranscribing] = useState(false)
+  /** Text of the segment being spoken, during live recognition. */
+  const [partial, setPartial] = useState('')
+  /** Live recognition is installed (null until checked). */
+  const [liveAvailable, setLiveAvailable] = useState<boolean | null>(null)
+  const live = useRef<LiveCapture | null>(null)
+  const finishPending = useRef(false)
+  const recognition = window.electronAPI?.recognition
   const [speaking, setSpeaking] = useState(false)
   // A meter, not state: see lib/voiceLevel.
   const [level] = useState(createVoiceLevel)
@@ -32,10 +47,10 @@ export function useVoice(settings: CompanionSettings, copy: CompanionCopy, onTra
   const generation = useRef(0)
   const speechGeneration = useRef(0)
   const mounted = useRef(true)
-  const callbacks = useRef({ onTranscript, onError })
+  const callbacks = useRef({ onTranscript, onError, onLive })
   const speechEnabled = useRef(settings.speechEnabled !== false)
   speechEnabled.current = settings.speechEnabled !== false
-  callbacks.current = { onTranscript, onError }
+  callbacks.current = { onTranscript, onError, onLive }
   const speakingDone = useRef<(() => void) | null>(null)
   const starting = useRef(false)
   const summaryRequest = useRef<AbortController | null>(null)
@@ -74,6 +89,9 @@ export function useVoice(settings: CompanionSettings, copy: CompanionCopy, onTra
     recognitionRequest.current?.abort(); recognitionRequest.current = null
     if (recorder.current?.state === 'recording') recorder.current.stop()
     recorder.current = null
+    live.current?.cancel(); live.current = null
+    finishPending.current = false
+    if (mounted.current) setPartial('')
     releaseMic()
     stopPlayback()
     if (mounted.current) setTranscribing(false)
@@ -83,6 +101,22 @@ export function useVoice(settings: CompanionSettings, copy: CompanionCopy, onTra
     mounted.current = true
     return () => { mounted.current = false; stop() }
   }, [])
+
+  // Load the live models in the background (the first load takes seconds), shortly after the page settles.
+  useEffect(() => {
+    if (!recognition || settings.sttMode === 'api') { setLiveAvailable(false); return }
+    let current = true
+    const timer = setTimeout(() => {
+      void window.electronAPI.companion.localSpeechStatus().then(status => {
+        if (!current) return
+        setLiveAvailable(!!status.streamingAvailable)
+        if (status.streamingAvailable) void recognition.prepare().then(prepared => {
+          if (prepared.error) console.warn('[Voice] Live recognition:', prepared.error)
+        }).catch(error => console.warn('[Voice] Live recognition preparation:', error))
+      }).catch(error => { if (current) { setLiveAvailable(false); console.warn('[Voice] Local speech status:', error) } })
+    }, 1500)
+    return () => { current = false; clearTimeout(timer) }
+  }, [recognition, settings.sttMode])
 
   useEffect(() => {
     if (settings.speechEnabled === false) {
@@ -242,12 +276,60 @@ export function useVoice(settings: CompanionSettings, copy: CompanionCopy, onTra
     } finally { if (token === speechGeneration.current) { summaryRequest.current = null; stopPlayback() } }
   }
 
+  /** Live recognition: text arrives while the user speaks; the worker hears the pauses and ends the utterance. */
+  const startLive = async (token: number) => {
+    if (!recognition) throw new Error('Live recognition is unavailable')
+    let stream: MediaStream
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }) }
+    catch (error) { throw new Error(copy.micError + ' ' + (error instanceof Error ? error.message : String(error))) }
+    if (!mounted.current || token !== generation.current) { stream.getTracks().forEach(track => track.stop()); return }
+    media.current = stream
+    // Audio is captured (and kept) from here on, even while the models finish loading.
+    setRecording(true)
+    callbacks.current.onLive?.({ type: 'start' })
+    let ended = false
+    const capture = await startLiveCapture(recognition, stream, event => {
+      if (token !== generation.current || !mounted.current) return
+      if (event.type === 'partial') { setPartial(event.text); return }
+      if (event.type === 'segment' || event.type === 'utterance') {
+        setPartial('')
+        callbacks.current.onLive?.(event.type === 'segment' ? { type: 'segment', text: event.text } : { type: 'utterance', text: event.text })
+        return
+      }
+      ended = true
+      live.current?.close(); live.current = null
+      finishPending.current = false
+      setPartial('')
+      releaseMic()
+      if (event.reason === 'nospeech') callbacks.current.onError(copy.noSpeech)
+      else if (event.reason === 'error') callbacks.current.onError(event.error || copy.micError)
+      callbacks.current.onLive?.({ type: 'end', reason: event.reason })
+    })
+    if (ended) { capture.close(); return }
+    if (token !== generation.current || !mounted.current) { capture.cancel(); return }
+    live.current = capture
+    if (finishPending.current) { finishPending.current = false; capture.finish() }
+    const samples = new Float32Array(capture.analyser.fftSize)
+    meter.current = setInterval(() => {
+      capture.analyser.getFloatTimeDomainData(samples)
+      setLevel(Math.min(1, Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / samples.length) * 10))
+    }, 100)
+  }
+
   const startRecording = async () => {
     if (recording || transcribing || starting.current) return
     if (settings.sttMode === 'api' && !settings.stt.baseUrl) { callbacks.current.onError(copy.noStt); return }
     starting.current = true
     stop()
     const token = generation.current
+    if (recognition && settings.sttMode !== 'api' && liveAvailable) {
+      try { await startLive(token) }
+      catch (error) {
+        releaseMic()
+        if (token === generation.current && mounted.current) callbacks.current.onError(error instanceof Error ? error.message : String(error))
+      } finally { starting.current = false }
+      return
+    }
     const request = new AbortController()
     recognitionRequest.current = request
     try {
@@ -308,6 +390,11 @@ export function useVoice(settings: CompanionSettings, copy: CompanionCopy, onTra
       if (token === generation.current && mounted.current) callbacks.current.onError(copy.micError + ' ' + (error instanceof Error ? error.message : String(error)))
     } finally { starting.current = false }
   }
-  const finishRecording = () => { if (recorder.current?.state === 'recording') recorder.current.stop() }
-  return { recording, transcribing, speaking, level, notice, clearNotice: () => setNotice(''), startRecording, finishRecording, speak, stop }
+  const finishRecording = () => {
+    if (live.current) { live.current.finish(); return }
+    // The live session is still starting: finish as soon as it has.
+    if (starting.current && recording) { finishPending.current = true; return }
+    if (recorder.current?.state === 'recording') recorder.current.stop()
+  }
+  return { recording, transcribing, speaking, level, notice, partial, live: liveAvailable === true, clearNotice: () => setNotice(''), startRecording, finishRecording, speak, stop }
 }

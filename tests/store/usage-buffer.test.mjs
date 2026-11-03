@@ -7,7 +7,9 @@ import { build } from 'esbuild'
 import { localDateKey } from '../../src/shared/localDate.ts'
 
 const output = path.resolve('tmp/qa/usage-buffer.mjs')
-let module, disk, writes, store
+let module, disk, writes, store, statsFile, statsStorage
+// statistics.json: records each save like the data.json writes.
+const attachStatistics = value => { statsFile = value && structuredClone(value); module.storeManager.attachStatistics(statsStorage) }
 before(async () => {
   await mkdir(path.dirname(output), { recursive: true })
   await build({
@@ -50,8 +52,9 @@ beforeEach(() => {
   module.storeManager.store = store
   module.storeManager.isInitialized = true
   module.storeManager.pendingAccountUsage = new Map()
-  module.storeManager.pendingStatistics = undefined
   module.storeManager.decryptedValues = new Map()
+  statsStorage = { load: () => statsFile && structuredClone(statsFile), save: value => { writes.push(['statistics.json']); statsFile = structuredClone(value) } }
+  attachStatistics(undefined)
   writes = []
 })
 
@@ -70,10 +73,11 @@ test('per-request counters stay in memory, are visible to readers, and reach dis
   assert.equal(module.storeManager.getStatistics().totalTokens, 100)
 
   module.storeManager.flushPendingWrites()
-  assert.equal(writes.length, 2, 'one write for accounts and one for statistics')
+  assert.deepEqual(writes.map(write => write[0] === 'statistics.json' ? write[0] : 'data.json'), ['data.json', 'statistics.json'], 'one write for accounts and one for statistics')
   assert.equal(disk.accounts[0].requestCount, 22)
   assert.equal(disk.accounts[0].status, 'active')
-  assert.equal(disk.statistics.totalRequests, 20)
+  assert.equal(statsFile.totalRequests, 20)
+  assert.equal(statsFile.totalTokens, 100)
   assert.equal(module.storeManager.getAccountById('a').requestCount, 22, 'flushed counters are not applied twice')
 })
 
@@ -96,7 +100,7 @@ test('aggregate cleanup retains two full 90-day periods regardless of log retent
   const dateAgo = offset => { const date = new Date(); date.setDate(date.getDate() - offset); return localDateKey(date) }
   const dailyStats = Object.fromEntries(Array.from({ length: 201 }, (_, offset) => [dateAgo(offset), { date: dateAgo(offset), totalTokens: 100 }]))
   store.set('config', { ...module.DEFAULT_CONFIG, logRetentionDays: 1 })
-  store.set('statistics', { ...module.storeManager.getStatistics(), dailyStatsAvailableFrom: dateAgo(200), totalTokens: 20100, dailyStats })
+  attachStatistics({ ...module.storeManager.getStatistics(), dailyStatsAvailableFrom: dateAgo(200), totalTokens: 20100, dailyStats })
   module.storeManager.cleanOldDailyStats()
   const stats = module.storeManager.getStatistics()
   assert.equal(Object.keys(stats.dailyStats).length, 180)
@@ -104,7 +108,7 @@ test('aggregate cleanup retains two full 90-day periods regardless of log retent
   assert.equal(stats.dailyStats[dateAgo(180)], undefined)
   assert.equal(stats.dailyStatsAvailableFrom, dateAgo(179))
   assert.equal(stats.totalTokens, 20100, 'cleanup must not rewrite lifetime totals')
-  assert.equal(disk.statistics.dailyStatsAvailableFrom, dateAgo(179))
+  assert.equal(statsFile.dailyStatsAvailableFrom, dateAgo(179))
 })
 
 test('legacy coverage is recorded once, preserved across flushes, and reset when history is cleared', () => {
@@ -112,15 +116,131 @@ test('legacy coverage is recorded once, preserved across flushes, and reset when
   const before = module.storeManager.getStatistics()
   assert.equal(before.dailyStatsAvailableFrom, today)
   module.storeManager.cleanOldDailyStats()
-  assert.equal(disk.statistics.dailyStatsAvailableFrom, today)
+  assert.equal(statsFile.dailyStatsAvailableFrom, today)
   const older = new Date(); older.setDate(older.getDate() - 5)
-  store.set('statistics', { ...before, dailyStatsAvailableFrom: localDateKey(older) })
+  attachStatistics({ ...before, dailyStatsAvailableFrom: localDateKey(older) })
   module.storeManager.recordTokenUsage('m', 15)
   module.storeManager.flushUsage()
-  assert.equal(disk.statistics.dailyStatsAvailableFrom, localDateKey(older))
+  assert.equal(statsFile.dailyStatsAvailableFrom, localDateKey(older))
   module.storeManager.clearAll()
   assert.equal(module.storeManager.getStatistics().dailyStatsAvailableFrom, today)
   assert.deepEqual(module.storeManager.getStatistics().dailyStats, {})
+  assert.equal(statsFile.dailyStatsAvailableFrom, today, 'clearing reaches statistics.json at once')
+  assert.deepEqual(statsFile.dailyStats, {})
+})
+
+test('statistics leave the encrypted data.json once: the new file is saved before the old copy is dropped', () => {
+  const day = localDateKey()
+  const fileStore = () => module.cachedStore({ get store() { return structuredClone(disk) }, set store(value) { writes.push(Object.keys(value)); disk = structuredClone(value) }, set() {}, delete() {}, clear() {} })
+  disk.statistics = { ...disk.statistics, totalRequests: 7, lastUpdated: 123, dailyStatsAvailableFrom: day, dailyStats: { [day]: { date: day, totalRequests: 7 } } }
+  module.storeManager.store = store = fileStore()
+  writes = []
+  attachStatistics(undefined)
+  assert.equal(statsFile.totalRequests, 7, 'history moved to statistics.json')
+  assert.equal(disk.statistics.totalRequests, 0, 'the encrypted file keeps only a placeholder')
+  assert.equal(disk.statistics.lastUpdated, 0)
+  assert.deepEqual(writes.map(write => write[0] === 'statistics.json' ? write[0] : 'data.json'), ['statistics.json', 'data.json'], 'the new file is written before data.json drops its copy')
+  writes = []
+  attachStatistics(statsFile)
+  assert.deepEqual(writes, [], 'later starts write neither file')
+  assert.equal(module.storeManager.getStatistics().totalRequests, 7)
+  // An interrupted move leaves both copies: statistics.json wins and the stale copy is dropped.
+  disk.statistics = { ...disk.statistics, totalRequests: 3, lastUpdated: 456 }
+  module.storeManager.store = store = fileStore()
+  attachStatistics(statsFile)
+  assert.equal(module.storeManager.getStatistics().totalRequests, 7)
+  assert.equal(disk.statistics.totalRequests, 0)
+})
+
+test('an unreadable statistics.json does not fail startup: this run counts in memory and writes neither file', (t) => {
+  disk.statistics = { ...disk.statistics, totalRequests: 7, lastUpdated: 123 }
+  module.storeManager.store = store = module.cachedStore({ get store() { return structuredClone(disk) }, set store(value) { writes.push(Object.keys(value)); disk = structuredClone(value) }, set(key, value) { writes.push([key]); disk = { ...disk, [key]: structuredClone(value) } }, delete() {}, clear() {} })
+  writes = []
+  t.mock.method(console, 'error', () => {})
+  const load = statsStorage.load
+  statsStorage.load = () => { throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' }) }
+  t.after(() => { statsStorage.load = load })
+  assert.doesNotThrow(() => module.storeManager.attachStatistics(statsStorage))
+  assert.equal(module.storeManager.getStatistics().totalRequests, 7, 'the data.json copy is used')
+  assert.match(module.storeManager.statisticsLoadWarning, /统计文件暂时无法读取.*\/ The usage statistics file cannot be read/)
+  module.storeManager.recordRequestInStats(true, 1, 'm')
+  assert.equal(module.storeManager.getStatistics().totalRequests, 8, 'counting continues in memory')
+  module.storeManager.flushUsage()
+  module.storeManager.cleanOldDailyStats()
+  assert.deepEqual(writes, [], 'neither statistics.json nor the data.json placeholder is written')
+  assert.equal(disk.statistics.totalRequests, 7)
+  // Without data.json's copy the defaults are used.
+  disk.statistics = undefined
+  module.storeManager.store = store = module.cachedStore({ get store() { return structuredClone(disk) }, set store(value) { writes.push(Object.keys(value)); disk = structuredClone(value) }, set() {}, delete() {}, clear() {} })
+  module.storeManager.attachStatistics(statsStorage)
+  assert.equal(module.storeManager.getStatistics().totalRequests, 0)
+  assert.deepEqual(writes, [])
+  // A later readable load attaches the real file again and clears the warning.
+  statsStorage.load = load
+  attachStatistics({ ...module.storeManager.getStatistics(), totalRequests: 42 })
+  assert.equal(module.storeManager.getStatistics().totalRequests, 42)
+  assert.equal(module.storeManager.statisticsLoadWarning, undefined)
+})
+
+test('recording a request neither copies unchanged history nor exposes the shared value', () => {
+  const yesterday = new Date(); yesterday.setDate(yesterday.getDate() - 1)
+  const key = localDateKey(yesterday)
+  attachStatistics({ ...module.storeManager.getStatistics(), dailyStats: { [key]: { date: key, totalRequests: 1, modelUsage: { m: 1 } } } })
+  const history = module.storeManager.statistics.dailyStats[key]
+  assert.equal(module.storeManager.recordRequestInStats(true, 5, 'm', 'p', 'a'), undefined)
+  assert.equal(module.storeManager.recordTokenUsage('m', 9), undefined)
+  assert.equal(module.storeManager.statistics.dailyStats[key], history, 'earlier days are shared, not copied')
+  const copy = module.storeManager.getStatistics()
+  copy.dailyStats[key].totalRequests = 99
+  copy.totalRequests = 99
+  assert.equal(module.storeManager.getStatistics().dailyStats[key].totalRequests, 1, 'callers get their own copy')
+  assert.equal(module.storeManager.getStatistics().totalRequests, 1)
+})
+
+test('a failed statistics save keeps the counters for the next flush without failing the caller', (t) => {
+  const consoleErrors = []
+  t.mock.method(console, 'error', (...args) => { consoleErrors.push(args.map(String).join(' ')) })
+  const warnings = []
+  t.mock.method(module.storeManager, 'addLog', (level, message) => { warnings.push([level, message]) })
+  module.storeManager.recordRequestInStats(true, 1, 'm')
+  module.storeManager.recordAccountUsage('a')
+  const save = statsStorage.save
+  statsStorage.save = () => { throw new Error('disk full') }
+  // An account update flushes buffered usage first: a statistics write failure must not fail it.
+  assert.doesNotThrow(() => module.storeManager.updateAccount('a', { name: 'renamed' }))
+  assert.equal(disk.accounts[0].name, 'renamed')
+  assert.doesNotThrow(() => module.storeManager.flushUsage())
+  assert.equal(module.storeManager.getStatistics().totalRequests, 1, 'the counters stay in memory')
+  assert.ok(consoleErrors.filter(line => line.includes('Failed to save usage statistics')).length >= 2, 'every failure reaches the console')
+  assert.equal(warnings.length, 1, 'the app log is told once')
+  assert.equal(warnings[0][0], 'warn')
+  assert.match(warnings[0][1], /用量统计保存失败.*\/ Usage statistics could not be saved.*disk full/)
+  statsStorage.save = save
+  module.storeManager.flushUsage()
+  assert.equal(statsFile.totalRequests, 1)
+})
+
+test('a statistics.json that cannot be written at startup does not fail startup: this run counts in memory', (t) => {
+  disk.statistics = { ...disk.statistics, totalRequests: 7, lastUpdated: 123 }
+  module.storeManager.store = store = module.cachedStore({ get store() { return structuredClone(disk) }, set store(value) { writes.push(Object.keys(value)); disk = structuredClone(value) }, set(key, value) { writes.push([key]); disk = { ...disk, [key]: structuredClone(value) } }, delete() {}, clear() {} })
+  writes = []
+  const consoleErrors = []
+  t.mock.method(console, 'error', (...args) => { consoleErrors.push(args.map(String).join(' ')) })
+  let saves = 0
+  const failing = { load: () => undefined, save: () => { saves += 1; throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' }) } }
+  assert.doesNotThrow(() => module.storeManager.attachStatistics(failing))
+  assert.equal(saves, 1)
+  assert.ok(consoleErrors.some(line => line.includes('could not be saved at startup')))
+  assert.match(module.storeManager.statisticsLoadWarning, /统计文件暂时无法写入.*\/ The usage statistics file cannot be written.*EPERM/)
+  assert.equal(module.storeManager.getStatistics().totalRequests, 7, 'the data.json copy is used')
+  assert.deepEqual(writes, [], 'data.json keeps its statistics copy: nothing was moved')
+  module.storeManager.recordRequestInStats(true, 1, 'm')
+  assert.equal(module.storeManager.getStatistics().totalRequests, 8, 'counting continues in memory')
+  module.storeManager.flushUsage()
+  module.storeManager.cleanOldDailyStats()
+  assert.equal(saves, 1, 'this run does not write statistics.json again')
+  assert.deepEqual(writes, [])
+  assert.equal(disk.statistics.totalRequests, 7)
 })
 
 test('credentials are decrypted once per ciphertext and routing reads do not copy through each other', () => {

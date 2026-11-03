@@ -1,10 +1,14 @@
 import { app, dialog } from 'electron'
 import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { legacyEnvironment, migrateApplicationData } from './brandMigration'
+import { dataDirectory, isolatedProfile } from './dataDirectory'
 
 // This module runs before services construct their stores or read environment overrides.
 process.env = legacyEnvironment(process.env)
-if (app.isPackaged) {
+// An isolated profile also gets its own Electron profile, so its single-instance lock and caches are separate.
+if (isolatedProfile()) app.setPath('userData', join(dataDirectory(), 'electron'))
+else if (app.isPackaged) {
   try {
     migrateApplicationData(homedir(), app.getPath('appData'), app.getPath('userData'))
   } catch (error) {

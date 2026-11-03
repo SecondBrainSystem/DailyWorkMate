@@ -9,7 +9,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { Copy, Check, Clock, Zap, Server, User, FileJson, AlertCircle, Globe, Brain } from 'lucide-react'
+import { Copy, Check, Clock, Zap, Server, User, FileJson, AlertCircle, Globe, Brain, Coins } from 'lucide-react'
 import { toast } from '@/hooks/use-toast'
 import { cn } from '@/lib/utils'
 
@@ -22,6 +22,7 @@ interface RequestLogEntry {
   url: string
   model: string
   actualModel?: string
+  servedModel?: string
   providerId?: string
   providerName?: string
   accountId?: string
@@ -33,10 +34,21 @@ interface RequestLogEntry {
   responseStatus: number
   responsePreview?: string
   responseBody?: string
+  usage?: TokenUsageBreakdown
   latency: number
   isStream: boolean
   errorMessage?: string
   errorStack?: string
+}
+
+/** Token usage split as recorded by the proxy; `input` excludes cached input, `reasoning` is part of `output`. */
+interface TokenUsageBreakdown {
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
+  reasoning: number
+  total: number
 }
 
 interface RequestLogDetailProps {
@@ -126,6 +138,21 @@ function InfoItem({ label, value, icon }: InfoItemProps) {
   )
 }
 
+/** Breakdown rows in display order; cache and reasoning rows appear only when the upstream reported them. */
+function usageRows(usage: TokenUsageBreakdown): Array<{ key: keyof TokenUsageBreakdown; value: number }> {
+  const rows: Array<{ key: keyof TokenUsageBreakdown; value: number; optional?: boolean }> = [
+    { key: 'input', value: usage.input },
+    { key: 'output', value: usage.output },
+    { key: 'cacheRead', value: usage.cacheRead, optional: true },
+    { key: 'cacheWrite', value: usage.cacheWrite, optional: true },
+    { key: 'reasoning', value: usage.reasoning, optional: true },
+    { key: 'total', value: usage.total },
+  ]
+  return rows
+    .filter(row => !row.optional || row.value > 0)
+    .map(row => ({ key: row.key, value: Number.isFinite(row.value) ? row.value : 0 }))
+}
+
 export function RequestLogDetail({ log, onClose }: RequestLogDetailProps) {
   const { t, i18n } = useTranslation()
   const [activeTab, setActiveTab] = useState('info')
@@ -140,6 +167,8 @@ export function RequestLogDetail({ log, onClose }: RequestLogDetailProps) {
       second: '2-digit',
     })
   }
+
+  const formatTokens = (value: number) => value.toLocaleString(i18n.language)
 
   const formatLatency = (ms: number) => {
     if (ms < 1000) return `${ms}ms`
@@ -190,6 +219,11 @@ export function RequestLogDetail({ log, onClose }: RequestLogDetailProps) {
               {log.statusCode}
             </Badge>
             <span className="break-all font-mono text-sm">{log.model}</span>
+            {log.servedModel && log.servedModel !== log.model && log.servedModel !== log.actualModel && (
+              <span className="text-sm text-muted-foreground font-normal break-all" title={t('logs.usage.servedModel')}>
+                → {log.servedModel}
+              </span>
+            )}
             {log.actualModel && log.actualModel !== log.model && (
               <span className="text-sm text-muted-foreground font-normal break-all">
                 → {log.actualModel}
@@ -274,7 +308,33 @@ export function RequestLogDetail({ log, onClose }: RequestLogDetailProps) {
                   value={log.reasoningEffort || '-'}
                   icon={<Brain className="h-3 w-3" />}
                 />
+                {log.servedModel && (
+                  <InfoItem
+                    label={t('logs.usage.servedModel')}
+                    value={<span className="font-mono text-xs break-all">{log.servedModel}</span>}
+                    icon={<Server className="h-3 w-3" />}
+                  />
+                )}
               </div>
+              {(log.usage || log.status === 'success') && (
+                <section className="mt-5" data-testid="request-log-usage" aria-label={t('logs.usage.title')}>
+                  <SectionHeader title={t('logs.usage.title')} icon={<Coins className="h-4 w-4" />} />
+                  {log.usage ? (
+                    <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                      {usageRows(log.usage).map(row => (
+                        <div key={row.key} className="min-w-0 rounded-lg border border-border/70 px-3 py-2.5" data-usage-field={row.key}>
+                          <dt className="text-xs leading-snug text-muted-foreground">{t(`logs.usage.${row.key}`)}</dt>
+                          <dd className={cn('mt-1 font-mono text-sm tabular-nums', row.key === 'total' ? 'font-semibold text-foreground' : 'font-medium')}>
+                            {formatTokens(row.value)}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                  ) : (
+                    <p className="rounded-lg border border-dashed border-border/70 px-3 py-2.5 text-xs text-muted-foreground">{t('logs.usage.notReported')}</p>
+                  )}
+                </section>
+              )}
             </TabsContent>
 
             {/* Request Tab */}

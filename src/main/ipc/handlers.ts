@@ -15,6 +15,8 @@ import { proxyServer as sharedProxyServer } from '../proxy/server'
 import { proxyStatusManager } from '../proxy/status'
 import { internalProxyKey } from '../proxy/internalAuth'
 import { listAvailableModels } from '../proxy/modelCatalog'
+import { loadBalancer } from '../proxy/loadbalancer'
+import { readRoutingGroups, validateRoutingGroups, type RoutingGroup } from '../../shared/routingGroups'
 import { listFreeRoutingModels } from '../inference/modelListing'
 import { sessionManager } from '../proxy/sessionManager'
 import { ConfigManager } from '../store/config'
@@ -32,12 +34,12 @@ import { ZaiAdapter } from '../proxy/adapters/zai'
 import { OllamaNodeManager } from '../ollama/manager'
 import { testOllamaRouting } from '../ollama/routingTest'
 import type { Provider, Account, ProxyStatus, ProviderCheckResult, OAuthResult, AuthType, CredentialField, LogLevel, LogEntry, ProviderVendor, AppConfig, OllamaAuthInput } from '../../shared/types'
-import type { SystemPrompt, SessionConfig, SessionRecord, ManagementApiConfig } from '../store/types'
+import type { SystemPrompt, SessionConfig, SessionRecord, ManagementApiConfig, PersistentStatistics } from '../store/types'
 import type { ProviderType } from '../oauth/types'
 import { readStartupOptions, saveStartupOptions, type StartupOptions } from '../startupOptions'
-import { addApiProvider, refreshApiModels } from '../providers/apiProviders'
+import { addApiProvider, refreshApiModels, updateApiProvider } from '../providers/apiProviders'
 import { apiProviderStore } from '../providers/apiProviderStore'
-import type { ApiProviderInput, ApiProviderResult } from '../../shared/apiProviders'
+import type { ApiProviderInput, ApiProviderResult, ApiProviderUpdate, ApiProviderUpdateResult } from '../../shared/apiProviders'
 
 const updaterManager = UpdaterManager.getInstance()
 
@@ -59,6 +61,18 @@ const clearChatsHandlers: Record<string, (provider: Provider, account: Account) 
   deepseek: async (provider, account) => new DeepSeekAdapter(provider, account).deleteAllChats(),
   glm: async (provider, account) => new GLMAdapter(provider, account).deleteAllChats(),
   mimo: async (provider, account) => new MimoAdapter(provider, account).deleteAllChats(),
+}
+
+/** Plan 1.4 E3: once the user fixes an account, its cooldowns no longer apply. */
+function clearAccountCooldowns(accountId: string, reason: string): void {
+  try {
+    loadBalancer.clearAccountCooldowns(accountId)
+    storeManager.addLog('info', `Cleared account cooldowns: ${reason}`, { accountId })
+  } catch (error) {
+    // The account change itself succeeded; report the failed clear instead of failing the update.
+    console.error('[IPC] Failed to clear account cooldowns:', error)
+    storeManager.addLog('warn', `Failed to clear account cooldowns: ${error instanceof Error ? error.message : String(error)}`, { accountId })
+  }
 }
 
 let stopRequestLogPush: (() => void) | undefined
@@ -164,6 +178,8 @@ export async function registerIpcHandlers(mainWindow: BrowserWindow | null): Pro
     if (key === 'logs') {
       return storeManager.getLogs()
     }
+    // Statistics live in statistics.json; data.json keeps only a placeholder.
+    if (key === 'statistics') return storeManager.getStatistics()
     const store = storeManager.getStore()
     return store?.get(key)
   })
@@ -181,6 +197,11 @@ export async function registerIpcHandlers(mainWindow: BrowserWindow | null): Pro
           win.webContents.send(IpcChannels.CONFIG_CHANGED, { ...config, internalProxyKey })
         }
       })
+      return
+    }
+    if (key === 'statistics') {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Statistics must be an object')
+      storeManager.updateStatistics(value as Partial<PersistentStatistics>)
       return
     }
     const store = storeManager.getStore()
@@ -538,16 +559,40 @@ export async function registerIpcHandlers(mainWindow: BrowserWindow | null): Pro
   })
 
   ipcMain.handle(IpcChannels.ACCOUNTS_UPDATE, async (_, id: string, updates: Partial<Account>): Promise<Account | null> => {
-    return AccountManager.update(id, updates)
+    const wasActive = storeManager.getAccountById(id)?.status === 'active'
+    const updated = AccountManager.update(id, updates)
+    // New credentials or a manual re-enable fix the account: its cooldowns (also the persisted ones) no longer apply.
+    const reenabled = updates?.status === 'active' && !wasActive
+    if (updated && (updates?.credentials !== undefined || reenabled)) clearAccountCooldowns(id, updates.credentials !== undefined ? 'credentials updated' : 'account re-enabled')
+    return updated
   })
 
   ipcMain.handle(IpcChannels.ACCOUNTS_DELETE, async (_, id: string): Promise<boolean> => {
-    return AccountManager.delete(id)
+    const deleted = AccountManager.delete(id)
+    // A deleted account's cooldowns would otherwise stay in account-health.json and reload on every start.
+    if (deleted) clearAccountCooldowns(id, 'account deleted')
+    return deleted
   })
 
   ipcMain.handle(IpcChannels.ACCOUNTS_VALIDATE, async (_, accountId: string): Promise<boolean> => {
     const result = await AccountManager.validate(accountId)
+    if (result.valid) clearAccountCooldowns(accountId, 'credentials re-validated')
     return result.valid
+  })
+
+  ipcMain.handle(IpcChannels.ROUTING_GROUPS_GET, async (): Promise<RoutingGroup[]> => {
+    return readRoutingGroups(storeManager.getConfig().routingGroups).groups
+  })
+
+  ipcMain.handle(IpcChannels.ROUTING_GROUPS_SAVE, async (_, input: unknown): Promise<RoutingGroup[]> => {
+    // Throws a bilingual message for the editor on an invalid group; nothing is saved then.
+    const routingGroups = validateRoutingGroups(input)
+    const newConfig = ConfigManager.update({ routingGroups })
+    BrowserWindow.getAllWindows().forEach((win) => {
+      if (!win.isDestroyed()) win.webContents.send(IpcChannels.CONFIG_CHANGED, { ...newConfig, internalProxyKey })
+    })
+    storeManager.addLog('info', `Saved ${routingGroups.length} routing group(s)`)
+    return routingGroups
   })
 
   ipcMain.handle(IpcChannels.ACCOUNTS_VALIDATE_TOKEN, async (_, providerId: string, credentials: Record<string, string>) => {
@@ -841,6 +886,7 @@ export async function registerIpcHandlers(mainWindow: BrowserWindow | null): Pro
   })
 
   ipcMain.handle(IpcChannels.API_PROVIDERS_ADD, async (_, input: ApiProviderInput): Promise<ApiProviderResult> => addApiProvider(input, apiProviderStore))
+  ipcMain.handle(IpcChannels.API_PROVIDERS_UPDATE, async (_, update: ApiProviderUpdate): Promise<ApiProviderUpdateResult> => updateApiProvider(update, apiProviderStore))
   ipcMain.handle(IpcChannels.APP_GET_STARTUP_OPTIONS, async (): Promise<StartupOptions> => readStartupOptions())
   ipcMain.handle(IpcChannels.APP_SET_STARTUP_OPTIONS, async (_, value: StartupOptions): Promise<StartupOptions> => saveStartupOptions(value))
   ipcMain.handle(IpcChannels.APP_RELAUNCH, async (): Promise<void> => { app.relaunch(); app.quit() })
