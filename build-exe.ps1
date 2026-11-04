@@ -12,7 +12,15 @@ if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
   throw 'npm was not found. Reinstall Node.js with npm enabled.'
 }
 
-if (-not (Test-Path -LiteralPath 'node_modules')) {
+# npm writes node_modules/.package-lock.json on every install; if the lockfile is newer,
+# node_modules is stale (e.g. after pulling a dependency upgrade) and must be reinstalled.
+$installedLock = 'node_modules/.package-lock.json'
+$needsInstall = -not (Test-Path -LiteralPath $installedLock)
+if (-not $needsInstall) {
+  $needsInstall = (Get-Item -LiteralPath 'package-lock.json').LastWriteTimeUtc -gt (Get-Item -LiteralPath $installedLock).LastWriteTimeUtc
+}
+
+if ($needsInstall) {
   Write-Host 'Installing locked dependencies...' -ForegroundColor Yellow
   npm ci
   if ($LASTEXITCODE -ne 0) { throw "npm ci failed with exit code $LASTEXITCODE" }
