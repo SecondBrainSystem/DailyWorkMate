@@ -23,7 +23,8 @@ export function SettingRow({ label, htmlFor, description, children, stacked = fa
         className
       )}
     >
-      <div className="min-w-0 flex-1 space-y-0.5">
+      {/* The text keeps a readable width; when the control leaves less than that, it wraps below. */}
+      <div className="min-w-[min(100%,12rem)] flex-1 space-y-0.5">
         <label htmlFor={htmlFor} className="block text-sm font-medium leading-snug text-foreground">
           {label}
         </label>

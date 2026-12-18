@@ -27,7 +27,9 @@ export function OllamaLogMonitor({ nodes }: { nodes: OllamaNodeSummary[] }) {
   const [error, setError] = useState('')
   const version = useRef(0)
   const activeRequest = useRef<{ key: string; promise: Promise<void> }>()
-  const nodeIds = useMemo(() => new Set(nodes.map(node => node.id)), [nodes])
+  // The page polls its nodes and passes a new array each time; only a changed set of nodes reloads the log.
+  const nodeKey = JSON.stringify(nodes.map(node => node.id))
+  const nodeIds = useMemo(() => new Set(JSON.parse(nodeKey) as string[]), [nodeKey])
   const nodeNames = useMemo(() => new Map(nodes.map(node => [node.id, node.name])), [nodes])
 
   const refresh = useCallback((showLoading = false) => {

@@ -7,6 +7,7 @@ import { safeConsole } from '../../../shared/safeConsole.ts'
  */
 
 import { PassThrough } from 'stream'
+import { StringDecoder } from 'string_decoder'
 import http2, { ClientHttp2Session, ClientHttp2Stream } from 'http2'
 import axios, { AxiosResponse } from 'axios'
 import crypto from 'crypto'
@@ -15,6 +16,7 @@ import FormData from 'form-data'
 import { Account, Provider } from '../../store/types'
 import { toolsToSystemPrompt, TOOL_WRAP_HINT, hasToolPromptInjected, shouldInjectToolPrompt } from '../utils/tools'
 import { parseToolCallsFromText } from '../utils/toolParser'
+import { messageText, withMessageText } from './messageText'
 import { 
   createToolCallState, 
   processStreamContent, 
@@ -447,14 +449,14 @@ export class MiniMaxAdapter {
         const toolCallsText = msg.tool_calls.map(tc => {
           return `[call:${tc.function.name}]${tc.function.arguments}[/call]`
         }).join('\n')
-        return { ...msg, content: `[function_calls]\n${toolCallsText}\n[/function_calls]` }
+        return { ...msg, content: withMessageText(msg.content, `[function_calls]\n${toolCallsText}\n[/function_calls]`) }
       }
       // Handle tool response message
       if (msg.role === 'tool' && msg.tool_call_id) {
         return { 
           ...msg, 
           role: 'user' as const,
-          content: `[TOOL_RESULT for ${msg.tool_call_id}] ${msg.content || ''}` 
+          content: `[TOOL_RESULT for ${msg.tool_call_id}] ${messageText(msg.content)}` 
         }
       }
       return msg
@@ -464,8 +466,8 @@ export class MiniMaxAdapter {
     let systemContent = ''
     const otherMessages = processedMessages.filter(msg => {
       if (msg.role === 'system') {
-        const text = typeof msg.content === 'string' ? msg.content : ''
-        systemContent = text
+        const text = messageText(msg.content)
+        systemContent += (systemContent && text ? '\n\n' : '') + text
         return false
       }
       return true
@@ -491,13 +493,13 @@ export class MiniMaxAdapter {
       
       if (lastUserIdx !== -1) {
         const lastUserMsg = otherMessages[lastUserIdx]
-        const text = typeof lastUserMsg.content === 'string' ? lastUserMsg.content : ''
+        const text = messageText(lastUserMsg.content)
         content += `user:${text}\n`
         
         // Include any tool results after the last user message
         for (let i = lastUserIdx + 1; i < otherMessages.length; i++) {
           if (otherMessages[i].role === 'user') {
-            const toolText = typeof otherMessages[i].content === 'string' ? otherMessages[i].content : ''
+            const toolText = messageText(otherMessages[i].content)
             content += `user:${toolText}\n`
           }
         }
@@ -519,7 +521,7 @@ export class MiniMaxAdapter {
     
     if (otherMessages.length < 2) {
       content += otherMessages.reduce((acc, msg) => {
-        const text = typeof msg.content === 'string' ? msg.content : ''
+        const text = messageText(msg.content)
         return acc + `${msg.role}:${text}\n`
       }, '')
     } else {
@@ -536,7 +538,7 @@ export class MiniMaxAdapter {
       }
       
       content += otherMessages.reduce((acc, msg) => {
-        const text = typeof msg.content === 'string' ? msg.content : ''
+        const text = messageText(msg.content)
         return acc + `${msg.role}:${text}\n`
       }, '') + 'assistant:\n'
       
@@ -603,6 +605,8 @@ export class MiniMaxAdapter {
         chat_id: chatId,
       }, deviceInfo)
       
+      // The forwarder reads the error text and Retry-After from an HTTP error reply.
+      if (sendResponse.status >= 400) return { response: sendResponse, stream: null, chatId }
       if (sendResponse.status !== 200) {
         throw new Error(`MiniMax API error: HTTP ${sendResponse.status}`)
       }
@@ -617,6 +621,7 @@ export class MiniMaxAdapter {
       
       safeConsole.log('[MiniMax] Send response status:', sendResponse.status)
       
+      if (sendResponse.status >= 400) return { response: sendResponse, stream: null, chatId }
       if (sendResponse.status !== 200) {
         safeConsole.error('[MiniMax] Error response:', JSON.stringify(sendResponse.data))
         throw new Error(`MiniMax API error: HTTP ${sendResponse.status} - ${JSON.stringify(sendResponse.data)}`)
@@ -1229,9 +1234,10 @@ export class MiniMaxStreamHandler {
       }
     })
 
+    const decoder = new StringDecoder('utf8')
     stream.on('data', (chunk: Buffer) => {
       hasReceivedData = true
-      const chunkStr = chunk.toString()
+      const chunkStr = decoder.write(chunk)
 
       // Try to parse as SSE first
       if (chunkStr.includes('event:') || chunkStr.includes('data:')) {
@@ -1398,7 +1404,8 @@ export class MiniMaxStreamHandler {
         },
       })
 
-      stream.on('data', (buffer: Buffer) => parser.feed(buffer.toString()))
+      const decoder = new StringDecoder('utf8')
+      stream.on('data', (buffer: Buffer) => parser.feed(decoder.write(buffer)))
       stream.once('error', reject)
       stream.once('close', () => resolve(data))
     })

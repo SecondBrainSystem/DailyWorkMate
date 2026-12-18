@@ -1,8 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { stopChildProcess } from './processTree.ts'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
-import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises'
+import { existsSync, readdirSync } from 'node:fs'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { boundedText, type AgentInput, type AgentSnapshot, type AgentTool, type ClaudeCodeStatus, type TerminalInput, type TerminalSnapshot, type WorkspaceGrant, type WorkspaceGroup } from '../../shared/companion.ts'
@@ -12,23 +12,36 @@ import { workspaceAccess } from './workspaceGroups.ts'
 import { closeTerminalProcess, type TerminalProcess, type TerminalSpawn } from './terminalProcess.ts'
 import { staleProcessesReaped, trackProcess } from './processRegistry.ts'
 import { WorkTerminalMirrors } from '../terminal/workMirrors.ts'
+import { claudeTranscriptExists } from '../terminal/tasks.ts'
+import { loadLoginPath, withLoginPath } from './loginPath.ts'
 
 /** How to start Claude Code: a native executable, or npm's script run by this app's own Node runtime. */
 export interface ClaudeCodeLaunch { file: string; prefix: string[]; display: string; env?: Record<string, string> }
 
+const folders = (directory: string) => { try { return readdirSync(directory) } catch { return [] } }
+/** Where installers put `claude` on macOS and Linux, for when neither PATH lists the folder. Newest Node version first. */
+function unixFolders(home: string, env: NodeJS.ProcessEnv, list: (directory: string) => string[]): string[] {
+  const { join } = path.posix
+  const nvm = join(env.NVM_DIR || join(home, '.nvm'), 'versions', 'node')
+  return [join(home, '.local', 'bin'), join(home, '.claude', 'local'), '/opt/homebrew/bin', '/usr/local/bin', '/home/linuxbrew/.linuxbrew/bin',
+    ...(env.NPM_CONFIG_PREFIX ? [join(env.NPM_CONFIG_PREFIX, 'bin')] : []), join(home, '.npm-global', 'bin'),
+    join(env.VOLTA_HOME || join(home, '.volta'), 'bin'), join(env.BUN_INSTALL || join(home, '.bun'), 'bin'),
+    ...list(nvm).filter(name => /^v\d+\.\d+\.\d+$/.test(name)).sort((left, right) => right.localeCompare(left, 'en', { numeric: true })).map(name => join(nvm, name, 'bin'))]
+}
 /**
  * Claude Code is not bundled (its license does not allow redistribution); use the user's install.
  * npm shims on Windows are batch files, so run their package directly: arguments must never be re-parsed by cmd.exe.
  */
-export function findClaudeCode(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, exists: (file: string) => boolean = existsSync): ClaudeCodeLaunch | null {
+export function findClaudeCode(env: NodeJS.ProcessEnv = withLoginPath(), platform: NodeJS.Platform = process.platform, exists: (file: string) => boolean = existsSync,
+  list: (directory: string) => string[] = folders): ClaudeCodeLaunch | null {
   const windows = platform === 'win32'
   const home = env.USERPROFILE || env.HOME || os.homedir()
   const pathValue = Object.entries(env).find(([key]) => key.toUpperCase() === 'PATH')?.[1] || ''
   const explicit = env.DAILYWORKMATE_CLAUDE_PATH?.trim()
   const candidates = [
     ...(explicit ? [explicit] : []),
-    ...pathValue.split(windows ? ';' : ':').filter(Boolean).flatMap(dir => windows ? [path.join(dir, 'claude.exe'), path.join(dir, 'claude.cmd')] : [path.join(dir, 'claude')]),
-    path.join(home, '.local', 'bin', windows ? 'claude.exe' : 'claude'),
+    ...pathValue.split(windows ? ';' : ':').filter(Boolean).flatMap(dir => windows ? [path.join(dir, 'claude.exe'), path.join(dir, 'claude.cmd')] : [path.posix.join(dir, 'claude')]),
+    ...(windows ? [path.join(home, '.local', 'bin', 'claude.exe')] : unixFolders(home, env, list).map(dir => path.posix.join(dir, 'claude'))),
     ...(windows && env.APPDATA ? [path.join(env.APPDATA, 'npm', 'claude.cmd')] : []),
   ]
   for (const candidate of candidates) {
@@ -67,6 +80,9 @@ export function claudeCodeEnvironment(base: NodeJS.ProcessEnv, proxy: ProxyConne
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1', DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1',
   }
 }
+
+/** npm's `claude` starts with `#!/usr/bin/env node`, and its commands expect the programs of the user's terminal. */
+const launchEnvironment = (launch: ClaudeCodeLaunch) => withLoginPath(process.env, [path.dirname(launch.file)])
 
 /** Claude Code keys its per-folder records by forward-slash paths, e.g. `C:/Users/me/project`. */
 export const claudeProjectKey = (dir: string) => path.resolve(dir).replace(/\\/g, '/')
@@ -130,11 +146,6 @@ export function claudeSessionId(publicId: string, scope: string): string {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) throw new Error('Invalid Claude Code session')
   return id
 }
-async function transcriptExists(configDir: string, id: string) {
-  try { return (await readdir(path.join(configDir, 'projects'))).some(project => existsSync(path.join(configDir, 'projects', project, id + '.jsonl'))) }
-  catch { return false }
-}
-
 type Storage = { home: string; get: () => Promise<{ workspaces: WorkspaceGrant[]; groups?: WorkspaceGroup[] }> }
 type ScopeInput = Pick<AgentInput, 'workspaceId' | 'groupId' | 'accessScope' | 'relativePath'>
 async function resolveScope(storage: Storage, input: ScopeInput) {
@@ -223,6 +234,8 @@ export class ClaudeCodeAgent {
   constructor(storage: Storage, getProxyConfig: () => ProxyConnection, locate: () => ClaudeCodeLaunch | null = () => findClaudeCode(),
     resolveConnection?: (model: string) => Promise<ModelConnection>) {
     this.storage = storage; this.getProxyConfig = getProxyConfig; this.locate = locate; this.resolveConnection = resolveConnection
+    // Read ahead, so the first status already knows folders that only the login shell lists.
+    void loadLoginPath()
   }
   get configDir() { return path.join(this.storage.home, 'data', 'claude-code', 'config') }
   status(): ClaudeCodeStatus { const launch = this.locate(); return { available: !!launch, path: launch?.display || '' } }
@@ -235,13 +248,14 @@ export class ClaudeCodeAgent {
     const model = boundedText(input.model, 'model', 300, true)
     if (model.startsWith('opencode-free/')) throw new Error('Claude Code 只能使用已配置模型，不能使用 OpenCode 免费模型。 / Claude Code uses configured models only, not OpenCode free models.')
     const persona = input.systemPrompt === undefined ? '' : boundedText(input.systemPrompt, 'system prompt', 100000)
+    const attempt = ++this.attempt
+    await loadLoginPath()
     const launch = this.locate()
     if (!launch) throw new Error(CLAUDE_MISSING)
-    const attempt = ++this.attempt
     const { scope, sessionScope, plainChat, group } = await resolveScope(this.storage, input)
     const saved = input.newSession ? '' : claudeSessionId(boundedText(input.sessionId || '', 'Claude Code session', 140), sessionScope)
     const sessionId = saved || randomUUID()
-    const resume = !!saved && await transcriptExists(this.configDir, saved)
+    const resume = !!saved && await claudeTranscriptExists(this.configDir, saved)
     let text = prompt
     if (!resume && input.history?.length) {
       if (!Array.isArray(input.history) || input.history.length > 10000) throw new Error('Invalid conversation history')
@@ -259,7 +273,7 @@ export class ClaudeCodeAgent {
     if (attempt !== this.attempt) throw new Error('Agent task cancelled')
     const args = claudeCodeArgs({ model: selectedModel, scope, sessionId, resume, print: true, systemPrompt: [persona, workspaceInstructions(scope, plainChat, group?.name)].filter(Boolean).join('\n\n') })
     const spawnedAfter = Date.now()
-    const child = spawn(launch.file, [...launch.prefix, ...args], { cwd: scope.directory, env: claudeCodeEnvironment(process.env, connection, model, this.configDir, launch), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+    const child = spawn(launch.file, [...launch.prefix, ...args], { cwd: scope.directory, env: claudeCodeEnvironment(launchEnvironment(launch), connection, model, this.configDir, launch), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
     // The session ID is on the command line, so a leftover from a crash is recognized at the next start.
     trackProcess(this.storage.home, child, { kind: 'claude-code', executable: launch.file, marker: sessionId, spawnedAfter, spawnedBefore: Date.now(), group: false })
     this.child = child
@@ -338,16 +352,17 @@ export class ClaudeCodeTerminalService {
     const model = boundedText(input.model, 'model', 300, true)
     if (model.startsWith('opencode-free/')) throw new Error('Claude Code 只能使用已配置模型。 / Claude Code uses configured models only.')
     if (!input.workspaceId) throw new Error('Select an authorized folder for Claude Code')
-    const launch = this.locate()
-    if (!launch) throw new Error(CLAUDE_MISSING)
     const entry: Entry = { pty: null, current: { id, sessionId: '', running: false, starting: true, data: '', cursor: 0, error: '', reset: false }, output: '', cursor: 0, input, access: '' }
     this.entries.set(id, entry)
     try {
+      await loadLoginPath()
+      const launch = this.locate()
+      if (!launch) throw new Error(CLAUDE_MISSING)
       const { scope, sessionScope, group } = await resolveScope(this.storage, input)
       entry.access = JSON.stringify(scope)
       const saved = input.newSession ? '' : claudeSessionId(boundedText(input.sessionId || '', 'Claude Code session', 140), sessionScope)
       const sessionId = saved || randomUUID()
-      const resume = !!saved && await transcriptExists(this.configDir, saved)
+      const resume = !!saved && await claudeTranscriptExists(this.configDir, saved)
       await prepareClaudeConfig(this.configDir, [scope.directory, ...scope.grants.map(grant => grant.path)])
       const connection = this.resolveConnection ? await this.resolveConnection(model) : this.getProxyConfig()
       const selectedModel = 'model' in connection ? connection.model : model
@@ -355,7 +370,7 @@ export class ClaudeCodeTerminalService {
       if (this.entries.get(id) !== entry) throw new Error('Terminal startup cancelled')
       const args = claudeCodeArgs({ model: selectedModel, scope, sessionId, resume, print: false, systemPrompt: workspaceInstructions(scope, false, group?.name) })
       const terminal = spawnPty(launch.file, [...launch.prefix, ...args], { name: 'xterm-256color', cols: input.cols, rows: input.rows, cwd: scope.directory, useConptyDll: process.platform === 'win32',
-        env: { ...claudeCodeEnvironment(process.env, connection, model, this.configDir, launch), TERM: 'xterm-256color', COLORTERM: 'truecolor' } })
+        env: { ...claudeCodeEnvironment(launchEnvironment(launch), connection, model, this.configDir, launch), TERM: 'xterm-256color', COLORTERM: 'truecolor' } })
       entry.pty = terminal
       entry.current = { ...entry.current, sessionId: sessionPrefix(sessionScope) + sessionId, running: true, starting: false }
       this.mirrors.open(id, { source: 'claude', directory: scope.directory, label: input.label, cols: input.cols, rows: input.rows })

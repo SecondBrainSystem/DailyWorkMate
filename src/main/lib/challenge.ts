@@ -115,26 +115,29 @@ export class DeepSeekHash {
   }
 }
 
-let deepSeekHashInstance: DeepSeekHash | null = null
+let deepSeekHash: Promise<DeepSeekHash> | null = null
 
-export async function getDeepSeekHash(): Promise<DeepSeekHash> {
-  if (!deepSeekHashInstance) {
-    deepSeekHashInstance = new DeepSeekHash()
-    // Use different paths for development and production environments
-    const wasmPath = app.isPackaged
-      ? path.join(process.resourcesPath, 'sha3_wasm_bg.7b9ca65ddd.wasm')
-      : path.join(app.getAppPath(), 'sha3_wasm_bg.7b9ca65ddd.wasm')
-    console.log('[DeepSeekHash] WASM path:', wasmPath)
-    console.log('[DeepSeekHash] File exists:', fs.existsSync(wasmPath))
-    try {
-      await deepSeekHashInstance.init(wasmPath)
-      console.log('[DeepSeekHash] WASM initialized successfully')
-    } catch (error) {
-      console.error('[DeepSeekHash] WASM initialization failed:', error)
-      throw error
-    }
+async function loadDeepSeekHash(): Promise<DeepSeekHash> {
+  const instance = new DeepSeekHash()
+  // Use different paths for development and production environments
+  const wasmPath = app.isPackaged
+    ? path.join(process.resourcesPath, 'sha3_wasm_bg.7b9ca65ddd.wasm')
+    : path.join(app.getAppPath(), 'sha3_wasm_bg.7b9ca65ddd.wasm')
+  console.log('[DeepSeekHash] WASM path:', wasmPath)
+  console.log('[DeepSeekHash] File exists:', fs.existsSync(wasmPath))
+  try {
+    await instance.init(wasmPath)
+    console.log('[DeepSeekHash] WASM initialized successfully')
+  } catch (error) {
+    console.error('[DeepSeekHash] WASM initialization failed:', error)
+    throw error
   }
-  return deepSeekHashInstance
+  return instance
+}
+
+/** Shared by all requests. Only a loaded instance is handed out, and the next request retries a failed load. */
+export function getDeepSeekHash(): Promise<DeepSeekHash> {
+  return deepSeekHash ??= loadDeepSeekHash().catch(error => { deepSeekHash = null; throw error })
 }
 
 export default DeepSeekHash

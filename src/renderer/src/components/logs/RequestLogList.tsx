@@ -41,6 +41,7 @@ interface RowProps {
 }
 
 const ITEM_HEIGHT = 72
+const SEARCH_DELAY_MS = 250
 
 const SUCCESS_BADGE = 'border-[color-mix(in_srgb,var(--success)_30%,transparent)] bg-[color-mix(in_srgb,var(--success)_10%,transparent)] text-[var(--success)]'
 const WARNING_BADGE = 'border-[color-mix(in_srgb,var(--warning)_30%,transparent)] bg-[color-mix(in_srgb,var(--warning)_10%,transparent)] text-[var(--warning)]'
@@ -70,6 +71,8 @@ export function RequestLogList() {
   const [params] = useSearchParams()
   const highlight = params.get('highlight')
   const [keyword, setKeyword] = useState('')
+  /** The keyword the list is filtered by; follows the input once typing pauses. */
+  const [search, setSearch] = useState('')
   const [page, setPage] = useState(0)
   const [hasMore, setHasMore] = useState(false)
   const [loadError, setLoadError] = useState('')
@@ -84,10 +87,21 @@ export function RequestLogList() {
   const containerRef = useRef<HTMLDivElement>(null)
   const [containerSize, setContainerSize] = useState({ width: 800, height: 400 })
 
+  const query = JSON.stringify([statusFilter, search, page])
+  const queryRef = useRef(query)
+  queryRef.current = query
+  const startedRef = useRef(0)
+  const shownRef = useRef(0)
+
   const fetchLogs = useCallback(async () => {
+    const request = ++startedRef.current
+    // An answer for another filter, or one older than what is already shown, must not replace the list.
+    const outdated = () => queryRef.current !== query || request < shownRef.current
     try {
       const filter = statusFilter === 'all' ? {} : { status: statusFilter }
-      const result = await window.electronAPI?.requestLogs?.get({ ...filter, keyword, offset: page * 100, limit: 101, summaryOnly: true })
+      const result = await window.electronAPI?.requestLogs?.get({ ...filter, keyword: search, offset: page * 100, limit: 101, summaryOnly: true })
+      if (outdated()) return
+      shownRef.current = request
       if (result) {
         setHasMore(result.length > 100)
         const entries = result.slice(0, 100)
@@ -97,11 +111,15 @@ export function RequestLogList() {
         setLoadError('')
       }
     } catch (error) {
-      setLoadError(error instanceof Error ? error.message : String(error))
+      if (!outdated()) setLoadError(error instanceof Error ? error.message : String(error))
     }
-  }, [statusFilter, keyword, page])
+  }, [statusFilter, search, page, query])
 
-  useEffect(() => { setPage(0) }, [statusFilter, keyword])
+  useEffect(() => {
+    if (keyword === search) return
+    const timer = setTimeout(() => { setSearch(keyword); setPage(0) }, SEARCH_DELAY_MS)
+    return () => clearTimeout(timer)
+  }, [keyword, search])
   useEffect(() => { if (highlight) void window.electronAPI.requestLogs.getById(highlight).then(log => { if (log) setSelectedLog(log) }).catch(error => setLoadError(String(error))) }, [highlight])
   const refreshLogs = useCallback(async () => {
     await fetchLogs()
@@ -116,8 +134,8 @@ export function RequestLogList() {
     }
   }
 
+  // "Loading" is only for the first read; after that the current rows stay until the new ones arrive.
   useEffect(() => {
-    setIsLoading(true)
     refreshLogs().finally(() => setIsLoading(false))
   }, [refreshLogs])
 
@@ -150,8 +168,12 @@ export function RequestLogList() {
     setIsClearing(true)
     try {
       await window.electronAPI?.requestLogs?.clear()
+      // Answers still on their way were read before the logs were cleared.
+      shownRef.current = ++startedRef.current
       logsRef.current = []
       setLogs([])
+      setPage(0)
+      setHasMore(false)
       setShowClearDialog(false)
     } catch (error) {
       toast({
@@ -173,6 +195,7 @@ export function RequestLogList() {
     ({ index, style, logs: rowLogs, onSelectLog }: RowComponentProps<RowProps>): ReactElement | null => {
       const log = rowLogs[index]
       if (!log) return null
+      const upstream = log.actualModel && log.actualModel !== log.model ? log.actualModel : ''
 
       return (
         <div
@@ -189,25 +212,21 @@ export function RequestLogList() {
 
             <div className="flex-1 min-w-0">
               <div className="flex items-center gap-2">
-                <span className="font-medium text-sm truncate">{log.model}</span>
-                {log.actualModel && log.actualModel !== log.model && (
-                  <span className="text-xs text-muted-foreground">→ {log.actualModel}</span>
+                {/* The requested name keeps its width; the upstream name takes what is left. */}
+                <span className={cn('truncate text-sm font-medium', upstream ? 'max-w-[70%] shrink-0' : 'min-w-0')} title={log.model}>{log.model}</span>
+                {upstream && (
+                  <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={upstream}>→ {upstream}</span>
                 )}
               </div>
-              <div className="flex items-center gap-2 text-xs text-muted-foreground mt-0.5">
-                <span>{log.providerName || log.providerId}</span>
-                {log.accountName && (
-                  <>
-                    <span>·</span>
-                    <span>{log.accountName}</span>
-                  </>
-                )}
+              <div className="mt-0.5 truncate text-xs text-muted-foreground">
+                {[log.providerName || log.providerId, log.accountName].filter(Boolean).join(' · ')}
               </div>
             </div>
 
-            <div className="flex items-center gap-4 text-xs text-muted-foreground flex-shrink-0">
+            <div className="flex flex-shrink-0 flex-col items-end text-xs text-muted-foreground sm:flex-row sm:items-center sm:gap-4">
               <span className="tabular-nums">{formatLatency(log.latency)}</span>
-              <span className="tabular-nums">{formatTime(log.timestamp, locale)}</span>
+              {/* Below 480px there is no room for it beside the model name; the detail view still shows it. */}
+              <span className="tabular-nums max-[479px]:hidden">{formatTime(log.timestamp, locale)}</span>
             </div>
           </div>
         </div>
@@ -226,7 +245,7 @@ export function RequestLogList() {
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
           <Input className="w-60" value={keyword} onChange={event => setKeyword(event.target.value)} aria-label={t('common.search')} placeholder={t('common.search')} />
-          <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as 'all' | 'success' | 'error')}>
+          <Select value={statusFilter} onValueChange={(v) => { setStatusFilter(v as 'all' | 'success' | 'error'); setPage(0) }}>
             <SelectTrigger className="w-[9rem]" aria-label={t('logs.filter')}>
               <SelectValue placeholder={t('logs.filter')} />
             </SelectTrigger>
@@ -282,9 +301,9 @@ export function RequestLogList() {
       </div>
 
       <div className="mt-3 flex items-center justify-between text-sm">
-        <Button size="sm" variant="outline" disabled={page === 0} onClick={() => setPage(value => value - 1)}>←</Button>
+        <Button size="sm" variant="outline" aria-label={t('common.previous')} title={t('common.previous')} disabled={page === 0} onClick={() => setPage(value => value - 1)}>←</Button>
         <span>{page + 1}</span>
-        <Button size="sm" variant="outline" disabled={!hasMore} onClick={() => setPage(value => value + 1)}>→</Button>
+        <Button size="sm" variant="outline" aria-label={t('common.next')} title={t('common.next')} disabled={!hasMore} onClick={() => setPage(value => value + 1)}>→</Button>
       </div>
       {selectedLog && (
         <RequestLogDetail log={selectedLog} onClose={() => setSelectedLog(null)} />

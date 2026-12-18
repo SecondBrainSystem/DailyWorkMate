@@ -3,7 +3,7 @@
  * Supports OAuth login and manual input methods
  */
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ErrorText } from '@/components/ui/error-text'
 import {
@@ -93,20 +93,22 @@ export function AddAccountDialog({
   const [isOAuthLoading, setIsOAuthLoading] = useState(false)
   const [oauthStatus, setOAuthStatus] = useState<string>('')
 
+  /** Counts openings, so a check that is still running cannot report into the next account's form. */
+  const openingRef = useRef(0)
+
   const isEditing = !!editingAccount
   const builtinProvider = provider as BuiltinProviderConfig | null
   const credentialFields: CredentialField[] = builtinProvider?.credentialFields || getDefaultCredentialFields(provider?.authType, t)
   const supportsOAuth = provider && ['deepseek', 'glm', 'kimi', 'mimo', 'minimax', 'qwen', 'qwen-ai', 'zai', 'perplexity'].includes(provider.id)
 
   useEffect(() => {
+    openingRef.current += 1
     if (open) {
+      resetForm()
       if (editingAccount) {
         setName(editingAccount.name)
         setDailyLimit(editingAccount.dailyLimit?.toString() || '')
         setCredentials(editingAccount.credentials || {})
-        setActiveTab('manual')
-      } else {
-        resetForm()
       }
     }
   }, [open, editingAccount])
@@ -116,6 +118,7 @@ export function AddAccountDialog({
     setDailyLimit('')
     setCredentials({})
     setValidationResult({})
+    setIsValidating(false)
     setActiveTab('manual')
     setIsOAuthLoading(false)
     setOAuthStatus('')
@@ -143,11 +146,13 @@ export function AddAccountDialog({
       return
     }
 
+    const opening = openingRef.current
     setIsValidating(true)
     setValidationResult({})
 
     try {
       const result = await onValidateToken(provider.id, credentials)
+      if (openingRef.current !== opening) return
       setValidationResult(result)
 
       if (result.valid && result.userInfo) {
@@ -156,12 +161,13 @@ export function AddAccountDialog({
         }
       }
     } catch (error) {
+      if (openingRef.current !== opening) return
       setValidationResult({
         valid: false,
         error: error instanceof Error ? error.message : t('providers.validateFailed'),
       })
     } finally {
-      setIsValidating(false)
+      if (openingRef.current === opening) setIsValidating(false)
     }
   }
 
@@ -230,6 +236,7 @@ export function AddAccountDialog({
   const handleOpenOAuthBrowser = async () => {
     if (!provider) return
     
+    const opening = openingRef.current
     setIsOAuthLoading(true)
     setOAuthStatus(t('providers.openingLoginWindow'))
     
@@ -239,6 +246,7 @@ export function AddAccountDialog({
         provider.id as ProviderVendor
       )
       
+      if (openingRef.current !== opening) return
       if (result?.success && result.credentials) {
         // Map OAuth credentials to provider credential field names
         const mappedCredentials = mapOAuthCredentials(provider?.id, result.credentials)
@@ -265,10 +273,11 @@ export function AddAccountDialog({
         setOAuthStatus(translatedError)
       }
     } catch (error) {
+      if (openingRef.current !== opening) return
       const errorMessage = error instanceof Error ? error.message : t('providers.loginFailed')
       setOAuthStatus(errorMessage)
     } finally {
-      setIsOAuthLoading(false)
+      if (openingRef.current === opening) setIsOAuthLoading(false)
     }
   }
 

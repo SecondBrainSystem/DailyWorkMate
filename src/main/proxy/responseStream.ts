@@ -47,7 +47,6 @@ export function watchResponseStream(source: Readable, timeout: number, signal?: 
   const reset = () => {
     clearTimeout(timer)
     timer = setTimeout(() => output.destroy(new Error('Upstream stream timed out while waiting for output')), Math.max(1000, timeout))
-    timer.unref()
   }
   const abort = () => output.destroy(new Error('Client cancelled the request'))
   const cleanup = () => { clearTimeout(timer); source.off('data', reset); signal?.removeEventListener('abort', abort) }
@@ -170,7 +169,9 @@ export function relayResponseStream(
       output.write(frame)
     }
     complete(error || undefined)
-    output.end()
+    // The pipeline reports success once the observer is written, while its last output may still be unread.
+    if (error || observer.readableEnded) output.end()
+    else observer.once('end', () => output.end())
   })
   output.once('close', () => {
     if (!settled) complete(new Error('Client disconnected before the response completed'))

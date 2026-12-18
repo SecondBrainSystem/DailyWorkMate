@@ -76,6 +76,25 @@ test('ordinary websites cannot call the local proxy even when API key checking i
   assert.equal((await response.json()).error.code, 'origin_not_allowed')
 })
 
+test('without an API key, only a Host that names this machine is accepted', async () => {
+  const { port } = server.address()
+  // fetch does not allow a custom Host.
+  const status = (host, headers = {}) => new Promise((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port, path: '/test-route', headers: { Host: host, ...headers } }, response => { response.resume(); resolve(response.statusCode) }).on('error', reject)
+  })
+  const key = { id: 'qa', key: 'local-test-key', enabled: true, usageCount: 0 }
+  setConfig({ enableApiKey: false, apiKeys: [key], additionalProxyListeners: [{ host: 'workstation', port: 9000 }] })
+  for (const host of ['127.0.0.1', `127.0.0.1:${port}`, `LOCALHOST:${port}`, 'app.localhost', '[::1]:8080', '192.168.1.20:8080', 'host.docker.internal:8080', 'workstation:9000', 'my-pc:8080', 'my-pc.local:8080', 'nas.lan', 'nas.home.arpa']) {
+    assert.equal(await status(host), 404, host) // Reached the router.
+  }
+  for (const host of ['rebind.example', `rebind.example:${port}`, '127.0.0.1.rebind.example', 'localhost.rebind.example', 'internal.example', 'local.example', 'my-pc.local.example']) assert.equal(await status(host), 403, host)
+  // A browser cannot know a key, so any name works with one: a reverse proxy or a hosts entry.
+  setConfig({ enableApiKey: true, apiKeys: [key] })
+  assert.equal(await status('proxy.example', { Authorization: `Bearer ${key.key}` }), 404)
+  assert.equal(await status('proxy.example', { Authorization: `Bearer ${internalProxyKey}` }), 404)
+  assert.equal(await status('proxy.example'), 401)
+})
+
 test('opaque browser origins need the internal desktop key; desktop chat works without public keys', async () => {
   setConfig({ enableApiKey: true, apiKeys: [] })
   const denied = await fetch(`${endpoint}/test-route`, { headers: { Origin: 'null' } })

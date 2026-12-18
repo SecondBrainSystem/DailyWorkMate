@@ -1,6 +1,6 @@
 import test, { before, beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, readdir, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
@@ -28,7 +28,7 @@ before(async () => {
         const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
         child.killed = false; child.kill = () => { configure({kills:state.kills+1}); child.killed = true; child.emit('exit', 0); };
         if (command === 'taskkill') return child;
-        configure({spawns:state.spawns+1,cwd:options.cwd,env:options.env});
+        configure({spawns:state.spawns+1,cwd:options.cwd,env:options.env,child});
         queueMicrotask(() => child.stdout.emit('data', Buffer.from('http://127.0.0.1:41234')));
         return child;
       }`,
@@ -328,6 +328,82 @@ test('stop blocks a new task until interruption completes and never cancels its 
   await service.start(input)
   assert.equal(fixtureModule.state.prompts[1].signal.aborted, false)
   assert.equal((await service.poll()).running, true)
+})
+
+test('a turn that can no longer be followed is interrupted before it counts as ended, and can still be stopped', async () => {
+  fixtureModule.configure({ messages: reply('Partial answer') })
+  await service.start(input)
+  fixtureModule.configure({ messages: [{ ...reply('Partial answer')[0], info: { id: 'assistant_2', role: 'assistant' } }] })
+  await service.poll()
+  const interrupt = deferred()
+  fixtureModule.configure({ interrupt })
+  fixtureModule.state.prompts[0].reject(new Error('OpenCode V2 POST wait failed: timeout'))
+  await flush()
+  assert.deepEqual(fixtureModule.state.interruptions, ['session_1'])
+  assert.equal((await service.poll()).running, true, 'files may still change')
+  await assert.rejects(service.start(input), /running or stopping/)
+  let stopped = false
+  const stop = service.stop().then(() => { stopped = true })
+  await flush()
+  assert.equal(stopped, false)
+  interrupt.resolve()
+  await stop
+  assert.deepEqual(fixtureModule.state.interruptions, ['session_1'])
+  const ended = await service.poll()
+  assert.deepEqual([ended.running, ended.text, ended.error], [false, 'Partial answer', 'OpenCode V2 POST wait failed: timeout'])
+  assert.equal(service.isBusy(), false)
+  fixtureModule.configure({ interrupt: null })
+  assert.equal((await service.start(input)).running, true)
+  assert.equal(fixtureModule.state.spawns, 1, 'the server is reused')
+})
+
+test('a server that does not confirm the interruption is stopped, and the answer so far stays visible', async () => {
+  await service.start(input)
+  fixtureModule.configure({ messages: reply('Partial answer') })
+  await service.poll()
+  const interrupt = deferred()
+  fixtureModule.configure({ interrupt })
+  interrupt.reject(new Error('no answer'))
+  fixtureModule.state.prompts[0].reject(new Error('OpenCode V2 POST wait failed: timeout'))
+  await flush(); await flush()
+  assert.equal(fixtureModule.state.kills, 1)
+  const ended = await service.poll()
+  assert.deepEqual([ended.running, ended.text, ended.error], [false, 'Partial answer', 'OpenCode V2 POST wait failed: timeout'])
+  assert.equal(service.isBusy(), false)
+
+  fixtureModule.configure({ interrupt: null })
+  await service.start(input)
+  assert.equal(fixtureModule.state.spawns, 2)
+  fixtureModule.configure({ messages: [...reply('Partial answer'), { ...reply('Second')[0], info: { id: 'assistant_2', role: 'assistant' } }] })
+  await service.poll()
+  fixtureModule.configure({ interrupt })
+  await assert.rejects(service.stop(), /no answer/)
+  assert.deepEqual([(await service.poll()).running, (await service.poll()).text], [false, 'Second'])
+  assert.equal(service.isBusy(), false)
+})
+
+test('when OpenCode exits during a turn its exit is reported and the next turn can start', async () => {
+  await service.start(input)
+  fixtureModule.state.child.emit('exit', 3)
+  fixtureModule.state.prompts[0].reject(new Error('OpenCode V2 POST wait failed: socket hang up'))
+  await flush()
+  assert.equal((await service.poll()).error, 'OpenCode exited (3)')
+  assert.equal(service.isBusy(), false)
+  assert.deepEqual(fixtureModule.state.interruptions, [])
+  assert.equal((await service.start(input)).running, true)
+})
+
+test('a missing runtime points to the install button, not to a source checkout', async () => {
+  await rm(path.join(path.dirname(saved.workspaces[0].path), 'opencode.exe'))
+  await assert.rejects(service.start(input), error => {
+    assert.match(error.message, /OpenCode v2 尚未安装.*安装最新版本.*OpenCode v2 is not installed.*Install latest version/)
+    assert.doesNotMatch(error.message, /npm/)
+    return true
+  })
+  // The message names the button as the interface shows it.
+  for (const [language, label] of [['zh-CN', '安装最新版本'], ['en-US', 'Install latest version']]) {
+    assert.equal(JSON.parse(await readFile(`src/renderer/src/i18n/locales/${language}.json`, 'utf8')).companion.opencode.install, label)
+  }
 })
 
 test('a delayed poll cannot replace the completed answer with partial text', async () => {

@@ -3,17 +3,25 @@ import type { AgentInput } from './companion'
 import type { PaneLayout, SplitDirection, TerminalTab } from './terminalTabs'
 import type { TerminalLiveInfo } from './terminalBrain'
 
-/** `opencode` is listed so the Terminal panel can route to a Work tab; the terminal host never runs it. */
-export type ShellKind = 'powershell' | 'cmd' | 'wsl' | 'opencode'
+/**
+ * `opencode` is listed so the Terminal panel can route to a Work tab; the terminal host never runs it.
+ * `shell` is any other shell found on this computer and `ssh` a saved server; `profile` says which one.
+ */
+export type ShellKind = 'powershell' | 'cmd' | 'wsl' | 'opencode' | 'shell' | 'ssh'
+export const SHELL_KINDS: readonly ShellKind[] = ['powershell', 'cmd', 'wsl', 'opencode', 'shell', 'ssh']
 export interface TerminalPreferences {
   restoreOnStartup: boolean
   /** Legacy, always false: terminals stop with the application. Kept so saved files and older callers stay valid. */
   keepRunningOnExit: boolean
+  /** With `restoreOnStartup`: also reopen, right at startup, the agent conversations that were open. Off when absent. */
+  resumeTasks?: boolean
 }
 export const DEFAULT_TERMINAL_PREFERENCES: TerminalPreferences = { restoreOnStartup: true, keepRunningOnExit: false }
 export interface TerminalCreateInput {
   id: string; kind: ShellKind; directory: string; cols: number; rows: number
   opencode?: Omit<AgentInput, 'prompt' | 'history'>
+  /** `shell`: the shell's path as listed in `shells`; `ssh`: the saved host's ID; `wsl`: a distribution (optional). */
+  profile?: string
   /** Open as a new pane next to `beside`, in that pane's tab, instead of as a new tab. */
   split?: { beside: string; direction: SplitDirection }
 }
@@ -21,15 +29,20 @@ export interface TerminalSession {
   id: string; kind: ShellKind; title: string; directory: string; cols: number; rows: number
   status: 'starting' | 'running' | 'exited' | 'error'; error: string; createdAt: number
   sessionId?: string; opencode?: TerminalCreateInput['opencode']
+  profile?: string
+  /** False: the shell does not mark its prompts, so activity follows its output only. */
+  prompts?: boolean
   /** Chosen by the user; the tab shows `title` when absent. */
   name?: string
   /** Live state from the host's headless mirror (not saved). */
   info?: TerminalLiveInfo
 }
+/** A choice in the new-terminal menu. The first entry of each kind has no `profile` unless the kind needs one. */
+export interface TerminalShell { kind: ShellKind; available: boolean; reason: string; profile?: string; label?: string }
 export interface TerminalState {
   defaultDirectory: string
   preferences: TerminalPreferences; sessions: TerminalSession[]; activeId: string
-  shells: Array<{ kind: ShellKind; available: boolean; reason: string }>
+  shells: TerminalShell[]
   /** Pane layout per tab; `activeId` is the focused pane of the active tab. Absent: one pane per tab. */
   tabs?: TerminalTab[]
 }
@@ -55,16 +68,22 @@ export function terminalId(value: unknown): string {
   return id
 }
 export function validateTerminalPreferences(value: TerminalPreferences): TerminalPreferences {
-  if (!value || typeof value.restoreOnStartup !== 'boolean' || typeof value.keepRunningOnExit !== 'boolean') throw new Error('Invalid terminal preferences')
+  if (!value || typeof value.restoreOnStartup !== 'boolean' || typeof value.keepRunningOnExit !== 'boolean' || (value.resumeTasks !== undefined && typeof value.resumeTasks !== 'boolean')) throw new Error('Invalid terminal preferences')
   // Accept the legacy field when reading saved tabs, but never retain ordinary processes on exit.
-  return { restoreOnStartup: value.restoreOnStartup, keepRunningOnExit: false }
+  return { restoreOnStartup: value.restoreOnStartup, keepRunningOnExit: false, ...(value.resumeTasks ? { resumeTasks: true } : {}) }
 }
 export function validateTerminalCreate(value: TerminalCreateInput): TerminalCreateInput {
-  if (!value || !['powershell', 'cmd', 'wsl', 'opencode'].includes(value.kind)) throw new Error('Invalid terminal type')
+  if (!value || !SHELL_KINDS.includes(value.kind)) throw new Error('Invalid terminal type')
   if (!Number.isInteger(value.cols) || value.cols < 2 || value.cols > 500 || !Number.isInteger(value.rows) || value.rows < 2 || value.rows > 250) throw new Error('Invalid terminal dimensions')
   const opencode = value.opencode
   if (value.kind === 'opencode' && (!opencode || !opencode.workspaceId || !opencode.model)) throw new Error('Select an authorized folder and model for OpenCode')
   if (opencode && opencode.accessScope !== undefined && !['group', 'folder'].includes(opencode.accessScope)) throw new Error('Invalid OpenCode access scope')
+  const profile = value.profile === undefined ? '' : boundedText(value.profile, 'terminal profile', 4096)
+  if (/[\u0000-\u001f]/.test(profile)) throw new Error('Invalid terminal profile')
+  if (value.kind === 'shell' && !profile) throw new Error('Choose a shell')
+  if (value.kind === 'ssh') terminalId(profile)
+  // A distribution name becomes a wsl.exe argument.
+  if (value.kind === 'wsl' && profile && !/^[\w][\w .()+-]{0,99}$/.test(profile)) throw new Error('Invalid WSL distribution')
   const split = value.split
   if (split !== undefined && (!split || (split.direction !== 'row' && split.direction !== 'column'))) throw new Error('Invalid terminal split')
   return { id: terminalId(value.id), kind: value.kind, directory: boundedText(value.directory, 'terminal directory', 4096, true), cols: value.cols, rows: value.rows,
@@ -73,5 +92,6 @@ export function validateTerminalCreate(value: TerminalCreateInput): TerminalCrea
       groupId: boundedText(opencode.groupId || '', 'group ID', 80), relativePath: boundedText(opencode.relativePath || '', 'relative path', 4096),
       accessScope: opencode.accessScope || 'group', sessionId: boundedText(opencode.sessionId || '', 'OpenCode session ID', 140),
     } } : {}),
+    ...(profile && ['shell', 'ssh', 'wsl'].includes(value.kind) ? { profile } : {}),
     ...(split ? { split: { beside: terminalId(split.beside), direction: split.direction } } : {}) }
 }

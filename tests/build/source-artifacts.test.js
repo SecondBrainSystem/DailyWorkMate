@@ -48,3 +48,17 @@ test('removeSourceArtifacts deletes only detected sibling artifacts', (t) => {
   assert.equal(existsSync(generated), false)
   assert.equal(existsSync(standalone), true)
 })
+
+test('copies of other projects in ref/ are left alone', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'source-artifacts-ref-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+
+  for (const directory of ['ref/upstream/src', 'src/main/ref']) {
+    mkdirSync(join(root, directory), { recursive: true })
+    writeFileSync(join(root, directory, 'a.ts'), 'export const a = true\n')
+    writeFileSync(join(root, directory, 'a.js'), 'exports.a = true\n')
+  }
+
+  assert.deepEqual(removeSourceArtifacts(root), ['src/main/ref/a.js'])
+  assert.equal(existsSync(join(root, 'ref/upstream/src/a.js')), true)
+})

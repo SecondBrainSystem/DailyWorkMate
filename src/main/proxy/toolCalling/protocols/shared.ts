@@ -25,8 +25,13 @@ export function detectMarkers(buffer: string, markers: string[]): ToolProtocolDe
   return { matched: false, partial: false }
 }
 
-export function stripFencedCodeBlocks(content: string): string {
-  return content.replace(/```[\s\S]*?```/g, '')
+/**
+ * Tool blocks in a reply, in order. A fenced code block that starts first is an example and is skipped
+ * with everything in it; a fence inside a tool block belongs to the arguments (e.g. a Markdown file).
+ */
+export function matchToolBlocks(content: string, ...patterns: RegExp[]): string[] {
+  const pattern = new RegExp(['```[\\s\\S]*?```', ...patterns.map(item => item.source)].join('|'), 'g')
+  return Array.from(content.matchAll(pattern), match => match[0]).filter(block => !block.startsWith('```'))
 }
 
 export function toolNames(tools: NormalizedToolDefinition[]): Set<string> {
@@ -84,20 +89,34 @@ export function normalizeArguments(args: unknown): string {
   return JSON.stringify(args ?? {})
 }
 
-export function parseJsonValue(value: string): unknown {
-  const trimmed = unwrapCdata(value).trim()
-  if (!trimmed) return ''
-
-  try {
-    return JSON.parse(trimmed)
-  } catch {
-    return decodeXml(trimmed)
-  }
+/** The JSON types a parameter's schema allows, or undefined when it does not say. */
+function schemaTypes(schema: any): string[] | undefined {
+  if (!schema || typeof schema !== 'object') return undefined
+  if (schema.type !== undefined) return [schema.type].flat()
+  if (Array.isArray(schema.enum)) return schema.enum.map((value: unknown) => value === null ? 'null' : typeof value)
+  const options = schema.anyOf ?? schema.oneOf
+  if (!Array.isArray(options)) return undefined
+  const types = options.map(schemaTypes)
+  return types.some(type => type === undefined) ? undefined : types.flat() as string[]
 }
 
-export function unwrapCdata(value: string): string {
+/**
+ * Value of an XML parameter. CDATA is literal text, so its spaces and entities are kept; other text is
+ * trimmed and decoded. Text that looks like JSON (a package.json, "1.10") stays text for a string parameter.
+ */
+export function parseParameterValue(value: string, schema: unknown): unknown {
   const cdata = value.match(/^\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*$/)
-  return cdata ? cdata[1] : value
+  const raw = cdata ? cdata[1] : value.trim()
+  const text = cdata ? raw : decodeXml(raw)
+  const types = schemaTypes(schema)
+  if (types?.includes('string') && types.every(type => type === 'string' || type === 'null')) {
+    return types.includes('null') && text.trim() === 'null' ? null : text
+  }
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return text
+  }
 }
 
 export function decodeXml(value: string): string {

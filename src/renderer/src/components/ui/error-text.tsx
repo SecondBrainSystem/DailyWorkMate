@@ -1,10 +1,10 @@
 import { useTranslation } from 'react-i18next'
-import { useErrorText } from '@/lib/errors'
+import { readsAsMessage, useErrorText } from '@/lib/errors'
 import { redactSecrets } from '../../../../shared/redaction'
 
 /** A localized action message, with protocol details available without dominating the page. */
 export function ErrorText({ error, rateLimitMessage }: { error: unknown; rateLimitMessage?: string }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const errorText = useErrorText()
   const detail = String(redactSecrets(errorText(error)))
   const rules: Array<[RegExp, string]> = [
@@ -16,9 +16,11 @@ export function ErrorText({ error, rateLimitMessage }: { error: unknown; rateLim
     [/429|rate.limit|usage.limit|quota|额度|频率|限流/i, 'errorText.rateLimit'],
     [/fetch|network|ECONN|ENOTFOUND|连接|网络|DNS/i, 'errorText.network'],
     [/503|no available|unavailable|没有.*可用|不可用/i, 'errorText.unavailable'],
-    [/stream|connection closed|断开|流.*结束/i, 'errorText.interrupted'],
+    [/\bstream|connection closed|断开|流.*结束/i, 'errorText.interrupted'],
   ]
   const match = rules.find(([pattern]) => pattern.test(detail))
-  const summary = match?.[1] === 'errorText.rateLimit' && rateLimitMessage ? rateLimitMessage : t(match ? match[1] : 'errorText.failed')
+  const summary = match?.[1] === 'errorText.rateLimit' && rateLimitMessage ? rateLimitMessage : match ? t(match[1])
+    // The app's own message already says what went wrong.
+    : readsAsMessage(detail, (i18n.resolvedLanguage || i18n.language || '').startsWith('zh')) ? detail : t('errorText.failed')
   return <span className="break-words">{summary}{summary !== detail && <details className="mt-1 text-xs font-normal opacity-80"><summary className="cursor-pointer">{t('errorText.details')}</summary><span className="whitespace-pre-wrap">{detail}</span></details>}</span>
 }

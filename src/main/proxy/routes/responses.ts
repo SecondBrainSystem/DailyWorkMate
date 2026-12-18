@@ -49,7 +49,9 @@ function encodeResponsesStream(relayed: PassThrough, encoder: Transform, model: 
       })
       output.write(`event: response.failed\ndata: ${JSON.stringify({ type: 'response.failed', response })}\n\n`)
     }
-    output.end()
+    // The pipeline reports success once the encoder is written, while its last output may still be unread.
+    if (error || encoder.readableEnded) output.end()
+    else encoder.once('end', () => output.end())
   })
   output.once('close', () => {
     relayed.destroy()

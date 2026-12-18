@@ -12,6 +12,7 @@ import { getDeepSeekHash } from '../../lib/challenge'
 import type { Account, Provider } from '../../store/types'
 import { resolveDeepSeekChatOptions } from './providerModelOptions'
 import { getProviderToolProfile } from '../toolCalling/providerProfiles'
+import { messageText, withMessageText } from './messageText'
 
 const DEEPSEEK_API_BASE = 'https://chat.deepseek.com/api'
 
@@ -114,7 +115,6 @@ export class DeepSeekAdapter {
   constructor(provider: Provider, account: Account) {
     this.provider = provider
     this.account = account
-    safeConsole.log('[DeepSeek] Account credentials:', JSON.stringify(account.credentials, null, 2))
     this.token = account.credentials.token || account.credentials.apiKey || account.credentials.refreshToken || ''
 
   }
@@ -296,26 +296,20 @@ export class DeepSeekAdapter {
 
       // Handle tool calls in assistant message
       if (message.role === 'assistant' && message.tool_calls && message.tool_calls.length > 0) {
-        text = toolProfile.formatAssistantToolCalls(message.tool_calls.map(tc => ({
+        text = withMessageText(message.content, toolProfile.formatAssistantToolCalls(message.tool_calls.map(tc => ({
           id: tc.id,
           name: tc.function.name,
           arguments: tc.function.arguments,
-        })))
+        }))))
       }
       // Handle tool response message
       else if (message.role === 'tool' && message.tool_call_id) {
         text = toolProfile.formatToolResult({
           toolCallId: message.tool_call_id,
-          content: String(message.content || ''),
+          content: messageText(message.content),
         })
-      }
-      else if (Array.isArray(message.content)) {
-        const texts = message.content
-          .filter((item: any) => item.type === 'text')
-          .map((item: any) => item.text)
-        text = texts.join('\n')
       } else {
-        text = String(message.content || '')
+        text = messageText(message.content)
       }
       return { role: message.role, text }
     })

@@ -1,16 +1,20 @@
 import { create } from 'zustand'
 
-type NavigationBlocker = {
-  id: string
+export interface NavigationBlockerText {
   message: string
+  /** Default to the unsaved-changes wording. */
+  title?: string
+  confirmLabel?: string
 }
+
+type NavigationBlocker = NavigationBlockerText & { id: string }
 
 interface NavigationState {
   blockers: NavigationBlocker[]
   pendingNavigation: (() => void) | null
   isDialogOpen: boolean
   
-  registerBlocker: (id: string, message: string) => void
+  registerBlocker: (id: string, message: string, labels?: Omit<NavigationBlockerText, 'message'>) => void
   unregisterBlocker: (id: string) => void
   setPendingNavigation: (navigation: (() => void) | null) => void
   confirmNavigation: () => void
@@ -23,11 +27,12 @@ export const useNavigationStore = create<NavigationState>((set, get) => ({
   pendingNavigation: null,
   isDialogOpen: false,
 
-  registerBlocker: (id, message) => {
+  registerBlocker: (id, message, labels) => {
+    const blocker = { id, message, ...labels }
     set((state) => ({
       blockers: state.blockers.some(b => b.id === id)
-        ? state.blockers.map(b => b.id === id ? { ...b, message } : b)
-        : [...state.blockers, { id, message }]
+        ? state.blockers.map(b => b.id === id ? blocker : b)
+        : [...state.blockers, blocker]
     }))
   },
 

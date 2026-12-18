@@ -5,11 +5,12 @@ import { ConfirmDialog } from './confirm-dialog'
 interface Confirmation {
   owner: symbol
   message: string
+  description?: string
   resolve: (confirmed: boolean) => void
   returnFocus: HTMLElement | null
 }
 interface ConfirmationContextValue {
-  request: (owner: symbol, message: string) => Promise<boolean>
+  request: (owner: symbol, message: string, description?: string) => Promise<boolean>
   cancel: (owner: symbol) => void
 }
 const ConfirmationContext = createContext<ConfirmationContextValue | null>(null)
@@ -26,11 +27,11 @@ export function ConfirmationProvider({ children }: { children: ReactNode }) {
     setOpen(false)
     current?.resolve(confirmed)
   }, [])
-  const request = useCallback((owner: symbol, message: string) => {
+  const request = useCallback((owner: symbol, message: string, description?: string) => {
     // A modal already owns input; never replace its unresolved action.
     if (pending.current) return Promise.resolve(false)
     return new Promise<boolean>(resolve => {
-      const next = { owner, message, resolve, returnFocus: document.activeElement instanceof HTMLElement ? document.activeElement : null }
+      const next = { owner, message, description, resolve, returnFocus: document.activeElement instanceof HTMLElement ? document.activeElement : null }
       pending.current = next
       setDialog(next)
       setOpen(true)
@@ -45,7 +46,7 @@ export function ConfirmationProvider({ children }: { children: ReactNode }) {
 
   return <ConfirmationContext.Provider value={context}>
     {children}
-    <ConfirmDialog open={open} title={dialog?.message} destructive
+    <ConfirmDialog open={open} title={dialog?.message} description={dialog?.description} destructive
       onOpenChange={next => { if (!next) finish(false) }} onConfirm={() => finish(true)}
       onCloseAutoFocus={event => {
         event.preventDefault()
@@ -55,8 +56,11 @@ export function ConfirmationProvider({ children }: { children: ReactNode }) {
   </ConfirmationContext.Provider>
 }
 
-/** A cancelled/unmounted owner must never execute the action that was awaiting confirmation. */
-export function useConfirm(active = true): (message: string) => Promise<boolean> {
+/**
+ * Asks `message`, with an optional line below it that spells out the effect.
+ * A cancelled/unmounted owner must never execute the action that was awaiting confirmation.
+ */
+export function useConfirm(active = true): (message: string, description?: string) => Promise<boolean> {
   const context = useContext(ConfirmationContext)
   if (!context) throw new Error('useConfirm requires ConfirmationProvider')
   const { request, cancel } = context
@@ -66,5 +70,5 @@ export function useConfirm(active = true): (message: string) => Promise<boolean>
     if (!active) cancel(id)
     return () => cancel(id)
   }, [active, cancel])
-  return useCallback((message: string) => active ? request(owner.current, message) : Promise.resolve(false), [active, request])
+  return useCallback((message: string, description?: string) => active ? request(owner.current, message, description) : Promise.resolve(false), [active, request])
 }

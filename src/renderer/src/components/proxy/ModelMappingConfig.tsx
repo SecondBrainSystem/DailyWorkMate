@@ -92,11 +92,7 @@ export function ModelMappingConfig({ onConfigChange }: ModelMappingConfigProps) 
 
   const AUTO_SELECT_VALUE = 'auto'
 
-  const WILDCARD_EXAMPLES = [
-    { pattern: 'gpt-*', description: t('proxy.wildcardMappingDesc') },
-    { pattern: '*-turbo', description: t('proxy.wildcardMappingDesc') },
-    { pattern: 'claude-*-latest', description: t('proxy.wildcardMappingDesc') },
-  ]
+  const WILDCARD_EXAMPLES = ['gpt-*', '*-turbo', 'claude-*-latest']
 
   useEffect(() => {
     void loadTargets()
@@ -165,7 +161,7 @@ export function ModelMappingConfig({ onConfigChange }: ModelMappingConfigProps) 
     m.actualModel.toLowerCase().includes(searchQuery.toLowerCase())
   )
 
-  const handleOpenDialog = (mapping?: ModelMapping) => {
+  const handleOpenDialog = (mapping?: ModelMapping, requestModel = '') => {
     if (mapping && DEFAULT_MODEL_MAPPING_KEYS.has(mapping.requestModel)) {
       return
     }
@@ -181,7 +177,7 @@ export function ModelMappingConfig({ onConfigChange }: ModelMappingConfigProps) 
     } else {
       setEditingMapping(null)
       setFormData({
-        requestModel: '',
+        requestModel,
         actualModel: '',
         preferredProviderId: '',
         preferredAccountId: '',
@@ -356,9 +352,10 @@ export function ModelMappingConfig({ onConfigChange }: ModelMappingConfigProps) 
     )
   }, [providers])
 
+  // With automatic routing no provider is chosen, so the first option of that name stands for the model.
   const selectedModelOptionValue = selectedProviderId && formData.actualModel
     ? createModelOptionValue(selectedProviderId, formData.actualModel)
-    : ''
+    : modelOptions.find(option => option.label === formData.actualModel)?.value ?? ''
 
   const modelMatchedProviders = useMemo(() => {
     if (!formData.actualModel.trim()) {
@@ -467,7 +464,7 @@ export function ModelMappingConfig({ onConfigChange }: ModelMappingConfigProps) 
               className="pl-9"
             />
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button variant="outline" onClick={() => setIsRestoreDialogOpen(true)}>
               <RotateCcw className="h-4 w-4 mr-2" />
               {t('proxy.restoreDefaults')}
@@ -587,15 +584,16 @@ export function ModelMappingConfig({ onConfigChange }: ModelMappingConfigProps) 
               {t('proxy.wildcardMappingDesc')}
             </p>
             <div className="flex flex-wrap gap-2 mt-2">
-              {WILDCARD_EXAMPLES.map((example) => (
-                <code
-                  key={example.pattern}
-                  className="cursor-pointer rounded-md border bg-card px-2 py-1 font-mono text-xs hover:border-primary/40"
-                  title={example.description}
-                  onClick={() => setFormData(prev => ({ ...prev, requestModel: example.pattern }))}
+              {WILDCARD_EXAMPLES.map((pattern) => (
+                <button
+                  key={pattern}
+                  type="button"
+                  className="rounded-md border bg-card px-2 py-1 font-mono text-xs transition-colors hover:border-primary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+                  title={t('proxy.addMapping')}
+                  onClick={() => handleOpenDialog(undefined, pattern)}
                 >
-                  {example.pattern}
-                </code>
+                  {pattern}
+                </button>
               ))}
             </div>
           </div>
@@ -638,10 +636,12 @@ export function ModelMappingConfig({ onConfigChange }: ModelMappingConfigProps) 
             <div className="space-y-2">
               <Label htmlFor="actualModel">{t('proxy.actualModel')}</Label>
               <Combobox
+                id="actualModel"
                 options={modelOptions}
                 value={selectedModelOptionValue}
                 onChange={handleModelChange}
                 placeholder={t('proxy.selectModel')}
+                fallbackLabel={formData.actualModel}
                 emptyText={t('proxy.noModelFound')}
               />
               <p className="text-xs text-muted-foreground">
@@ -700,7 +700,7 @@ export function ModelMappingConfig({ onConfigChange }: ModelMappingConfigProps) 
               {t('common.cancel')}
             </Button>
             <Button onClick={handleSaveMapping}>
-              {editingMapping ? t('providers.updateSuccess') : t('common.add')}
+              {editingMapping ? t('common.save') : t('common.add')}
             </Button>
           </DialogFooter>
         </DialogContent>

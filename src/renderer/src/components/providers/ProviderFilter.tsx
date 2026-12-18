@@ -94,8 +94,8 @@ export function ProviderFilter({
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-col gap-2 lg:flex-row lg:items-center">
-        <div className="relative min-w-0 flex-1">
+      <div className="flex flex-col gap-2 lg:flex-row lg:flex-wrap lg:items-center">
+        <div className="relative min-w-[12rem] flex-1">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
           <Input
             placeholder={t('providers.searchProviders')}
@@ -122,7 +122,7 @@ export function ProviderFilter({
           <Select value={typeFilter} onValueChange={(v) => onTypeFilterChange(v as FilterType)}>
             <SelectTrigger className="w-[11rem]" aria-label={t('providers.providerType')}>
               <Filter className="h-4 w-4 shrink-0 text-muted-foreground" />
-              <span className="min-w-0 flex-1 truncate text-left"><SelectValue /></span>
+              <span className="flex-1"><SelectValue /></span>
             </SelectTrigger>
             <SelectContent>
               {typeFilterOptions.map((option) => (

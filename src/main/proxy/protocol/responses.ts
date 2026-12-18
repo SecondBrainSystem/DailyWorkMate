@@ -470,6 +470,8 @@ export function responsesRequestToChat(body: unknown): ChatCompletionRequest {
     model: body.model,
     messages,
     ...(body.stream !== undefined ? { stream: body.stream } : {}),
+    // Many upstreams report streamed usage only on request; response.completed always carries it.
+    ...(body.stream === true ? { stream_options: { include_usage: true } } : {}),
     ...(temperature !== undefined ? { temperature } : {}),
     ...(topP !== undefined ? { top_p: topP } : {}),
     ...(maxOutputTokens !== undefined ? { max_tokens: maxOutputTokens } : {}),

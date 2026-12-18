@@ -76,6 +76,22 @@ test('saved terminals and folder edits do not start a host before the Terminal v
   assert.deepEqual(host.actions, [], 'no host command or shell startup is needed')
   assert.equal(await readFile(file, 'utf8'), saved, 'deferred restoration preserves the saved tabs')
 
+  // Continuing the last tasks is the one reason to start it: the option is on and a tab really has a task.
+  const write = (preferences, sessions) => writeFile(file, JSON.stringify({ version: 1, preferences: { restoreOnStartup: true, keepRunningOnExit: false, ...preferences }, sessions }))
+  const task = { program: 'claude' }
+  await write({ resumeTasks: true }, [{ session: {}, resume: true }])
+  assert.equal(await manager.neededAtStartup(), false)
+  await write({ resumeTasks: true }, [{ session: {}, resume: false, task }])
+  assert.equal(await manager.neededAtStartup(), false, 'a closed shell has no task to continue')
+  await write({}, [{ session: {}, resume: true, task }])
+  assert.equal(await manager.neededAtStartup(), false)
+  await write({ resumeTasks: true, restoreOnStartup: false }, [{ session: {}, resume: true, task }])
+  assert.equal(await manager.neededAtStartup(), false)
+  await write({ resumeTasks: true }, [null, { session: {}, resume: true, task }])
+  assert.equal(await manager.neededAtStartup(), true)
+  await writeFile(file, '{')
+  assert.equal(await manager.neededAtStartup(), false)
+
   const running = await fakeHost(t)
   const attached = client(running.home)
   assert.equal(await attached.neededAtStartup(), true, 'an existing host is still rejoined')

@@ -114,3 +114,38 @@ test('generated call IDs stay stable between emitted chunks and final state', ()
   assert.equal(emittedId, 'call_0')
   assert.deepEqual(parser.flush(baseChunk), [])
 })
+
+const contentOf = (chunks: any[]) => chunks.map((chunk) => chunk.choices[0].delta.content ?? '').join('')
+const call = '<tool_calls><invoke name="default_api:read_file"><parameter name="filePath">/tmp/a</parameter></invoke></tool_calls>'
+
+test('text held for a possible marker is released as soon as the marker is ruled out', () => {
+  for (const [protocol, marker] of [['managed_xml', '<'], ['managed_bracket', '[']] as const) {
+    const parser = new ToolStreamParser(plan(protocol))
+    assert.equal(contentOf(parser.push(`Sizes: a ${marker}`, baseChunk)), 'Sizes: a ')
+    assert.equal(parser.isBuffering(), true)
+    assert.equal(contentOf(parser.push(' b. ', baseChunk)), `${marker} b. `)
+    assert.equal(parser.isBuffering(), false)
+    assert.equal(contentOf(parser.push('Next.', baseChunk)), 'Next.')
+  }
+})
+
+test('text between a ruled-out marker and a tool call is not lost, at any chunk size', () => {
+  const text = 'Sizes: a < b, <tool> and <tool_. I will now write the file. '
+  for (let size = 1; size <= 20; size += 1) {
+    const parser = new ToolStreamParser(plan('managed_xml'))
+    const chunks: any[] = []
+    for (let index = 0; index < (text + call).length; index += size) chunks.push(...parser.push((text + call).slice(index, index + size), baseChunk))
+    chunks.push(...parser.flush(baseChunk))
+    assert.equal(contentOf(chunks), text, `chunk size ${size}`)
+    const calls = chunks.flatMap((chunk) => chunk.choices[0].delta.tool_calls ?? [])
+    assert.deepEqual(calls.map((item) => JSON.parse(item.function.arguments)), [{ filePath: '/tmp/a' }], `chunk size ${size}`)
+  }
+})
+
+test('tags quoted in an unfinished call are not run while the call is still streaming', () => {
+  const parser = new ToolStreamParser(plan('managed_xml'))
+  const open = '<|DAILYWORKMATE|tool_calls><|DAILYWORKMATE|invoke name="default_api:read_file"><|DAILYWORKMATE|parameter name="filePath"><![CDATA['
+  assert.deepEqual(parser.push(`${open}${call}`, baseChunk), [])
+  const chunks = parser.push(']]></|DAILYWORKMATE|parameter></|DAILYWORKMATE|invoke></|DAILYWORKMATE|tool_calls>', baseChunk)
+  assert.deepEqual(chunks.map((chunk) => JSON.parse(chunk.choices[0].delta.tool_calls[0].function.arguments)), [{ filePath: call }])
+})

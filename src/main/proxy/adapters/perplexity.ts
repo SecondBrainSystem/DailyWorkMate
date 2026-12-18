@@ -3,6 +3,7 @@ import { net } from 'electron'
 import { Readable } from 'stream'
 import { Account, Provider } from '../../store/types'
 import { parseStoredCookies } from './storedCookies'
+import { messageText } from './messageText'
 
 const PERPLEXITY_URL = 'https://www.perplexity.ai'
 const QUERY_ENDPOINT = `${PERPLEXITY_URL}/rest/sse/perplexity_ask`
@@ -67,22 +68,8 @@ function uuid(): string {
 }
 
 function extractQuery(messages: PerplexityMessage[]): string {
-  // First, extract system prompt if present
-  let systemPrompt = ''
-  for (const msg of messages) {
-    if (msg.role === 'system') {
-      const content = msg.content
-      if (typeof content === 'string') {
-        systemPrompt = content
-      } else if (Array.isArray(content)) {
-        const texts = content
-          .filter((item: any) => item.type === 'text')
-          .map((item: any) => item.text)
-        systemPrompt = texts.join('\n')
-      }
-      break
-    }
-  }
+  // The tool prompt may be a system message of its own, so every one of them counts.
+  const systemPrompt = messages.filter(msg => msg.role === 'system').map(msg => messageText(msg.content)).filter(Boolean).join('\n\n')
 
   // Build conversation history from all non-system messages
   const conversationParts: string[] = []

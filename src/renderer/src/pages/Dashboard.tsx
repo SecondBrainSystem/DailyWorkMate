@@ -39,7 +39,7 @@ export function Dashboard() {
         </button>
       } />
       <div className="usage-toolbar">
-        <div className="usage-period-label"><span>TOKEN MONITOR</span><time>{summary.days[0]?.date} — {summary.days.at(-1)?.date}</time></div>
+        <div className="usage-period-label"><span>{t('monitor.tokenMonitor')}</span><time>{summary.days[0]?.date} — {summary.days.at(-1)?.date}</time></div>
         <div className="usage-toolbar-controls">
         <div className="usage-live" data-stale={!!error || !snapshot}><span className="usage-live-dot" />
           <strong>{error ? t('monitor.stale') : !snapshot ? t(isLoading ? 'common.loading' : 'monitor.waiting') : t('monitor.live')}</strong>
@@ -57,7 +57,7 @@ export function Dashboard() {
       <div className="usage-overview">
         <section className="usage-hero" aria-label={t('dashboard.totalTokens')}>
           <div className="usage-hero-label"><Zap size={15} />{t(summary.complete ? 'monitor.consumption' : 'monitor.knownConsumption')}</div>
-          <div className="usage-total-line"><div className="usage-total" data-token-total={summary.totalTokens} title={summary.totalTokens.toLocaleString(i18n.language)}>{summary.availableDays ? format(summary.totalTokens) : '—'}</div><span>tokens</span></div>
+          <div className="usage-total-line"><div className="usage-total" data-token-total={summary.totalTokens} title={summary.totalTokens.toLocaleString(i18n.language)}>{summary.availableDays ? format(summary.totalTokens) : '—'}</div><span>{t('monitor.tokenUnit')}</span></div>
           <div className="usage-comparison">
             {!summary.canCompare ? <span>{t('monitor.comparisonUnavailable')}</span> : <>
               {trend !== null ? <span className="usage-change"><TrendIcon size={14} />{Math.abs(trend).toFixed(1)}%</span> : <span className="usage-change">{t(summary.totalTokens ? 'monitor.newActivity' : 'monitor.noActivity')}</span>}
@@ -84,7 +84,7 @@ export function Dashboard() {
       <div className="usage-bottom-grid">
         <div className="usage-history-column">
           <UsageHeatmap days={history} />
-          <div className="usage-peak"><span>{t(summary.complete ? 'monitor.peak' : 'monitor.knownPeak')}</span><strong>{summary.peak ? format(summary.peak.tokens) + ' tokens' : '—'}</strong><span>{summary.peak ? usageDate(summary.peak.date, i18n.language) : ''}</span></div>
+          <div className="usage-peak"><span>{t(summary.complete ? 'monitor.peak' : 'monitor.knownPeak')}</span><strong>{summary.peak ? format(summary.peak.tokens) + ' ' + t('monitor.tokenUnit') : '—'}</strong><span>{summary.peak ? usageDate(summary.peak.date, i18n.language) : ''}</span></div>
         </div>
         <div className="usage-recent">
           {activityError && <p className="usage-notice" role="alert">{t('monitor.logsFailed')} {activityError}</p>}

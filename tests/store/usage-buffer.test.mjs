@@ -7,7 +7,7 @@ import { build } from 'esbuild'
 import { localDateKey } from '../../src/shared/localDate.ts'
 
 const output = path.resolve('tmp/qa/usage-buffer.mjs')
-let module, disk, writes, store, statsFile, statsStorage
+let module, disk, writes, store, statsFile, statsStorage, blocked
 // statistics.json: records each save like the data.json writes.
 const attachStatistics = value => { statsFile = value && structuredClone(value); module.storeManager.attachStatistics(statsStorage) }
 before(async () => {
@@ -33,6 +33,7 @@ after(() => rm(output, { force: true }))
 const encrypted = value => Buffer.from('enc:' + value).toString('base64')
 beforeEach(() => {
   writes = []
+  blocked = false
   disk = {
     config: { ...module.DEFAULT_CONFIG },
     providers: [{ id: 'p', name: 'P', type: 'custom', enabled: true, apiEndpoint: 'http://x', headers: {}, supportedModels: ['m'], createdAt: 1, updatedAt: 1 }],
@@ -42,7 +43,7 @@ beforeEach(() => {
   // A persistent store that records every full rewrite, like the encrypted electron-store file.
   const persistent = {
     get store() { return structuredClone(disk) },
-    set store(value) { writes.push(Object.keys(value)); disk = structuredClone(value) },
+    set store(value) { if (blocked) throw new Error('EPERM: data.json is in use'); writes.push(Object.keys(value)); disk = structuredClone(value) },
     set(key, value) { writes.push([key]); disk = { ...disk, [key]: structuredClone(value) } },
     delete(key) { const { [key]: _removed, ...rest } = disk; disk = rest },
     clear() { disk = {} },
@@ -53,6 +54,8 @@ beforeEach(() => {
   module.storeManager.isInitialized = true
   module.storeManager.pendingAccountUsage = new Map()
   module.storeManager.decryptedValues = new Map()
+  // Memoized by store version, which starts again with every new store here.
+  module.storeManager.configMemo = undefined
   statsStorage = { load: () => statsFile && structuredClone(statsFile), save: value => { writes.push(['statistics.json']); statsFile = structuredClone(value) } }
   attachStatistics(undefined)
   writes = []
@@ -79,6 +82,38 @@ test('per-request counters stay in memory, are visible to readers, and reach dis
   assert.equal(statsFile.totalRequests, 20)
   assert.equal(statsFile.totalTokens, 100)
   assert.equal(module.storeManager.getAccountById('a').requestCount, 22, 'flushed counters are not applied twice')
+})
+
+test('usage counted while data.json cannot be written is kept, saved later, and never ends the application', async t => {
+  store.set('config', { ...module.DEFAULT_CONFIG, apiKeys: [{ id: 'k', name: 'k', key: 'secret', enabled: true, createdAt: 1, usageCount: 5 }] })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  blocked = true
+  module.storeManager.recordApiKeyUsage('k')
+  module.storeManager.recordAccountUsage('a')
+  module.storeManager.recordRequestInStats(true, 10, 'm', 'p', 'a')
+  assert.doesNotThrow(() => t.mock.timers.tick(2000), 'an exception from a timer would close the application')
+  assert.throws(() => module.storeManager.flushPendingWrites(), /data\.json is in use/)
+  assert.equal(statsFile.totalRequests, 1, 'other files are still saved when the application exits')
+  assert.equal(module.storeManager.getConfig().apiKeys[0].usageCount, 6)
+  assert.equal(module.storeManager.getAccountById('a').requestCount, 3)
+  assert.throws(() => module.storeManager.updateConfig({ theme: 'dark' }), /data\.json is in use/)
+
+  blocked = false
+  module.storeManager.recordApiKeyUsage('k')
+  module.storeManager.flushPendingWrites()
+  assert.equal(disk.config.apiKeys[0].usageCount, 7)
+  assert.equal(disk.accounts[0].requestCount, 3)
+})
+
+test('a blocked write at the change of day does not fail the request being counted', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 5, 1, 23, 59, 59) })
+  module.storeManager.recordAccountUsage('a')
+  blocked = true
+  t.mock.timers.setTime(new Date(2026, 5, 2, 0, 0, 1).getTime())
+  assert.doesNotThrow(() => module.storeManager.recordAccountUsage('a'))
+  blocked = false
+  module.storeManager.flushUsage()
+  assert.equal(disk.accounts[0].requestCount, 4)
 })
 
 test('an explicit account update materializes buffered usage first instead of losing or doubling it', () => {

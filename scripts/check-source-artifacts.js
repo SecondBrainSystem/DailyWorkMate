@@ -43,7 +43,8 @@ function shouldSkipDirectory(root, directory) {
   if (!relative || relative === '.') {
     return false
   }
-  return SKIP_DIRS.has(relative) || relative.split('/').some(part => SKIP_DIRS.has(part))
+  // ref/ holds read-only copies of other projects, which are never built here.
+  return relative === 'ref' || SKIP_DIRS.has(relative) || relative.split('/').some(part => SKIP_DIRS.has(part))
 }
 
 function walkDirectory(root, directory, artifacts) {

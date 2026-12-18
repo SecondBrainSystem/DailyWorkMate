@@ -57,6 +57,7 @@ export class TerminalRegistry {
   hostEvent(event: TerminalHostEvent) {
     if (event.type === 'input') { this.emit(event); return }
     if (event.type === 'sessions') { this.scheduleRefresh(); return }
+    if (event.type === 'ssh') return
     const known = this.known.get(event.id)
     if (!known) { this.scheduleRefresh(); return }
     this.update({ ...known, ...event.info })

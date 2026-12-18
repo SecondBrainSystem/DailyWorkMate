@@ -13,11 +13,11 @@ before(async () => {
   globalThis.window = { localStorage: globalThis.localStorage }
   await mkdir(path.dirname(output), { recursive: true })
   await build({
-    stdin: { contents: "export { useProxyStore } from './src/renderer/src/stores/proxyStore.ts'; export { useSettingsStore, syncThemeAcrossWindows, themeFromPersistedSettings } from './src/renderer/src/stores/settingsStore.ts'; export { DEFAULT_CONFIG } from './src/main/store/types.ts'", resolveDir: process.cwd() },
+    stdin: { contents: "export { useProxyStore } from './src/renderer/src/stores/proxyStore.ts'; export { useSettingsStore, syncThemeAcrossWindows, syncThemeToMain, themeFromPersistedSettings } from './src/renderer/src/stores/settingsStore.ts'; export { DEFAULT_CONFIG } from './src/main/store/types.ts'", resolveDir: process.cwd() },
     outfile: output, bundle: true, platform: 'node', format: 'esm', packages: 'external',
     plugins: [{ name: 'isolate-ui', setup(builder) {
       builder.onResolve({ filter: /^@\/(i18n|hooks\/use-toast)$/ }, args => ({ path: args.path, namespace: 'qa' }))
-      builder.onLoad({ filter: /.*/, namespace: 'qa' }, () => ({ contents: "export default { changeLanguage: async () => {}, t: value => value }; export const toast = () => {}" }))
+      builder.onLoad({ filter: /.*/, namespace: 'qa' }, () => ({ contents: "export default { changeLanguage: async value => { globalThis.qaLanguage = value }, t: value => value }; export const toast = () => {}" }))
     } }],
   })
   module = await import(pathToFileURL(output))
@@ -122,4 +122,47 @@ test('a theme picked in the tray window is adopted live by the main window witho
   stop()
   assert.equal(listeners.has('storage'), false)
   assert.equal(module.themeFromPersistedSettings(null), undefined)
+})
+
+test('a language picked in the main window reaches the tray without putting back its older settings', () => {
+  const listeners = new Map()
+  const stop = module.syncThemeAcrossWindows({ addEventListener: (type, listener) => listeners.set(type, listener), removeEventListener: type => listeners.delete(type) })
+  module.useSettingsStore.setState({ theme: 'light', language: 'zh-CN', sidebarCollapsed: false })
+  const written = JSON.stringify({ state: { theme: 'light', language: 'en-US', sidebarCollapsed: true }, version: 0 })
+  globalThis.qaLanguage = undefined
+  listeners.get('storage')({ key: 'dailyworkmate-settings', newValue: written, storageArea: globalThis.localStorage })
+  assert.equal(module.useSettingsStore.getState().language, 'en-US')
+  assert.equal(globalThis.qaLanguage, 'en-US')
+  assert.equal(values.get('dailyworkmate-settings'), written)
+  listeners.get('storage')({ key: 'dailyworkmate-settings', newValue: JSON.stringify({ state: { language: 'xx' } }), storageArea: globalThis.localStorage })
+  assert.equal(module.useSettingsStore.getState().language, 'en-US')
+  stop(); delete globalThis.qaLanguage
+})
+
+test('the theme is copied to the main process only when it differs there', async () => {
+  module.useSettingsStore.setState({ theme: 'dark' })
+  await module.syncThemeToMain()
+  await module.syncThemeToMain()
+  assert.deepEqual(writes, [{ theme: 'dark' }])
+  // Quick toggles are queued and read the theme when their turn comes, so they end on the last choice.
+  module.useSettingsStore.setState({ theme: 'light' }); const first = module.syncThemeToMain()
+  module.useSettingsStore.setState({ theme: 'dark' }); await Promise.all([first, module.syncThemeToMain()])
+  assert.equal(config.theme, 'dark')
+})
+
+test('a missing bridge or a failed call leaves the theme as chosen', async () => {
+  module.useSettingsStore.setState({ theme: 'dark' })
+  fail = true
+  await module.syncThemeToMain()
+  delete globalThis.window.electronAPI
+  await module.syncThemeToMain()
+  assert.equal(module.useSettingsStore.getState().theme, 'dark')
+})
+
+test('a theme in an imported configuration is shown and not written back', async () => {
+  module.useSettingsStore.setState({ theme: 'light' })
+  assert.equal(await module.useSettingsStore.getState().updateConfig({ theme: 'dark' }), true)
+  assert.equal(module.useSettingsStore.getState().theme, 'dark')
+  await module.syncThemeToMain()
+  assert.deepEqual(writes, [{ theme: 'dark' }])
 })

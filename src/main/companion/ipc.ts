@@ -12,6 +12,10 @@ import { shouldCloseWorkTerminalsForNavigation } from './terminalLifecycle'
 import { TerminalClient } from '../terminal/client'
 import type { TerminalHostEvent } from '../terminal/host'
 import { registerSupervisorHandlers } from '../supervisor/ipc'
+import { createSshStore, registerSshHandlers } from '../ssh/ipc'
+import { registerOrchestrationHandlers } from '../agents/ipc'
+import type { SshRun } from '../agents/workspaceTools'
+import { listRemoteWorkspace, readRemoteWorkspace } from './remoteWorkspaces'
 import { managedRuntimeExecutable } from './runtimeUpdates'
 import { startReapingStaleProcesses } from './processRegistry'
 import { OpenCodeRuntimeUpdates } from './runtimeUpdates'
@@ -62,7 +66,8 @@ export function registerCompanionHandlers(window: BrowserWindow) {
   let activeEngine: AgentEngine = 'opencode'
   // Host events reach the terminal supervisor once it exists (it needs the Work tab services created below).
   let hostEvents: (event: TerminalHostEvent) => void = () => {}
-  terminalManager = new TerminalClient({ home: path.join(storage.home, 'data', 'terminal'), onEvent: event => hostEvents(event),
+  const sshStore = createSshStore(storage.home)
+  terminalManager = new TerminalClient({ home: path.join(storage.home, 'data', 'terminal'), onEvent: event => { if (event.type === 'ssh') ssh.hostEvent(event.event); else hostEvents(event) },
     entry: path.join(app.getAppPath(), 'out', 'main', 'terminalHost.js'),
     helper: app.isPackaged ? path.join(process.resourcesPath, 'companion-terminal', 'companion-pty-host.cjs') : path.join(app.getAppPath(), 'scripts', 'companion-pty-host.cjs'),
     ptyModule: app.isPackaged ? path.join(process.resourcesPath, 'companion-terminal', 'node-pty') : path.join(app.getAppPath(), 'node_modules', 'node-pty'),
@@ -76,11 +81,14 @@ export function registerCompanionHandlers(window: BrowserWindow) {
           return { model, error: message }
         }
       }))
-      return { workspaces: saved.workspaces, groups: saved.groups, persona: saved.settings.persona, executable: managedRuntimeExecutable(storage.home) || bundledExecutable,
+      return { workspaces: saved.workspaces, groups: saved.groups, persona: saved.settings.persona, sshHosts: await ssh.contextHosts(), executable: managedRuntimeExecutable(storage.home) || bundledExecutable,
         modelConnections: Object.fromEntries(connections.flatMap(result => result.connection ? [[result.model, result.connection]] : [])),
         modelConnectionErrors: Object.fromEntries(connections.flatMap(result => result.error ? [[result.model, result.error]] : [])) }
     } })
   const manager = terminalManager
+  const ssh = registerSshHandlers(window, manager, sshStore)
+  const sshRun: SshRun = (operation, args, timeout) => manager.ssh(operation, args, timeout)
+  const agents = registerOrchestrationHandlers(window, { home: storage.home, workspaces: () => storage.get(), hosts: () => sshStore.list(), ssh: sshRun })
   const baseTerminalOperations = manager.api(async () => {
     const selected = await withWindowInputFocus(window, () => dialog.showOpenDialog(window, { properties: ['openDirectory'] }))
     return selected.canceled ? null : selected.filePaths[0] || null
@@ -90,6 +98,7 @@ export function registerCompanionHandlers(window: BrowserWindow) {
     if (checked.kind === 'opencode') {
       if (installing) throw new Error('OpenCode is updating; try again shortly')
     }
+    if (checked.kind === 'ssh') void ssh.used(checked.profile)
     return baseTerminalOperations.create(checked)
   } }
   for (const [operation, channel] of Object.entries(IpcChannels.TERMINAL)) {
@@ -115,7 +124,7 @@ export function registerCompanionHandlers(window: BrowserWindow) {
   terminalTools = brain.terminalTools
   activateTerminalTurn = brain.activateTurn
   const refreshAccess = async () => { await terminal.refreshAccess(); await claudeTerminal.refreshAccess() }
-  resetCompanionData = async () => { await terminal.close(); await claudeTerminal.close(); await claudeAgent.stop(); const state = await manager.synchronize(); for (const session of state.sessions) await manager.command('close', { id: session.id }); await manager.command('preferences', { preferences: { ...state.preferences, restoreOnStartup: false, keepRunningOnExit: false } }); await manager.detach(); await storage.reset() }
+  resetCompanionData = async () => { await agents.reset(); await terminal.close(); await claudeTerminal.close(); await claudeAgent.stop(); await agent.dispose(); const state = await manager.synchronize(); for (const session of state.sessions) await manager.command('close', { id: session.id }); await manager.command('preferences', { preferences: { ...state.preferences, restoreOnStartup: false, keepRunningOnExit: false } }); await manager.detach(); await storage.reset(); sshStore.forget() }
   window.webContents.on('render-process-gone', () => { void terminal.close(); void claudeTerminal.close() })
   window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
     if (shouldCloseWorkTerminalsForNavigation(isInPlace, isMainFrame)) { void terminal.close(); void claudeTerminal.close() }
@@ -206,6 +215,13 @@ export function registerCompanionHandlers(window: BrowserWindow) {
       if (!result.canceled && result.filePaths[0]) { await storage.addWorkspace(result.filePaths[0]); await refreshAccess(); await manager.synchronizeIfConnected() }
       return snapshot(false)
     },
+    addRemoteWorkspace: async input => {
+      if (!input || typeof input !== 'object' || typeof input.writable !== 'boolean') throw new Error('Invalid remote workspace')
+      const found = await sshRun<{ path: string; directory: boolean }>('describePath', [input.hostId, boundedText(input.path, 'remote path', 4096, true)])
+      if (!found.directory) throw new Error('请选择服务器上的文件夹。 / Choose a folder on the server.')
+      await storage.addRemoteWorkspace(input, found.path)
+      return snapshot(false)
+    },
     inspectFolders: paths => storage.inspectFolders(paths),
     importWorkspaces: async input => { await storage.importWorkspaces(input); await refreshAccess(); await manager.synchronizeIfConnected(); return snapshot(false) },
     openWorkspace: async (id, relativePath = '') => openLocalDirectory(await resolveWorkspacePath(await storage.grant(id), relativePath), directory => shell.openPath(directory)),
@@ -220,8 +236,14 @@ export function registerCompanionHandlers(window: BrowserWindow) {
     updateWorkspace: async (id: string, writable: boolean | null) => { await storage.updateWorkspace(id, writable); await refreshAccess(); await manager.synchronizeIfConnected(); return snapshot(false) },
     saveWorkspaceGroup: async input => { await storage.saveWorkspaceGroup(input); await refreshAccess(); await manager.synchronizeIfConnected(); return snapshot(false) },
     deleteWorkspaceGroup: async id => { await storage.deleteWorkspaceGroup(id); await refreshAccess(); await manager.synchronizeIfConnected(); return snapshot(false) },
-    listFiles: async (id: string, relativePath: string) => listWorkspaceFiles(await storage.grant(id), relativePath),
-    readFile: async (id: string, relativePath: string) => readWorkspaceFile(await storage.grant(id), relativePath),
+    listFiles: async (id: string, relativePath: string) => {
+      const remote = await storage.remoteWorkspace(id)
+      return remote ? listRemoteWorkspace(remote, relativePath, sshRun) : listWorkspaceFiles(await storage.grant(id), relativePath)
+    },
+    readFile: async (id: string, relativePath: string) => {
+      const remote = await storage.remoteWorkspace(id)
+      return remote ? readRemoteWorkspace(remote, relativePath, sshRun) : readWorkspaceFile(await storage.grant(id), relativePath)
+    },
     readTodo: async (id, relativePath) => readTodo(await storage.grant(id), relativePath),
     setTodoTask: async (id, relativePath, change) => setTodoTask(await storage.grant(id), relativePath, change),
     editTodoTask: async (id, relativePath, change) => editTodoTask(await storage.grant(id), relativePath, change),
@@ -278,7 +300,7 @@ export function registerCompanionHandlers(window: BrowserWindow) {
   // Runs once the quit is committed (or the window is gone); every step runs even if another fails.
   const cleanup = () => cleaning ||= (async () => {
     const results = await Promise.allSettled([(async () => stopUpdates())(), (async () => { removeRecognitionHandlers(); speech.dispose() })(), (async () => brain.dispose())(),
-      terminal.close(), claudeTerminal.close(), claudeAgent.stop(), manager.detach(), closeAllTerminalProcesses()])
+      terminal.close(), claudeTerminal.close(), claudeAgent.stop(), agents.close().then(() => manager.detach()), closeAllTerminalProcesses()])
     const failures = results.filter(result => result.status === 'rejected')
     if (failures.length) throw new AggregateError(failures.map(result => result.reason), 'Unable to stop all companion processes')
   })().catch(error => { cleaning = undefined; throw error })

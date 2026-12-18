@@ -1,5 +1,5 @@
 import { useEffect, ReactNode } from 'react'
-import { syncThemeAcrossWindows, useSettingsStore } from '@/stores/settingsStore'
+import { syncThemeAcrossWindows, syncThemeToMain, useSettingsStore } from '@/stores/settingsStore'
 
 interface ThemeProviderProps {
   children: ReactNode
@@ -9,6 +9,8 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
   const theme = useSettingsStore((state) => state.theme)
 
   useEffect(() => syncThemeAcrossWindows(), [])
+
+  useEffect(() => { void syncThemeToMain() }, [theme])
 
   useEffect(() => {
     const root = window.document.documentElement

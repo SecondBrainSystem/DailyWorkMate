@@ -87,13 +87,15 @@ export interface ActivityTracker {
 export function trackActivity(terminal: Pick<Terminal, 'rows' | 'buffer' | 'modes' | 'onTitleChange'> & Partial<Pick<Terminal, 'parser'>>, options: {
   onChange: (state: ActivityState) => void
   /** Shell panes report prompts and treat Enter as starting a command; direct TUIs (Work tabs) do not. */
-  shellPrompts: boolean
+  shellPrompts: boolean | (() => boolean)
   /** Replayed history must not count as new activity. */
   ignore?: () => boolean
   /** startDelay: a command must run this long before it shows; also lets a starting TUI identify itself. */
   startDelay?: number; settleDelay?: number; scanInterval?: number; quietDelay?: number; echoWindow?: number
 }): ActivityTracker {
-  const { onChange, shellPrompts, ignore = () => false, startDelay = 2000, settleDelay = 1200, scanInterval = 300, quietDelay = 4000, echoWindow = 500 } = options
+  const { onChange, ignore = () => false, startDelay = 2000, settleDelay = 1200, scanInterval = 300, quietDelay = 4000, echoWindow = 500 } = options
+  // Asked each time: whether a remote shell marks its prompts is known only once it runs.
+  const shellPrompts = () => typeof options.shellPrompts === 'function' ? options.shellPrompts() : options.shellPrompts
   let state: ActivityState = 'idle', disposed = false
   // command: a shell command is running; started: it has run for startDelay. reason: why "working" is shown.
   let command = false, started = false, reason: 'command' | 'agent' | undefined
@@ -108,7 +110,7 @@ export function trackActivity(terminal: Pick<Terminal, 'rows' | 'buffer' | 'mode
   const set = (next: ActivityState) => { if (!disposed && next !== state) { state = next; onChange(next) } }
   // TUIs can temporarily disable paste mode / leave the alternate screen between redraws. Once
   // identified, they remain interactive until the next shell prompt, not a long-running shell command.
-  const interactive = () => interactiveKnown || !shellPrompts || terminal.modes.bracketedPasteMode || terminal.buffer.active.type === 'alternate' || titleKnown || hintKnown
+  const interactive = () => interactiveKnown || !shellPrompts() || terminal.modes.bracketedPasteMode || terminal.buffer.active.type === 'alternate' || titleKnown || hintKnown
   const busyOutput = () => { const now = Date.now(); outputs = outputs.filter(time => now - time < quietDelay); return submitted && outputs.length >= 2 }
   // Codex's composer is authoritative; Claude's title remains authoritative during tool-output gaps.
   const agentWorking = () => reported !== undefined ? reported === 'working' : (composerKnown ? hintWorking : titleKnown ? titleWorking || hintWorking : hintKnown ? hintWorking : busyOutput())
@@ -117,7 +119,7 @@ export function trackActivity(terminal: Pick<Terminal, 'rows' | 'buffer' | 'mode
     // Protocol transitions are applied by the OSC handler. Screen/title redraws must not resurrect
     // a completed turn, clear a blocked turn, or re-announce a result acknowledged by typing.
     if (reported !== undefined) return
-    const running = !shellPrompts || command || hintWorking
+    const running = !shellPrompts() || command || hintWorking
     if (running && interactive()) interactiveKnown = true
     const plain = running && !interactive()
     const working = plain ? started : running && agentWorking()
@@ -197,7 +199,7 @@ export function trackActivity(terminal: Pick<Terminal, 'rows' | 'buffer' | 'mode
       if (!data.includes('\r')) return
       atShellPrompt = false
       // Enter inside an interactive program submits a request; its output from now on may be work.
-      if (!shellPrompts || (command && interactive())) { submitted = true; outputs = []; return }
+      if (!shellPrompts() || (command && interactive())) { submitted = true; outputs = []; return }
       if (command) return
       reported = undefined
       command = true; started = false; clearTimeout(startTimer)

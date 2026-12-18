@@ -1,6 +1,11 @@
 import { useEffect, useRef } from 'react'
 import { useProvidersStore } from '@/stores/providersStore'
 
+/** The arrays already in the store when nothing changed, so a quiet refresh re-runs no effect that depends on them. */
+function keepUnchanged<T>(current: T, next: T): T {
+  return JSON.stringify(current) === JSON.stringify(next) ? current : next
+}
+
 /** Read local state only; never turn a refresh into a remote account check. */
 export function useProviderRefresh(onError: (error: unknown) => void) {
   const reportError = useRef(onError)
@@ -18,8 +23,9 @@ export function useProviderRefresh(onError: (error: unknown) => void) {
         ])
         if (!active) return
         lastError = ''
+        const current = useProvidersStore.getState()
         useProvidersStore.setState({
-          providers, accounts,
+          providers: keepUnchanged(current.providers, providers), accounts: keepUnchanged(current.accounts, accounts),
           providerStatuses: Object.fromEntries(providers.map(provider => [provider.id, provider.status || 'unknown'])),
           accountCounts: Object.fromEntries(providers.map(provider => [provider.id, {
             total: accounts.filter(account => account.providerId === provider.id).length,
