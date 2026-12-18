@@ -14,6 +14,9 @@ const resources = {
   },
 }
 
+// Fonts, hyphenation and screen readers pick their rules from the page language.
+i18n.on('languageChanged', language => { document.documentElement.lang = language })
+
 i18n
   .use(LanguageDetector)
   .use(initReactI18next)

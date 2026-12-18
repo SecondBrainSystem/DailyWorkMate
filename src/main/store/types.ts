@@ -534,6 +534,8 @@ export interface SystemPrompt {
 export interface ValidationResult {
   /** Whether valid */
   valid: boolean
+  /** The check itself failed (network, rate limit, server error), so it says nothing about the credentials */
+  inconclusive?: boolean
   /** Error message */
   error?: string
   /** Validation time */

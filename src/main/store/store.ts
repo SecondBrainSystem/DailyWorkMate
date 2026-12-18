@@ -139,13 +139,22 @@ export class StoreManager {
   recordApiKeyUsage(id: string) {
     const previous = this.keyUsage.get(id)
     this.keyUsage = new Map([...this.keyUsage, [id, { count: (previous?.count || 0) + 1, lastUsedAt: Date.now() }]])
-    if (!this.keyUsageTimer) { this.keyUsageTimer = setTimeout(() => this.flushApiKeyUsage(), 2000); this.keyUsageTimer.unref() }
+    if (!this.keyUsageTimer) {
+      this.keyUsageTimer = setTimeout(() => {
+        // Nothing catches an exception from a timer: one blocked write would end the whole application.
+        try { this.flushApiKeyUsage() } catch (error) {
+          console.error('[Store] Failed to save API key usage; it is kept in memory and saved again later:', error)
+        }
+      }, 2000)
+      this.keyUsageTimer.unref()
+    }
   }
   private flushApiKeyUsage() {
     clearTimeout(this.keyUsageTimer); this.keyUsageTimer = undefined
     if (!this.store || !this.keyUsage.size) return
-    const config = this.getConfig(); this.keyUsage = new Map()
-    this.store.set('config', config)
+    // Saved first: a failed write keeps the counters for the next flush.
+    this.store.set('config', this.getConfig())
+    this.keyUsage = new Map()
   }
 
   /** Store version for memoization; undefined for plain stores (tests) so nothing is memoized. */
@@ -204,21 +213,25 @@ export class StoreManager {
   flushUsage(): void {
     clearTimeout(this.usageTimer); this.usageTimer = undefined
     if (!this.store) return
-    if (this.pendingAccountUsage.size) {
-      const pending = this.pendingAccountUsage
-      this.pendingAccountUsage = new Map()
-      const now = Date.now()
-      const accounts = (this.store.get('accounts') as Account[] | undefined) || []
-      this.store.set('accounts', accounts.map(account => pending.has(account.id)
-        ? { ...this.applyPendingUsage(normalizeAccountDailyUsage(account, now), pending.get(account.id)), updatedAt: now }
-        : account))
-    }
-    if (this.statisticsDirty && this.statisticsStorage) {
-      const statistics = this.withoutExpiredDailyStats(this.statistics)
-      // Saved first: a failed write keeps the counters pending for the next flush.
-      if (this.saveStatistics(statistics)) {
-        this.statistics = statistics
-        this.statisticsDirty = false
+    // Saved first in both files: a failed write keeps the counters pending for the next flush.
+    try {
+      if (this.pendingAccountUsage.size) {
+        const pending = this.pendingAccountUsage
+        const now = Date.now()
+        const accounts = (this.store.get('accounts') as Account[] | undefined) || []
+        this.store.set('accounts', accounts.map(account => pending.has(account.id)
+          ? { ...this.applyPendingUsage(normalizeAccountDailyUsage(account, now), pending.get(account.id)), updatedAt: now }
+          : account))
+        this.pendingAccountUsage = new Map()
+      }
+    } finally {
+      // A blocked data.json must not cost statistics.json its counters.
+      if (this.statisticsDirty && this.statisticsStorage) {
+        const statistics = this.withoutExpiredDailyStats(this.statistics)
+        if (this.saveStatistics(statistics)) {
+          this.statistics = statistics
+          this.statisticsDirty = false
+        }
       }
     }
   }
@@ -336,7 +349,10 @@ export class StoreManager {
     const usageDate = accountUsageDate()
     const previous = this.pendingAccountUsage.get(accountId)
     // Counters for an earlier day must land on that day before today's start.
-    if (previous && previous.usageDate !== usageDate) this.flushUsage()
+    if (previous && previous.usageDate !== usageDate) {
+      // A blocked write must not fail the request that is being counted; the counters stay pending.
+      try { this.flushUsage() } catch (error) { console.error('[Store] Failed to save usage counters:', error) }
+    }
     const base = this.pendingAccountUsage.get(accountId)
     this.pendingAccountUsage = new Map([...this.pendingAccountUsage, [accountId, {
       requests: (base?.requests || 0) + 1,
@@ -661,11 +677,13 @@ export class StoreManager {
     return this.getAppLogManager().exportLogs()
   }
 
+  /** Last save before the application exits: a file that cannot be written must not cost the others their data. */
   flushPendingWrites(): void {
-    this.flushApiKeyUsage()
-    this.flushUsage()
-    this.appLogManager?.flushSync()
-    this.requestLogManager?.flushSync()
+    const failures: unknown[] = []
+    for (const flush of [() => this.flushApiKeyUsage(), () => this.flushUsage(), () => this.appLogManager?.flushSync(), () => this.requestLogManager?.flushSync()]) {
+      try { flush() } catch (error) { failures.push(error) }
+    }
+    if (failures.length) throw failures.length === 1 ? failures[0] : new AggregateError(failures, failures.map(error => error instanceof Error ? error.message : String(error)).join('; '))
   }
 
   /**
@@ -955,6 +973,11 @@ export class StoreManager {
     }) }
   }
 
+  /** Language of native menus and dialogs. They must also work while storage is unavailable; the system decides then. */
+  prefersChinese(): boolean {
+    return this.isInitialized && this.store ? this.getConfig().language === 'zh-CN' : app.getLocale().toLowerCase().startsWith('zh')
+  }
+
   /**
    * Set Application Configuration
    */
@@ -993,7 +1016,6 @@ export class StoreManager {
       }),
       internalProxyKey: undefined,
     }
-    clearTimeout(this.keyUsageTimer); this.keyUsageTimer = undefined; this.keyUsage = new Map()
     
     // Deep merge for nested objects
     if (updates.modelFeatureDefaults) {
@@ -1036,6 +1058,8 @@ export class StoreManager {
 
     const normalized = this.normalizeConfig(newConfig)
     this.store!.set('config', normalized)
+    // The saved keys include the buffered usage.
+    clearTimeout(this.keyUsageTimer); this.keyUsageTimer = undefined; this.keyUsage = new Map()
     this.appLogManager?.setMaxEntries(this.getMaxLogEntries(normalized))
     this.requestLogManager?.setConfig(normalized.requestLogConfig)
     this.requestLogManager?.setRetentionDays(normalized.logRetentionDays)

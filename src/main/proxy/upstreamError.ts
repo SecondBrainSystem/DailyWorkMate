@@ -11,5 +11,5 @@ export async function readUpstreamErrorBody(data: unknown): Promise<unknown> {
     if (body.length > 65536) { data.destroy(); break }
   }
   body += decoder.end()
-  try { return JSON.parse(body) } catch { return { message: body.slice(0, 1000) } }
+  try { return JSON.parse(body) } catch { return body.trim() ? { message: body.slice(0, 1000) } : undefined }
 }

@@ -18,6 +18,12 @@ file names its origin in a header comment; ref/README.md maps upstream files to 
   Copyright (c) 2026 Ellery Familia
 - agent-of-empires (https://github.com/agent-of-empires/agent-of-empires)
   Copyright (c) 2026 Nathan Brake
+- iTerm2-Color-Schemes (https://github.com/mbadolato/iTerm2-Color-Schemes), terminal colour values
+  Copyright 2011 to Present Mark Badolato
+- Tabby (https://github.com/Eugeny/tabby), terminal colour values as distributed there
+  Copyright 2017 Tabby Developers
+- Catppuccin (https://github.com/catppuccin/catppuccin), terminal colour values
+  Copyright (c) 2021 Catppuccin
 
 For each of the projects above:
 
@@ -41,3 +47,11 @@ For each of the projects above:
 
 Electron, OpenCode, Claude Code, node-pty and optional speech runtimes/models are separate projects.
 Their respective licenses and notices are preserved in their distributions.
+
+The SSH connection, server file, server status, shell discovery, command history, output highlighting
+and colour scheme features follow the project below. They are written anew in TypeScript; the files
+concerned name their origin in a header comment, and ref/README.md maps upstream paths to ours.
+
+- motty (https://github.com/t8y2/motty)
+  Copyright 2026 Motty contributors
+  Licensed under the Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0

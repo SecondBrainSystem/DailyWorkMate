@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Card, CardContent, CardHeading } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -6,9 +6,10 @@ import { SettingList, SettingRow } from '@/components/ui/setting-row'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
+import { CommitNumberInput } from '@/components/ui/commit-number-input'
 import { Textarea } from '@/components/ui/textarea'
 import { useToast } from '@/hooks/use-toast'
+import { useNavigationBlocker } from '@/hooks/use-navigation-blocker'
 import { Layers } from 'lucide-react'
 
 interface StrategyConfig {
@@ -48,6 +49,8 @@ export function ContextManagement() {
   })
 
   const [hasChanges, setHasChanges] = useState(false)
+  const cardRef = useRef<HTMLDivElement>(null)
+  useNavigationBlocker('context-changes', hasChanges, { message: t('proxy.unsavedChangesDescription') })
 
   useEffect(() => {
     loadConfig()
@@ -90,6 +93,19 @@ export function ContextManagement() {
   }
 
   const saveConfig = async () => {
+    // A number that is out of range was never taken over; saving now would quietly keep the old one.
+    const invalid = cardRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')
+    if (invalid) {
+      // Focusing also scrolls the field and its message into view.
+      invalid.focus()
+      toast({
+        title: t('proxy.validationFailed'),
+        // An element, so the toast shows this sentence and not a general summary.
+        description: <span>{t('proxy.fixFormErrors')}</span>,
+        variant: 'destructive',
+      })
+      return
+    }
     try {
       await window.electronAPI.contextManagement.updateConfig(config)
       setHasChanges(false)
@@ -107,7 +123,7 @@ export function ContextManagement() {
   }
 
   return (
-    <Card>
+    <Card ref={cardRef}>
       <CardHeading
         icon={Layers}
         title={t('contextManagement.title')}
@@ -154,17 +170,13 @@ export function ContextManagement() {
               {config.strategies.slidingWindow.enabled && (
                 <div className="setting-row space-y-2 bg-muted/30">
                   <Label htmlFor="max-messages">{t('contextManagement.slidingWindow.maxMessages')}</Label>
-                  <Input
+                  <CommitNumberInput
                     id="max-messages"
-                    type="number"
                     min={1}
                     max={100}
                     value={config.strategies.slidingWindow.maxMessages}
-                    onChange={(e) =>
-                      handleStrategyChange('slidingWindow', {
-                        maxMessages: parseInt(e.target.value) || 20,
-                      })
-                    }
+                    commitOnChange
+                    onCommit={(maxMessages) => handleStrategyChange('slidingWindow', { maxMessages })}
                     className="w-32"
                   />
                   <p className="text-xs text-muted-foreground">
@@ -189,17 +201,13 @@ export function ContextManagement() {
               {config.strategies.tokenLimit.enabled && (
                 <div className="setting-row space-y-2 bg-muted/30">
                   <Label htmlFor="max-tokens">{t('contextManagement.tokenLimit.maxTokens')}</Label>
-                  <Input
+                  <CommitNumberInput
                     id="max-tokens"
-                    type="number"
                     min={100}
                     max={100000}
                     value={config.strategies.tokenLimit.maxTokens}
-                    onChange={(e) =>
-                      handleStrategyChange('tokenLimit', {
-                        maxTokens: parseInt(e.target.value) || 4000,
-                      })
-                    }
+                    commitOnChange
+                    onCommit={(maxTokens) => handleStrategyChange('tokenLimit', { maxTokens })}
                     className="w-32"
                   />
                   <p className="text-xs text-muted-foreground">
@@ -225,17 +233,13 @@ export function ContextManagement() {
                 <div className="setting-row space-y-4 bg-muted/30">
                   <div className="space-y-2">
                     <Label htmlFor="keep-recent">{t('contextManagement.summary.keepRecentMessages')}</Label>
-                    <Input
+                    <CommitNumberInput
                       id="keep-recent"
-                      type="number"
                       min={1}
                       max={100}
                       value={config.strategies.summary.keepRecentMessages}
-                      onChange={(e) =>
-                        handleStrategyChange('summary', {
-                          keepRecentMessages: parseInt(e.target.value) || 20,
-                        })
-                      }
+                      commitOnChange
+                      onCommit={(keepRecentMessages) => handleStrategyChange('summary', { keepRecentMessages })}
                       className="w-32"
                     />
                     <p className="text-xs text-muted-foreground">

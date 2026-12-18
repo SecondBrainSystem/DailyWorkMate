@@ -12,7 +12,7 @@ The sidebar groups related features into six destinations, with their settings o
 
 | Destination | What you can do |
 | --- | --- |
-| **Assistant** | Chat, plan, manage Daily Todo, configure voice and character; switch to Work or Terminal. |
+| **Assistant** | Chat, plan, manage Daily Todo, configure voice and character; switch to Work, Terminal or Command. |
 | **AI Chat** | Use a separate chat interface with task prompts, translation targets, attachments and conversation history. |
 | **Usage monitor** | Explore token usage, trends and model distribution; inspect request and application logs. |
 | **Model connections** | Manage providers and accounts, Ollama nodes, model lists and mappings. |
@@ -43,19 +43,40 @@ Drop folders into the app or choose **Add folder**, then grant read-only or edit
 - **Permission changes:** affected tasks stop until explicitly started again with new permissions; unrelated folder sessions keep running.
 - **Focus mode:** work fullscreen with session tabs and controls available. Fold away the title and keep model selection, tips and terminal options in one row.
 
+- **Folders on a server:** choose **Add server folder** to authorize a folder on any saved SSH server as read-only or editable. It can join groups with local folders, its text files can be browsed and attached, and its terminal opens in that folder. The Command tab's agents can work in it; Work tabs and Daily Todo stay on local folders.
+
 Folder rules constrain agent tools. Shell commands run with your operating-system account's permissions; modes that cannot reliably constrain commands to a narrower scope disable them.
+
+## Command: one agent plans, others do the work
+
+![A plan with three tasks in two local projects and one on a server](docs/screenshots/command.png)
+
+Choose the projects, describe the goal, and pick a **commander** (Claude Code by default). The commander reads the projects, writes a plan and splits it into tasks. After you approve the plan, the tasks go to the **workers** and their results come back to the commander, which checks them, sends corrections and sums up.
+
+- **Workers of different kinds:** Claude Code, the Codex CLI, or the built-in agent, which can use any tool-capable model connected to this app, including local Ollama models. Claude Code and Codex run either with their own account or with a model of this app.
+- **Several projects at once:** up to 12 authorized projects per run, on this computer and on servers, with up to 6 tasks at the same time. Tasks that depend on each other wait for their turn, and two tasks never change the same project folder at once.
+- **You stay in control:** edit or remove tasks before they start, watch each agent's steps, message the commander and answer its questions, stop a task or everything, and continue later.
+- **Changes you can review:** for Git projects the changes of each task can be read as a diff. A task in a local Git project can work in a separate copy, which you apply or discard afterwards.
+
+Workers change files and run commands directly in projects marked **Can edit**, with your operating-system account's permissions (or the SSH user's on a server). Commit important projects to Git first. Claude Code and Codex must be installed separately. Codex has been tested here only with a stand-in program, not with a real session.
 
 ## Terminal: keep your working layout close at hand
 
 ![PowerShell and CMD terminal tabs](docs/screenshots/terminal.png)
 
-The terminal uses a real PTY. On Windows, it supports **PowerShell, CMD and installed WSL distributions**.
+The terminal uses a real PTY. On Windows, it supports **PowerShell, CMD, Git Bash and other installed shells, WSL distributions**, and **SSH servers** on every system.
 
 - **Tabs and split panes:** use up to four independent shells per tab and drag dividers to resize them.
 - **Restore directories and layouts:** save unclosed tabs, panes, shell types and working directories. Restarting the app starts fresh shells as needed; switching pages while the app runs keeps existing processes alive.
+- **Continue the last tasks on startup** (terminal options, off by default): Claude Code and Codex reopen the conversations that were open when you quit, and psmux attaches again. No message is sent, ordinary commands are not repeated, and SSH tabs still wait for you to reconnect. Together with Settings → Auto Start, the computer starts where you left off.
 - **Visible activity:** running tasks show an animated indicator, completion a check, waiting for approval/input a pause, and errors an alert. Codex's explicit completion clears activity immediately; typing acknowledges a result. Reattaching restores live work without replaying old completions. See [terminal activity](docs/terminal-activity.md).
 - **Directory shortcuts:** drop a folder to open a terminal there. The footer follows `cd` changes and opens the current directory in your file manager.
-- **Output controls:** selection copying, adjustable scrollback, display redraw and fullscreen focus mode.
+- **Servers over SSH:** save servers, import them from `~/.ssh/config`, or type `user@address` to connect. Passwords, key files, the SSH agent, verification codes, jump hosts and HTTP/SOCKS proxies are supported. Server keys are checked on every connection; saved passwords are encrypted with the operating system's key store.
+- **Server tools in the side panel:** browse, edit, upload and download files; forward ports in both directions or through a SOCKS5 proxy; watch CPU, memory, disks, network and processes.
+- **Commands at hand:** saved snippets and a private command history that skips commands containing secrets. Ctrl+Shift+P opens terminals, servers and snippets by name.
+- **Output controls:** search (Ctrl+Shift+F), saving output to a file, clickable links, highlighted errors and addresses, selection copying, adjustable scrollback, display redraw and fullscreen focus mode.
+- **Same input everywhere:** type once into all panes of a tab. Pasting several lines that would run at once asks first.
+- **Appearance:** colour schemes, font, size (Ctrl+wheel), cursor and GPU acceleration.
 - **Controlled shutdown:** quitting waits for ordinary terminal and work processes to stop. Detected psmux sessions can be closed or retained, or quitting can be cancelled. Minimizing to the tray keeps the app running.
 
 | Action | Shortcut |
@@ -293,9 +314,9 @@ The proxy keeps no response history: send the full conversation (`previous_respo
 
 ## Appearance and preferences
 
-Choose English or Chinese, light or dark themes, font settings, a collapsed or hidden sidebar, and GPU compositing preferences that apply after restart. Switch between Assistant, Work and Terminal as the task changes, with layouts that adapt to smaller windows.
+Choose English or Chinese, light or dark themes, font settings, a collapsed or hidden sidebar, and GPU compositing preferences that apply after restart. Switch between Assistant, Work, Terminal and Command as the task changes, with layouts that adapt to smaller windows.
 
-Screenshots show the actual app with fictional conversations, directories and usage data. The terminal capture uses local PowerShell. Desktop validation currently focuses on Windows.
+Screenshots show the actual app with fictional conversations, directories and usage data. The terminal capture uses local PowerShell; the Command capture uses scripted agents. Desktop validation currently focuses on Windows.
 
 ## Installation and startup
 
@@ -370,9 +391,11 @@ DailyWorkMate builds on the following open-source projects. Many thanks to their
 | [dsh-our-free-model](https://github.com/Ebony-Vinyl/dsh-our-free-model) by Ebony-Vinyl | MIT | OpenCode v2 tool definitions; reference for the OpenCode and Kilo free-model calls. |
 | [terminal-mcp](https://github.com/elleryfamilia/terminal-mcp) by Ellery Familia | MIT | Key names to terminal input sequences. |
 | [agent-of-empires](https://github.com/agent-of-empires/agent-of-empires) by Nathan Brake | MIT | Screen rules that detect an agent waiting for the user. |
+| [motty](https://github.com/t8y2/motty) by t8y2 | Apache-2.0 | Model for the SSH terminal, server files and status, SSH configuration import, shell discovery, command history, output highlighting and colour schemes, written anew in TypeScript. |
+| [T3 Code](https://github.com/pingdotgg/t3code) by T3 Tools Inc. | MIT | Design reference for handing tasks from one agent to others and for remote workspaces; no code copied. |
 | [OpenAI Codex](https://github.com/openai/codex) | Apache-2.0 | Reference for the OSC 7501 task status shown as terminal activity. |
 | [models.dev](https://github.com/anomalyco/models.dev) | MIT | Model metadata: output limits and free pricing. |
 
 Adapted source files name their origin in a header comment. [ref/README.md](ref/README.md) maps upstream files to ours and records the upstream commit last merged from each project.
 
-Electron, OpenCode, Claude Code, node-pty and the optional speech components (sherpa-onnx, ONNX Runtime, the voice models, [X-ASR](https://github.com/Gilgamesh-J/X-ASR) live recognition and [Silero VAD](https://github.com/snakers4/silero-vad)) are separate projects with their own licenses and requirements.
+Electron, OpenCode, Claude Code, node-pty, ssh2, xterm.js and the optional speech components (sherpa-onnx, ONNX Runtime, the voice models, [X-ASR](https://github.com/Gilgamesh-J/X-ASR) live recognition and [Silero VAD](https://github.com/snakers4/silero-vad)) are separate projects with their own licenses and requirements.

@@ -27,6 +27,8 @@ test('terminal requests contain only supported fields and cannot inject executab
 
 test('legacy background retention is disabled while preserving the startup restore choice', () => {
   assert.deepEqual(validateTerminalPreferences({ restoreOnStartup: true, keepRunningOnExit: true }), { restoreOnStartup: true, keepRunningOnExit: false })
+  assert.deepEqual(validateTerminalPreferences({ restoreOnStartup: true, keepRunningOnExit: false, resumeTasks: true }), { restoreOnStartup: true, keepRunningOnExit: false, resumeTasks: true })
+  assert.throws(() => validateTerminalPreferences({ restoreOnStartup: true, keepRunningOnExit: false, resumeTasks: 'yes' }))
   assert.deepEqual(validateTerminalPreferences({ restoreOnStartup: false, keepRunningOnExit: true }), { restoreOnStartup: false, keepRunningOnExit: false })
 })
 

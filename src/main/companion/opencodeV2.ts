@@ -40,6 +40,12 @@ function sessionInfo(value: unknown): OpenCodeV2Session {
     ...(typeof info.outcome === 'string' ? { outcome: info.outcome } : {}) }
 }
 
+/** No response arrived, so the server may still be working on the request. */
+class UnansweredError extends Error {
+  readonly timedOut: boolean
+  constructor(message: string, timedOut: boolean) { super(message); this.timedOut = timedOut }
+}
+
 /** Convert V2 projected messages without dropping text, tool results or structured errors. */
 export function normalizeOpenCodeV2Message(value: unknown): OpenCodeV2Message {
   const message = object(value, 'message')
@@ -79,8 +85,9 @@ export class OpenCodeV2Client {
   private readonly address: string
   private readonly password: string
   private readonly directory: string
+  private readonly waitTimeout: number
 
-  constructor(address: string, password: string, directory: string) {
+  constructor(address: string, password: string, directory: string, waitTimeout = 15 * 60 * 1000) {
     const url = new URL(address)
     if (url.protocol !== 'http:' || !['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname)
       || url.username || url.password || url.search || url.hash || !['', '/'].includes(url.pathname)) {
@@ -89,6 +96,7 @@ export class OpenCodeV2Client {
     this.address = url.origin
     this.password = string(password, 'server password')
     this.directory = string(directory, 'workspace directory')
+    this.waitTimeout = waitTimeout
   }
 
   private async request(method: string, endpoint: string, data?: unknown, signal?: AbortSignal, timeout = 12000): Promise<unknown> {
@@ -104,7 +112,8 @@ export class OpenCodeV2Client {
       const detail = error.response?.data
       const explanation = typeof detail === 'string' ? detail.slice(0, 2000)
         : detail && typeof detail === 'object' ? structuredError(detail).slice(0, 2000) : error.message
-      throw new Error(`OpenCode V2 ${method} ${endpoint.split('?')[0]} failed${error.response ? ` (HTTP ${error.response.status})` : ''}: ${explanation}`)
+      const message = `OpenCode V2 ${method} ${endpoint.split('?')[0]} failed${error.response ? ` (HTTP ${error.response.status})` : ''}: ${explanation}`
+      throw error.response ? new Error(message) : new UnansweredError(message, error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT')
     }
   }
 
@@ -280,7 +289,22 @@ export class OpenCodeV2Client {
     await this.request('POST', session + '/agent', { agent: input.agent || 'build' }, signal)
     await this.request('PUT', '/api/experimental/session/' + idPath(id) + '/instructions/entries/dailyworkmate-workspace', { value: input.system }, signal)
     await this.request('POST', session + '/prompt', { text: input.text }, signal)
-    await this.request('POST', '/api/experimental/session/' + idPath(id) + '/wait', undefined, signal, 15 * 60 * 1000)
+    await this.waitUntilIdle(id, signal)
+  }
+
+  /**
+   * The server answers once the session is idle, at once when it already is. A request that expired or lost its
+   * connection is therefore repeated: a long task is followed for as long as its server responds.
+   */
+  private async waitUntilIdle(id: string, signal?: AbortSignal): Promise<void> {
+    let lost = 0
+    while (true) {
+      try { await this.request('POST', '/api/experimental/session/' + idPath(id) + '/wait', undefined, signal, this.waitTimeout); return }
+      catch (error) {
+        if (signal?.aborted || !(error instanceof UnansweredError) || (!error.timedOut && ++lost > 3)) throw error
+        try { await this.request('GET', '/api/session/' + idPath(id), undefined, signal) } catch { throw error }
+      }
+    }
   }
 
   async setInstructions(id: string, value: string): Promise<void> {

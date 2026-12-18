@@ -768,6 +768,22 @@ const inferenceAPI: InternalInferenceAPI = {
 const electronAPI = {
   inference: inferenceAPI,
   terminal: Object.fromEntries(Object.entries(IpcChannels.TERMINAL).map(([name, channel]) => [name, (...args: unknown[]) => ipcRenderer.invoke(channel, ...args)])) as unknown as import('../shared/terminal').TerminalManagerAPI,
+  orchestration: {
+    ...Object.fromEntries(Object.entries(IpcChannels.ORCHESTRATION).filter(([name]) => name !== 'event').map(([name, channel]) => [name, (...args: unknown[]) => ipcRenderer.invoke(channel, ...args)])),
+    onChange: (listener: (id: string) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, id: string) => listener(id)
+      ipcRenderer.on(IpcChannels.ORCHESTRATION.event, handler)
+      return () => { ipcRenderer.removeListener(IpcChannels.ORCHESTRATION.event, handler) }
+    },
+  } as unknown as import('../shared/orchestration').OrchestrationAPI,
+  ssh: {
+    ...Object.fromEntries(Object.entries(IpcChannels.SSH).filter(([name]) => name !== 'event').map(([name, channel]) => [name, (...args: unknown[]) => ipcRenderer.invoke(channel, ...args)])),
+    onEvent: (listener: (event: import('../shared/ssh').SshEvent) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, value: import('../shared/ssh').SshEvent) => listener(value)
+      ipcRenderer.on(IpcChannels.SSH.event, handler)
+      return () => { ipcRenderer.removeListener(IpcChannels.SSH.event, handler) }
+    },
+  } as unknown as import('../shared/ssh').SshAPI,
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
   companion: Object.fromEntries(Object.entries(IpcChannels.COMPANION).map(([name, channel]) => [name, (...args: unknown[]) => ipcRenderer.invoke(channel, ...args)])) as unknown as CompanionAPI,
   supervisor: {

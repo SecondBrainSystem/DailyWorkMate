@@ -6,15 +6,27 @@ import {
   createParseResult,
   detectMarkers,
   escapeXmlAttribute,
-  parseJsonValue,
+  matchToolBlocks,
+  parseParameterValue,
   renderToolList,
-  stripFencedCodeBlocks,
   toolNames,
 } from './shared.ts'
 
 const DAILYWORKMATE_START = '<|DAILYWORKMATE|tool_calls>'
 const DAILYWORKMATE_END = '</|DAILYWORKMATE|tool_calls>'
 const XML_START = '<tool_calls>'
+
+const DAILYWORKMATE_TAGS = {
+  // An unfinished block runs to the end of the text, so tags quoted in its arguments are not matched on their own.
+  block: /<\|DAILYWORKMATE\|tool_calls>[\s\S]*?(?:<\/\|DAILYWORKMATE\|tool_calls>|$)/,
+  invoke: /<\|DAILYWORKMATE\|invoke\s+name="([^"]+)"\s*>([\s\S]*?)<\/\|DAILYWORKMATE\|invoke>/g,
+  parameter: /<\|DAILYWORKMATE\|parameter\s+name="([^"]+)"\s*>([\s\S]*?)<\/\|DAILYWORKMATE\|parameter>/g,
+}
+const XML_TAGS = {
+  block: /<tool_calls>[\s\S]*?<\/tool_calls>/,
+  invoke: /<invoke\s+name="([^"]+)"\s*>([\s\S]*?)<\/invoke>/g,
+  parameter: /<parameter\s+name="([^"]+)"\s*>([\s\S]*?)<\/parameter>/g,
+}
 
 export const managedXmlProtocol: ToolProtocolAdapter = {
   id: 'managed_xml',
@@ -40,31 +52,31 @@ Tool results will be provided as DailyWorkMate XML result blocks:
   },
 
   parse(content: string, context: ToolParseContext) {
-    const parseable = stripFencedCodeBlocks(content)
     const allowedNames = toolNames(context.tools)
-    const rawMatches: string[] = []
+    // One scan for both forms: tags quoted inside a call's arguments are never calls themselves.
+    const rawMatches = matchToolBlocks(content, DAILYWORKMATE_TAGS.block, XML_TAGS.block)
+      .filter(block => !block.startsWith(DAILYWORKMATE_START) || block.endsWith(DAILYWORKMATE_END))
     const invalidToolNames: string[] = []
     const toolCalls: ReturnType<typeof buildToolCall>[] = []
 
-    parseBlocks(parseable, {
-      blockPattern: /<\|DAILYWORKMATE\|tool_calls>([\s\S]*?)<\/\|DAILYWORKMATE\|tool_calls>/g,
-      invokePattern: /<\|DAILYWORKMATE\|invoke\s+name="([^"]+)"\s*>([\s\S]*?)<\/\|DAILYWORKMATE\|invoke>/g,
-      parameterPattern: /<\|DAILYWORKMATE\|parameter\s+name="([^"]+)"\s*>([\s\S]*?)<\/\|DAILYWORKMATE\|parameter>/g,
-      rawMatches,
-      invalidToolNames,
-      allowedNames,
-      toolCalls,
-    })
+    for (const block of rawMatches) {
+      const tags = block.startsWith(DAILYWORKMATE_START) ? DAILYWORKMATE_TAGS : XML_TAGS
+      for (const [rawText, rawName, body] of block.matchAll(tags.invoke)) {
+        const name = rawName.trim()
+        if (!allowedNames.has(name)) {
+          invalidToolNames.push(name)
+          continue
+        }
 
-    parseBlocks(parseable, {
-      blockPattern: /<tool_calls>([\s\S]*?)<\/tool_calls>/g,
-      invokePattern: /<invoke\s+name="([^"]+)"\s*>([\s\S]*?)<\/invoke>/g,
-      parameterPattern: /<parameter\s+name="([^"]+)"\s*>([\s\S]*?)<\/parameter>/g,
-      rawMatches,
-      invalidToolNames,
-      allowedNames,
-      toolCalls,
-    })
+        const properties = context.tools.find(tool => tool.name === name)?.parameters?.properties as Record<string, unknown> | undefined
+        const args: Record<string, unknown> = {}
+        for (const [, rawParameter, value] of body.matchAll(tags.parameter)) {
+          const parameter = rawParameter.trim()
+          addParameter(args, parameter, parseParameterValue(value, properties?.[parameter]))
+        }
+        toolCalls.push(buildToolCall(`call_${toolCalls.length}`, toolCalls.length, name, JSON.stringify(args), rawText))
+      }
+    }
 
     if (toolCalls.length === 0) {
       return createParseResult({
@@ -76,7 +88,7 @@ Tool results will be provided as DailyWorkMate XML result blocks:
       })
     }
 
-    const cleanContent = rawMatches.reduce((acc, raw) => acc.replace(raw, ''), parseable).trim()
+    const cleanContent = rawMatches.reduce((acc, raw) => acc.replace(raw, ''), content).trim()
     return createParseResult({
       content: cleanContent,
       toolCalls,
@@ -103,44 +115,6 @@ Tool results will be provided as DailyWorkMate XML result blocks:
   formatToolResult(result) {
     return `<|DAILYWORKMATE|tool_result tool_call_id="${escapeXmlAttribute(result.toolCallId)}"><![CDATA[${result.content}]]></|DAILYWORKMATE|tool_result>`
   },
-}
-
-interface ParseBlockOptions {
-  blockPattern: RegExp
-  invokePattern: RegExp
-  parameterPattern: RegExp
-  rawMatches: string[]
-  invalidToolNames: string[]
-  allowedNames: Set<string>
-  toolCalls: ReturnType<typeof buildToolCall>[]
-}
-
-function parseBlocks(content: string, options: ParseBlockOptions): void {
-  let blockMatch: RegExpExecArray | null
-
-  while ((blockMatch = options.blockPattern.exec(content)) !== null) {
-    options.rawMatches.push(blockMatch[0])
-    let invokeMatch: RegExpExecArray | null
-
-    while ((invokeMatch = options.invokePattern.exec(blockMatch[1])) !== null) {
-      const name = invokeMatch[1].trim()
-      if (!options.allowedNames.has(name)) {
-        options.invalidToolNames.push(name)
-        continue
-      }
-
-      const args: Record<string, unknown> = {}
-      let parameterMatch: RegExpExecArray | null
-      options.parameterPattern.lastIndex = 0
-      while ((parameterMatch = options.parameterPattern.exec(invokeMatch[2])) !== null) {
-        addParameter(args, parameterMatch[1].trim(), parseJsonValue(parameterMatch[2]))
-      }
-
-      options.toolCalls.push(
-        buildToolCall(`call_${options.toolCalls.length}`, options.toolCalls.length, name, JSON.stringify(args), invokeMatch[0]),
-      )
-    }
-  }
 }
 
 function safeParseObject(value: string): Record<string, unknown> {

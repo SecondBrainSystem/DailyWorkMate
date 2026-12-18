@@ -1,12 +1,14 @@
 import type { ITerminalOptions, Terminal } from '@xterm/xterm'
 import type { FitAddon } from '@xterm/addon-fit'
+import { appearanceOptions, DEFAULT_THEME } from './terminalAppearance.ts'
 import { windowsPtyOptions } from './terminalLayout.ts'
+import { resizeLikeConpty } from './terminalReflow.ts'
 
 /** Shared look of every xterm in the app: Terminal panel shells and the native Work TUIs. */
-export const TERMINAL_THEME = { background: '#16181d', foreground: '#e4e4e7', cursor: '#e4e4e7', selectionBackground: '#675174' }
+export const TERMINAL_THEME = DEFAULT_THEME
 export function terminalOptions(screenReaderMode: boolean, extra: ITerminalOptions = {}): ITerminalOptions {
-  return { cursorBlink: true, fontFamily: 'Consolas, "Cascadia Mono", Menlo, monospace', fontSize: 14, lineHeight: 1.15, scrollback: readScrollback(),
-    screenReaderMode, ...windowsPtyOptions, theme: { ...TERMINAL_THEME }, ...extra }
+  const { theme, fontFamily, fontSize, lineHeight } = appearanceOptions()
+  return { cursorBlink: true, fontFamily, fontSize, lineHeight, theme, scrollback: readScrollback(), screenReaderMode, ...windowsPtyOptions, ...extra }
 }
 
 /** The size that fits the host, capped to what the PTY accepts; undefined while hidden or not laid out yet. */
@@ -72,7 +74,7 @@ export function enableShiftWheelScroll(terminal: Terminal, host: HTMLElement): (
 }
 
 /**
- * xterm follows the layout at once, but the PTY only gets a size once it has settled. ConPTY reflows its
+ * A PTY only gets a size once it has settled. ConPTY reflows its
  * own buffer on every resize and cannot rejoin prompt lines it wrapped at a transient narrow width (e.g. one
  * frame of side-by-side panes while a window shrinks), so intermediate sizes must never reach it.
  */
@@ -98,4 +100,22 @@ export async function redrawTerminal(terminal: Pick<Terminal, 'cols' | 'rows' | 
   if (rows > 2) { await send(cols, rows - 1); await new Promise(resolve => setTimeout(resolve, pause)) }
   await send(cols, rows)
   terminal.refresh(0, terminal.rows - 1)
+}
+
+/**
+ * Keeps a terminal and its PTY at the size of the layout. A remote or Unix terminal follows at once and its
+ * PTY when the size has settled. Behind ConPTY both change together: each size xterm passed through on its own
+ * would wrap lines that ConPTY never wrapped.
+ */
+export function followPtySize(terminal: Terminal, options: { conpty: boolean; running: () => boolean; send: (cols: number, rows: number) => Promise<unknown>; onError: (error: unknown) => void }) {
+  const { conpty, running, send, onError } = options
+  const settled = settledPtyResize((cols, rows) => { if (!running()) return; if (conpty) resizeLikeConpty(terminal, cols, rows); void send(cols, rows).catch(onError) })
+  return {
+    resize(size: { cols: number; rows: number }) {
+      if (!conpty || !running()) terminal.resize(size.cols, size.rows)
+      if (running()) settled.request(size.cols, size.rows)
+    },
+    redraw: () => redrawTerminal(terminal, (cols, rows) => { if (conpty) resizeLikeConpty(terminal, cols, rows); return send(cols, rows) }).catch(onError),
+    cancel: settled.cancel,
+  }
 }

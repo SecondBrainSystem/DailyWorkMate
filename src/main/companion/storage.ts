@@ -1,21 +1,26 @@
 import { app, safeStorage } from 'electron'
-import { mkdir, readFile, writeFile, rename, realpath, stat, unlink, readdir, cp } from 'node:fs/promises'
+import { mkdir, readFile, writeFile, rename, realpath, stat, unlink, readdir, rm, cp } from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { DEFAULT_COMPANION_SETTINGS, validateSettings, boundedText, migrateCompanionName } from '../../shared/companion'
-import type { CompanionSettings, CompanionMessage, WorkspaceGrant, WorkspaceGroup, WorkspaceGroupInput, WorkspaceImportInput, DroppedFolder } from '../../shared/companion'
+import type { CompanionSettings, CompanionMessage, WorkspaceGrant, RemoteWorkspace, RemoteWorkspaceInput, WorkspaceGroup, WorkspaceGroupInput, WorkspaceImportInput, DroppedFolder } from '../../shared/companion'
 import { localDirectory } from './folders'
 import { AVATAR_MODEL_MAX_BYTES, validateAvatarModel } from '../../shared/avatarModel'
 import { validateWorkspaceGroup } from './workspaceGroups'
+import { launcherPath } from '../store/autoStart'
 
-interface SavedState { nameVersion?: number; settings: CompanionSettings; workspaces: WorkspaceGrant[]; groups: WorkspaceGroup[]; messages: CompanionMessage[] }
+interface SavedState { nameVersion?: number; settings: CompanionSettings; workspaces: WorkspaceGrant[]; remoteWorkspaces: RemoteWorkspace[]; groups: WorkspaceGroup[]; messages: CompanionMessage[] }
+/** Agent conversations, saved servers with their passwords, and accepted server keys. */
+const PRIVATE_FOLDERS = ['opencode-v2', 'claude-code/config', 'ssh', 'terminal/ssh', 'orchestration']
+/** The AppImage this process runs from. A variable inherited from another AppImage's terminal does not count. */
+const appImage = () => process.platform === 'linux' && launcherPath() !== process.execPath ? launcherPath() : ''
 export function companionHome(): string {
   if (process.env.DAILYWORKMATE_COMPANION_HOME) return path.resolve(process.env.DAILYWORKMATE_COMPANION_HOME)
   if (!app.isPackaged) return path.join(app.getAppPath(), 'companion')
   if (process.platform === 'win32' && process.env.PORTABLE_EXECUTABLE_DIR) return path.join(process.env.PORTABLE_EXECUTABLE_DIR, 'companion')
   if (existsSync(path.join(path.dirname(process.execPath), 'dailyworkmate-portable'))) return path.join(path.dirname(process.execPath), 'companion')
-  if (process.platform === 'linux' && process.env.APPIMAGE) return path.join(path.dirname(process.env.APPIMAGE), 'companion')
+  if (appImage()) return path.join(path.dirname(appImage()), 'companion')
   return path.join(app.getPath('userData'), 'companion')
 }
 
@@ -37,7 +42,7 @@ export class CompanionStorage {
   async get(): Promise<SavedState> {
     if (!this.state) {
       await mkdir(path.join(this.home, 'data'), { recursive: true })
-      if (app.isPackaged && !process.env.DAILYWORKMATE_COMPANION_HOME && !process.env.PORTABLE_EXECUTABLE_DIR && !process.env.APPIMAGE) {
+      if (app.isPackaged && !process.env.DAILYWORKMATE_COMPANION_HOME && !process.env.PORTABLE_EXECUTABLE_DIR && !appImage()) {
         const parent = process.platform === 'darwin' ? path.resolve(path.dirname(app.getPath('exe')), '../../..') : path.dirname(app.getPath('exe'))
         const legacy = path.join(parent, 'companion', 'data')
         try { await stat(path.join(this.home, 'data', 'companion.json')) }
@@ -57,7 +62,8 @@ export class CompanionStorage {
         })
         const workspaces = this.validateGrants(input.workspaces)
         if (input.groups !== undefined && (!Array.isArray(input.groups) || input.groups.length > 64)) throw new Error('Invalid workspace groups')
-        const groups = (input.groups || []).map(group => validateWorkspaceGroup(group, workspaces, group.id))
+        const remoteWorkspaces = this.validateRemote(input.remoteWorkspaces ?? [])
+        const groups = (input.groups || []).map(group => validateWorkspaceGroup(group, [...workspaces, ...remoteWorkspaces], group.id))
         if (new Set(groups.map(group => group.id)).size !== groups.length) throw new Error('Duplicate workspace group IDs')
         // Chat history now lives in the renderer; unreadable legacy messages must not reset folder grants.
         let messages: CompanionMessage[] = []
@@ -66,7 +72,7 @@ export class CompanionStorage {
           this.warnings.push('旧版聊天记录无法读取，已忽略。 / Legacy chat messages could not be read and were ignored.')
           console.error('[Companion] Ignoring legacy messages:', error instanceof Error ? error.message : String(error))
         }
-        saved = { settings, workspaces, groups, messages }
+        saved = { settings, workspaces, remoteWorkspaces, groups, messages }
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
           const file = path.join(this.home, 'data', 'companion.json')
@@ -76,7 +82,7 @@ export class CompanionStorage {
         }
         const settings = structuredClone(DEFAULT_COMPANION_SETTINGS)
         const locale = app.getLocale()
-        saved = { settings: { ...settings, language: locale, ...(locale.toLowerCase().startsWith('zh') ? {} : { persona: 'You are DailyWorkMate, a helpful assistant. Reply in the user’s language. Ask before taking actions that change files.' }) }, workspaces: [], groups: [], messages: [] }
+        saved = { settings: { ...settings, language: locale, ...(locale.toLowerCase().startsWith('zh') ? {} : { persona: 'You are DailyWorkMate, a helpful assistant. Reply in the user’s language. Ask before taking actions that change files.' }) }, workspaces: [], remoteWorkspaces: [], groups: [], messages: [] }
       }
       this.state = { ...saved, nameVersion: 1 }
     }
@@ -88,6 +94,15 @@ export class CompanionStorage {
     return value.map(grant => {
       if (typeof grant.writable !== 'boolean' || !path.isAbsolute(grant.path)) throw new Error('Invalid workspace')
       return { id: boundedText(grant.id, 'workspace ID', 80, true), path: boundedText(grant.path, 'workspace path', 4096, true), name: boundedText(grant.name, 'workspace name', 255, true), writable: grant.writable }
+    })
+  }
+
+  private validateRemote(value: RemoteWorkspace[]): RemoteWorkspace[] {
+    if (!Array.isArray(value) || value.length > 32) throw new Error('Invalid remote workspace list')
+    return value.map(item => {
+      const folder = boundedText(item?.path, 'remote workspace path', 4096, true)
+      if (typeof item.writable !== 'boolean' || !folder.startsWith('/') || path.posix.normalize(folder) !== folder) throw new Error('Invalid remote workspace')
+      return { id: boundedText(item.id, 'workspace ID', 80, true), hostId: boundedText(item.hostId, 'server ID', 80, true), path: folder, name: boundedText(item.name, 'workspace name', 255, true), writable: item.writable }
     })
   }
 
@@ -149,6 +164,21 @@ export class CompanionStorage {
       return { ...state, workspaces: [...state.workspaces, { id: randomUUID(), path: directory, name: path.basename(directory) || directory, writable: false }] }
     })
   }
+  /** `directory` is the folder as the server names it, with links followed. */
+  async addRemoteWorkspace(input: RemoteWorkspaceInput, directory: string) {
+    const [added] = this.validateRemote([{ id: randomUUID(), hostId: input.hostId, path: directory, name: input.name?.trim() || path.posix.basename(directory) || directory, writable: input.writable }])
+    const groupId = boundedText(input.groupId ?? '', 'group ID', 80)
+    await this.update(state => {
+      const existing = state.remoteWorkspaces.find(item => item.hostId === added.hostId && item.path === added.path)
+      if (!existing && state.remoteWorkspaces.length >= 32) throw new Error('最多授权 32 个远程文件夹。 / At most 32 remote folders can be authorized.')
+      if (groupId && !state.groups.some(group => group.id === groupId)) throw new Error('This workspace group no longer exists')
+      const saved = existing ? { ...existing, writable: added.writable } : added
+      return { ...state, remoteWorkspaces: existing ? state.remoteWorkspaces.map(item => item === existing ? saved : item) : [...state.remoteWorkspaces, saved],
+        groups: state.groups.map(group => group.id === groupId ? { ...group, workspaceIds: [...new Set([...group.workspaceIds, saved.id])] } : group) }
+    })
+  }
+  /** A remote workspace, or undefined when the ID belongs to a folder of this computer. */
+  async remoteWorkspace(id: string) { return (await this.get()).remoteWorkspaces.find(item => item.id === id) }
   async inspectFolders(paths: string[]): Promise<DroppedFolder[]> {
     if (!Array.isArray(paths) || !paths.length || paths.length > 32) throw new Error('一次请选择 1–32 个文件夹。 / Select 1–32 folders at a time.')
     const directories = await Promise.all(paths.map(localDirectory))
@@ -183,7 +213,7 @@ export class CompanionStorage {
       if (workspaces.length > 32) throw new Error('At most 32 folders can be authorized')
       const members = imports.map(folder => folder.id)
       const groups = group ? state.groups.map(item => item.id === group.id ? { ...item, workspaceIds: [...new Set([...item.workspaceIds, ...members])] } : item)
-        : name ? [...state.groups, validateWorkspaceGroup({ name, workspaceIds: members }, workspaces, randomUUID())] : state.groups
+        : name ? [...state.groups, validateWorkspaceGroup({ name, workspaceIds: members }, [...workspaces, ...state.remoteWorkspaces], randomUUID())] : state.groups
       return { ...state, workspaces, groups }
     })
   }
@@ -192,6 +222,7 @@ export class CompanionStorage {
     if (writable !== null && typeof writable !== 'boolean') throw new Error('Invalid workspace access')
     return this.update(state => ({ ...state,
       workspaces: writable === null ? state.workspaces.filter(grant => grant.id !== id) : state.workspaces.map(grant => grant.id === id ? { ...grant, writable } : grant),
+      remoteWorkspaces: writable === null ? state.remoteWorkspaces.filter(item => item.id !== id) : state.remoteWorkspaces.map(item => item.id === id ? { ...item, writable } : item),
       groups: writable === null ? state.groups.map(group => ({ ...group, workspaceIds: group.workspaceIds.filter(member => member !== id) })) : state.groups,
     }))
   }
@@ -202,7 +233,7 @@ export class CompanionStorage {
       const existing = state.groups.some(group => group.id === id)
       if (input.id && !existing) throw new Error('This workspace group no longer exists')
       if (!existing && state.groups.length >= 64) throw new Error('At most 64 workspace groups can be created')
-      const group = validateWorkspaceGroup(input, state.workspaces, id)
+      const group = validateWorkspaceGroup(input, [...state.workspaces, ...state.remoteWorkspaces], id)
       return { ...state, groups: existing ? state.groups.map(item => item.id === id ? group : item) : [...state.groups, group] }
     })
   }
@@ -251,10 +282,18 @@ export class CompanionStorage {
     }
     this.avatarCache = new Map()
   }
+  /** The caller has stopped every service that uses these folders. */
   async reset() {
-    await this.update(() => ({ settings: structuredClone(DEFAULT_COMPANION_SETTINGS), workspaces: [], groups: [], messages: [] }))
+    await this.update(() => ({ settings: structuredClone(DEFAULT_COMPANION_SETTINGS), workspaces: [], remoteWorkspaces: [], groups: [], messages: [] }))
     await this.cleanAvatarModels()
     for (const name of await readdir(path.join(this.home, 'data'))) if (/^avatar\.(png|jpe?g|webp|gif)$/.test(name)) await unlink(path.join(this.home, 'data', name))
+    const failures: string[] = []
+    for (const folder of PRIVATE_FOLDERS) {
+      // Windows releases the files of a process that has just ended a moment later.
+      try { await rm(path.join(this.home, 'data', folder), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) }
+      catch (error) { failures.push(error instanceof Error ? error.message : String(error)) }
+    }
+    if (failures.length) throw new Error('部分数据未能删除，请重启应用后再次重置。 / Some data could not be deleted. Restart the application and reset it again: ' + failures.join('; '))
   }
   async setAvatarModel(file: string) {
     if (path.extname(file).toLowerCase() !== '.glb' || (await stat(file)).size > AVATAR_MODEL_MAX_BYTES) throw new Error('请选择 15 MiB 以内的 GLB 模型。 / Choose a GLB model up to 15 MiB.')

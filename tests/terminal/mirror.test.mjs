@@ -69,6 +69,18 @@ test('shell commands are recorded and finish at the next prompt', async () => {
   mirror.dispose()
 })
 
+test('a command that arrives together with Enter is recorded before the shell shows it', async () => {
+  const mirror = new TerminalMirror({ cols: 60, rows: 8, shellPrompts: true })
+  await mirror.write(PROMPT)
+  mirror.input('cla', 'user'); await mirror.write('cla')
+  mirror.input('ude\r', 'user')
+  assert.equal(mirror.info().lastCommand.text, 'claude')
+  await mirror.write('\r\n' + PROMPT)
+  mirror.input('\x1b[200~codex\x1b[201~\r', 'user')
+  assert.equal(mirror.info().lastCommand.text, 'codex')
+  mirror.dispose()
+})
+
 test('commands typed by the supervisor are recorded verbatim', async () => {
   const mirror = new TerminalMirror({ cols: 60, rows: 8, shellPrompts: true })
   await mirror.write(PROMPT)

@@ -54,7 +54,7 @@ export function ConfirmDialog({
     <Dialog open={open} onOpenChange={next => { if (!busy) onOpenChange(next) }}>
       <DialogContent className="sm:max-w-[440px]" onCloseAutoFocus={onCloseAutoFocus}>
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2.5">
+          <DialogTitle className="flex items-center gap-2.5 pr-6 [overflow-wrap:anywhere]">
             {destructive && (
               <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-danger/10 text-danger">
                 <AlertTriangle className="h-4 w-4" />

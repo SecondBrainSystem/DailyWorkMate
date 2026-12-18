@@ -88,14 +88,16 @@ export function DataManagement() {
   }
 
   const handleImportConfig = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0]
+    const input = event.target
+    const file = input.files?.[0]
     if (!file) return
 
-    setIsImporting(true)
     try {
       if (file.size > 2 * 1024 * 1024) throw new Error(t('settings.configurationTooLarge'))
       const text = await file.text()
       const config = readConfigurationBackup(JSON.parse(text))
+      if (!await confirm(t('settings.importConfirm', { name: file.name }), t('settings.importConfirmEffect'))) return
+      setIsImporting(true)
       if (await updateConfig(config)) {
         toast({
           title: t('common.success'),
@@ -110,7 +112,8 @@ export function DataManagement() {
       })
     } finally {
       setIsImporting(false)
-      event.target.value = ''
+      // Cleared in every case, so the same file can be chosen again after cancelling.
+      input.value = ''
     }
   }
 
@@ -272,7 +275,7 @@ export function DataManagement() {
               <Download className="h-4 w-4" />
               {isExporting ? t('settings.exporting') : t('settings.exportConfig')}
             </Button>
-            <div className="relative">
+            <div className="relative rounded-lg has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/60 has-[:focus-visible]:ring-offset-2 has-[:focus-visible]:ring-offset-background">
               <input
                 type="file"
                 accept=".json"

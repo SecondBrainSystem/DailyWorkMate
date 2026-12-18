@@ -4,7 +4,8 @@ import { getToolProtocol } from './protocols/index.ts'
 export class ToolStreamParser {
   private readonly plan: ToolCallingPlan
   private buffer = ''
-  private isBufferingToolCall = false
+  /** True once the buffer starts with a complete start marker; until then it holds a possible one. */
+  private insideToolCall = false
   private emittedToolCall = false
   private nextToolCallIndex = 0
 
@@ -18,26 +19,14 @@ export class ToolStreamParser {
     this.buffer += content
     const chunks: any[] = []
 
-    if (!this.isBufferingToolCall) {
+    if (!this.insideToolCall) {
       const markerStart = findMarkerStart(this.buffer, this.plan)
-      if (markerStart.matched) {
-        if (markerStart.index > 0) {
-          chunks.push(createContentChunk(baseChunk, this.buffer.slice(0, markerStart.index), includeRole))
-        }
-        this.buffer = this.buffer.slice(markerStart.index)
-        this.isBufferingToolCall = true
-      } else if (markerStart.partial) {
-        if (markerStart.index > 0) {
-          chunks.push(createContentChunk(baseChunk, this.buffer.slice(0, markerStart.index), includeRole))
-          this.buffer = this.buffer.slice(markerStart.index)
-        }
-        this.isBufferingToolCall = true
-        return chunks
-      } else {
-        chunks.push(createContentChunk(baseChunk, this.buffer, includeRole))
-        this.buffer = ''
-        return chunks
-      }
+      // Text before a marker is released, and so is a held "<" or "[" once the text after it rules a marker out.
+      const text = markerStart.index === -1 ? this.buffer : this.buffer.slice(0, markerStart.index)
+      if (text) chunks.push(createContentChunk(baseChunk, text, includeRole))
+      this.buffer = this.buffer.slice(text.length)
+      if (!markerStart.matched) return chunks
+      this.insideToolCall = true
     }
 
     const parsed = parseBufferedToolCall(this.buffer, this.plan)
@@ -52,13 +41,13 @@ export class ToolStreamParser {
         chunks.push(createToolCallChunk(baseChunk, indexedToolCall, includeRole && !this.emittedToolCall))
       }
       this.emittedToolCall = true
-      this.isBufferingToolCall = false
+      this.insideToolCall = false
       this.buffer = ''
       return chunks
     }
 
     if (parsed.invalidToolNames.length > 0 || parsed.rawMatches.length > 0) {
-      this.isBufferingToolCall = false
+      this.insideToolCall = false
       this.buffer = ''
     }
 
@@ -81,14 +70,14 @@ export class ToolStreamParser {
         return createToolCallChunk(baseChunk, indexedToolCall, false)
       })
       this.buffer = ''
-      this.isBufferingToolCall = false
+      this.insideToolCall = false
       return chunks
     }
 
     const shouldReleaseText = !this.emittedToolCall
     const text = this.buffer
     this.buffer = ''
-    this.isBufferingToolCall = false
+    this.insideToolCall = false
     return shouldReleaseText ? [createContentChunk(baseChunk, text, false)] : []
   }
 
@@ -97,7 +86,7 @@ export class ToolStreamParser {
   }
 
   isBuffering(): boolean {
-    return this.isBufferingToolCall
+    return this.buffer.length > 0
   }
 }
 

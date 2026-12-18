@@ -95,7 +95,9 @@ export class TerminalMirror {
     if (this.options.shellPrompts && this.atPrompt) {
       if (this.promptPrefix === undefined) this.promptPrefix = this.cursorLine().slice(0, this.terminal.buffer.active.cursorX)
       if (data.includes('\r')) {
-        const typed = command ?? this.pendingCommand ?? this.cursorLine().slice(this.promptPrefix.length)
+        // Text that arrives together with Enter is not on the screen yet.
+        const unseen = data.slice(0, data.indexOf('\r')).replace(/\x1b\[20[01]~/g, '')
+        const typed = command ?? this.pendingCommand ?? this.cursorLine().slice(this.promptPrefix.length) + (/[\x00-\x1f\x7f]/.test(unseen) ? '' : unseen)
         const text = typed.trim().slice(0, 500)
         this.atPrompt = false; this.promptPrefix = undefined; this.pendingCommand = undefined
         if (text) this.lastCommand = { text, startedAt: this.now(), source }

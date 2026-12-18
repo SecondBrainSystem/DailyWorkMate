@@ -4,8 +4,8 @@ import {
   createParseResult,
   genericToolResultBlock,
   detectMarkers,
+  matchToolBlocks,
   renderToolList,
-  stripFencedCodeBlocks,
   toolNames,
 } from './shared.ts'
 
@@ -24,20 +24,18 @@ Use Anthropic-style tool invocation only when this protocol is enabled.`
   },
 
   parse(content, context) {
-    const parseable = stripFencedCodeBlocks(content)
     const allowedNames = toolNames(context.tools)
     const rawMatches: string[] = []
     const invalidToolNames: string[] = []
     const toolCalls = []
     const blockPattern = /<antml:function_calls>([\s\S]*?)<\/antml:function_calls>/g
-    let blockMatch: RegExpExecArray | null
 
-    while ((blockMatch = blockPattern.exec(parseable)) !== null) {
-      rawMatches.push(blockMatch[0])
+    for (const block of matchToolBlocks(content, blockPattern)) {
+      rawMatches.push(block)
       const invokePattern = /<antml:invoke\s+name="([^"]+)"\s*>([\s\S]*?)<\/antml:invoke>/g
       let invokeMatch: RegExpExecArray | null
 
-      while ((invokeMatch = invokePattern.exec(blockMatch[1])) !== null) {
+      while ((invokeMatch = invokePattern.exec(block)) !== null) {
         const name = invokeMatch[1].trim()
         if (!allowedNames.has(name)) {
           invalidToolNames.push(name)
@@ -68,7 +66,7 @@ Use Anthropic-style tool invocation only when this protocol is enabled.`
     }
 
     return createParseResult({
-      content: rawMatches.reduce((acc, raw) => acc.replace(raw, ''), parseable).trim(),
+      content: rawMatches.reduce((acc, raw) => acc.replace(raw, ''), content).trim(),
       toolCalls,
       protocol: 'anthropic_tool_use',
       rawMatches,

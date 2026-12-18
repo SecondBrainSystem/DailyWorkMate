@@ -5,8 +5,8 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { useNavigationStore } from '@/stores/navigationStore'
 
 /**
- * Navigates unless a page has registered unsaved changes, in which case the
- * shared confirm dialog asks first. Use for every in-app menu or switcher.
+ * Navigates unless a page has registered a blocker (unsaved changes, a running reply), in
+ * which case the shared confirm dialog asks first. Use for every in-app menu or switcher.
  */
 export function useGuardedNavigate() {
   const navigate = useNavigate()
@@ -18,7 +18,7 @@ export function useGuardedNavigate() {
   }, [navigate, pathname, setPendingNavigation])
 }
 
-/** Single "discard unsaved changes?" dialog, mounted once in the layout so it works with the sidebar hidden. */
+/** Single "leave this page?" dialog, mounted once in the layout so it works with the sidebar hidden. */
 export function NavigationGuardDialog() {
   const { t } = useTranslation()
   const { blockers, isDialogOpen, confirmNavigation, cancelNavigation } = useNavigationStore()
@@ -32,9 +32,9 @@ export function NavigationGuardDialog() {
       open={isDialogOpen}
       onOpenChange={(open) => { if (!open) cancelNavigation() }}
       destructive
-      title={t('proxy.unsavedChangesTitle')}
+      title={blockers[0]?.title || t('proxy.unsavedChangesTitle')}
       description={blockers[0]?.message || t('proxy.unsavedChangesDescription')}
-      confirmLabel={t('proxy.discardAndLeave')}
+      confirmLabel={blockers[0]?.confirmLabel || t('proxy.discardAndLeave')}
       onConfirm={confirmNavigation}
     />
   )

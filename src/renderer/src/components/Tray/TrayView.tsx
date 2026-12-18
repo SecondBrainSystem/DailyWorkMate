@@ -212,7 +212,7 @@ export function TrayView() {
             <div className="min-w-0 flex-1">
               <div className="mb-1 flex items-center gap-1.5">
                 <Zap size={12} className="text-primary" />
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">API Endpoint</span>
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">{t('providers.apiEndpoint')}</span>
               </div>
               <button
                 onClick={handleCopyUrl}
@@ -298,7 +298,7 @@ export function TrayView() {
                   <div className="flex min-w-0 items-center gap-2.5">
                     <div className={cn('h-2 w-2 flex-shrink-0 rounded-full', isActive ? 'bg-success' : 'bg-muted-foreground/40')} />
                     <span className="truncate text-sm font-medium">
-                      {account.name || account.email || 'Unknown'}
+                      {account.name || account.email || t('providers.unknown')}
                     </span>
                   </div>
                   <span className={cn(

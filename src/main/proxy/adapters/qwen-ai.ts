@@ -9,6 +9,7 @@ import { buildQwenAiConversation } from './providerModelOptions'
 
 import axios, { AxiosResponse } from 'axios'
 import { PassThrough } from 'stream'
+import { StringDecoder } from 'string_decoder'
 import { createParser } from 'eventsource-parser'
 import { Account, Provider } from '../../store/types'
 import { hasToolUse, parseToolUse, ToolCall } from '../promptToolUse'
@@ -713,7 +714,8 @@ export class QwenAiStreamHandler {
         },
       })
 
-      stream.on('data', (buffer: Buffer) => parser.feed(buffer.toString()))
+      const decoder = new StringDecoder('utf8')
+      stream.on('data', (buffer: Buffer) => parser.feed(decoder.write(buffer)))
       stream.once('error', (err: Error) => {
         safeConsole.error('[QwenAI] Non-stream error:', err)
         rejectOnce(err)

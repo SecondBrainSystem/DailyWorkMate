@@ -6,7 +6,6 @@ import {
   detectMarkers,
   normalizeArguments,
   renderToolList,
-  stripFencedCodeBlocks,
   toolNames,
 } from './shared.ts'
 
@@ -25,7 +24,7 @@ When Codex Responses compatibility is enabled, emit response items with type "fu
   },
 
   parse(content, context) {
-    const parseable = stripFencedCodeBlocks(content).trim()
+    const parseable = content.trim()
     const allowedNames = toolNames(context.tools)
     const rawMatches: string[] = []
     const invalidToolNames: string[] = []

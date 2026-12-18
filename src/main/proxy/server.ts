@@ -18,6 +18,7 @@ import { isInternalProxyKey } from './internalAuth'
 import { describeProxyListenError } from './listenError'
 import { authorizeApiKey } from './apiKeyAuth'
 import { isLoopbackAddress } from '../../shared/proxyListeners'
+import { isLocalHostHeader } from './localHost'
 import { freeModelSource } from '../../shared/freeModels'
 import { fallbackUserInput } from './requestLogInput'
 
@@ -131,6 +132,13 @@ export class ProxyServer {
         return
       }
       if (auth.keyId) storeManager.recordApiKeyUsage(auth.keyId)
+      // Without a key, only the address shows that the caller is local, and a website can point its own
+      // name at 127.0.0.1 (DNS rebinding). The browser still sends that name as Host.
+      else if (!isLocalHostHeader(ctx.get('Host'), [config.proxyHost, ...(config.additionalProxyListeners || []).map(listener => listener.host)])) {
+        ctx.status = 403
+        ctx.body = { error: { message: 'Host is not allowed without an API key. Use 127.0.0.1 or localhost, or enable API key authentication. / 未使用 API Key 时不允许此 Host。请改用 127.0.0.1 或 localhost，或开启 API Key 认证。', type: 'invalid_request_error', code: 'host_not_allowed' } }
+        return
+      }
 
       await next()
     })

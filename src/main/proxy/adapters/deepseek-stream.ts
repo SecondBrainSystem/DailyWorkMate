@@ -5,6 +5,7 @@ import { safeConsole } from '../../../shared/safeConsole.ts'
  */
 
 import { PassThrough } from 'stream'
+import { StringDecoder } from 'string_decoder'
 import { parseToolCallsFromText } from '../utils/toolParser.ts'
 import { ToolStreamParser } from '../toolCalling/ToolStreamParser.ts'
 import type { ToolCallingPlan } from '../toolCalling/types.ts'
@@ -197,9 +198,10 @@ export class DeepSeekStreamHandler {
     const isSearchSilentModel = this.isSearchSilentModel()
 
     let buffer = ''
+    const decoder = new StringDecoder('utf8')
 
     stream.on('data', (chunk: Buffer) => {
-      buffer += chunk.toString()
+      buffer += decoder.write(chunk)
       const lines = buffer.split('\n')
       buffer = lines.pop() || ''
 
@@ -465,9 +467,10 @@ export class DeepSeekStreamHandler {
 
     return new Promise((resolve, reject) => {
       let buffer = ''
+      const decoder = new StringDecoder('utf8')
 
       stream.on('data', (chunk: Buffer) => {
-        buffer += chunk.toString()
+        buffer += decoder.write(chunk)
         const lines = buffer.split('\n')
         buffer = lines.pop() || ''
 

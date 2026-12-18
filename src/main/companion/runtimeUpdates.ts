@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream, createWriteStream, existsSync, readFileSync } from 'node:fs'
-import { chmod, lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -125,6 +125,18 @@ export function managedRuntimeExecutable(home: string): string | undefined {
   if (!active) return undefined
   const executable = path.join(runtimeRoot(home), active.directory, executableName())
   return existsSync(executable) ? executable : undefined
+}
+
+/** Only the active runtime and the one a rollback restores are ever started again; older ones just fill the disk. */
+async function removeOldRuntimes(root: string, kept: string[]): Promise<void> {
+  // A portable folder can serve several systems; leave the runtimes of the others alone.
+  const own = new RegExp(`^v\\d+\\.\\d+\\.\\d+-${process.platform}-${process.arch}-[0-9a-f-]{36}$`)
+  const old = (await readdir(root).catch(() => [])).filter(name => own.test(name) && !kept.includes(name))
+  for (const name of old) {
+    // Windows keeps the file of a process that is still ending; the next update removes it.
+    try { await rm(path.join(root, name), { recursive: true, force: true }) }
+    catch (error) { console.warn('[Companion] Cannot remove an old OpenCode runtime:', (error as Error).message) }
+  }
 }
 
 // Used when the service cannot start a newly installed runtime. No executable
@@ -320,6 +332,8 @@ export class OpenCodeRuntimeUpdates {
       await atomicJson(path.join(root, 'active.json'), { version: release.version, platform: process.platform, arch: process.arch, directory } satisfies ActiveRuntime)
       this.saved = { latestVersion: release.version, releaseUrl: release.releaseUrl, checkedAt: this.io.now(), error: '' }
       await atomicJson(path.join(root, 'updates.json'), this.saved)
+      // Without a known previous runtime nothing proves which of the others is still wanted.
+      if (previous) await removeOldRuntimes(root, [directory, previous.directory])
       return { ...await this.status(), installing: false }
     } catch (error) {
       this.saved = { ...this.saved, error: 'OpenCode update failed: ' + (error as Error).message }

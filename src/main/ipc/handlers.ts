@@ -1,4 +1,4 @@
-import { ipcMain, app, BrowserWindow, shell, session } from 'electron'
+import { ipcMain, app, BrowserWindow, nativeTheme, shell, session } from 'electron'
 import { applyAutoStart } from '../store/autoStart'
 import { registerCompanionHandlers, clearCompanionData } from '../companion/ipc'
 import { registerInternalInferenceHandlers } from '../inference/ipc'
@@ -78,6 +78,13 @@ function clearAccountCooldowns(accountId: string, reason: string): void {
 let stopRequestLogPush: (() => void) | undefined
 let oauthProgress: ((event: unknown) => void) | undefined
 
+/** Title bars, native dialogs and menus follow the theme chosen in the application, not only the system's. */
+function applyNativeTheme(): void {
+  const { theme } = storeManager.getConfig()
+  // Electron throws for any other value, and an old or imported configuration may hold one.
+  nativeTheme.themeSource = theme === 'light' || theme === 'dark' ? theme : 'system'
+}
+
 export async function registerIpcHandlers(mainWindow: BrowserWindow | null): Promise<void> {
   for (const channel of Object.values(IpcChannels)) if (typeof channel === 'string') ipcMain.removeHandler(channel)
   ipcMain.handle(IpcChannels.STORE_INIT_ERROR, () => ({ message: storeManager.getInitializationError()?.message || null }))
@@ -104,6 +111,7 @@ export async function registerIpcHandlers(mainWindow: BrowserWindow | null): Pro
   }
   
   storeManager.setMainWindow(mainWindow)
+  applyNativeTheme()
   // Internal inference has an application lifetime, independent of public listeners.
   sessionManager.initialize()
   const inferenceConfig = storeManager.getConfig()
@@ -163,6 +171,7 @@ export async function registerIpcHandlers(mainWindow: BrowserWindow | null): Pro
 
   ipcMain.handle(IpcChannels.CONFIG_UPDATE, async (_, updates: Partial<AppConfig>) => {
     const newConfig = ConfigManager.update(updates)
+    applyNativeTheme()
     
     BrowserWindow.getAllWindows().forEach((win) => {
       if (!win.isDestroyed()) {
@@ -191,6 +200,7 @@ export async function registerIpcHandlers(mainWindow: BrowserWindow | null): Pro
     }
     if (key === 'config') {
       ConfigManager.update(value as Partial<AppConfig>)
+      applyNativeTheme()
       const config = storeManager.getConfig()
       BrowserWindow.getAllWindows().forEach((win) => {
         if (!win.isDestroyed()) {
@@ -221,6 +231,7 @@ export async function registerIpcHandlers(mainWindow: BrowserWindow | null): Pro
     await sharedProxyServer.stop()
     await clearCompanionData()
     storeManager.clearAll()
+    applyNativeTheme()
   })
 
   ipcMain.handle(IpcChannels.PROVIDERS_GET_ALL, async (): Promise<Provider[]> => {
@@ -576,6 +587,8 @@ export async function registerIpcHandlers(mainWindow: BrowserWindow | null): Pro
 
   ipcMain.handle(IpcChannels.ACCOUNTS_VALIDATE, async (_, accountId: string): Promise<boolean> => {
     const result = await AccountManager.validate(accountId)
+    // Neither valid nor invalid: the stored status is unchanged, so report why instead of "invalid credentials".
+    if (result.inconclusive) throw new Error('暂时无法校验，账号状态保持不变 / Could not check the account; its status is unchanged' + (result.error ? ': ' + result.error : ''))
     if (result.valid) clearAccountCooldowns(accountId, 'credentials re-validated')
     return result.valid
   })
@@ -889,7 +902,8 @@ export async function registerIpcHandlers(mainWindow: BrowserWindow | null): Pro
   ipcMain.handle(IpcChannels.API_PROVIDERS_UPDATE, async (_, update: ApiProviderUpdate): Promise<ApiProviderUpdateResult> => updateApiProvider(update, apiProviderStore))
   ipcMain.handle(IpcChannels.APP_GET_STARTUP_OPTIONS, async (): Promise<StartupOptions> => readStartupOptions())
   ipcMain.handle(IpcChannels.APP_SET_STARTUP_OPTIONS, async (_, value: StartupOptions): Promise<StartupOptions> => saveStartupOptions(value))
-  ipcMain.handle(IpcChannels.APP_RELAUNCH, async (): Promise<void> => { app.relaunch(); app.quit() })
+  // The quit may still be cancelled, so index.ts schedules the new start only once it is confirmed.
+  ipcMain.handle(IpcChannels.APP_RELAUNCH, async (): Promise<void> => { app.relaunchOnQuit = true; app.quit() })
 
   ipcMain.handle(IpcChannels.APP_OPEN_EXTERNAL, async (_, url: string): Promise<void> => {
     if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) throw new Error('Only HTTP and HTTPS links can be opened')

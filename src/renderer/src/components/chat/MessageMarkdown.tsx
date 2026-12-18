@@ -1,15 +1,18 @@
 import { Fragment, createElement, memo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { listLevel, parseInline, parseListItem } from '@/lib/markdown'
 
 function inline(text: string): ReactNode[] {
-  return text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|~~[^~\n]+~~|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))/g).map((part, index) => {
-    if (part.startsWith('`') && part.endsWith('`')) return <code key={index} className="rounded bg-foreground/10 px-1 font-mono">{part.slice(1, -1)}</code>
-    if (part.startsWith('**') && part.endsWith('**')) return <strong key={index}>{part.slice(2, -2)}</strong>
-    if (part.startsWith('*') && part.endsWith('*')) return <em key={index}>{part.slice(1, -1)}</em>
-    if (part.startsWith('~~') && part.endsWith('~~')) return <del key={index}>{part.slice(2, -2)}</del>
-    const link = part.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/)
-    if (link) return <a key={index} href={link[2]} target="_blank" rel="noreferrer" className="underline">{link[1]}</a>
-    return <Fragment key={index}>{part}</Fragment>
+  return parseInline(text).map((part, index) => {
+    switch (part.kind) {
+      case 'code': return <code key={index} className="rounded bg-foreground/10 px-1 font-mono">{part.text}</code>
+      case 'strong': return <strong key={index}>{inline(part.text)}</strong>
+      case 'strongEm': return <strong key={index}><em>{inline(part.text)}</em></strong>
+      case 'em': return <em key={index}>{inline(part.text)}</em>
+      case 'del': return <del key={index}>{inline(part.text)}</del>
+      case 'link': return <a key={index} href={part.href} target="_blank" rel="noreferrer" className="underline">{part.text}</a>
+      default: return <Fragment key={index}>{part.text}</Fragment>
+    }
   })
 }
 
@@ -20,12 +23,13 @@ function CopyCode({ code }: { code: string }) {
     try { await navigator.clipboard.writeText(code); setResult('copied') }
     catch { setResult('error') }
   }
-  return <button aria-label={t('common.copy')} title={result ? t(`common.${result}`) : t('common.copy')} onClick={() => void copy()}>{result === 'copied' ? '✓' : result === 'error' ? '!' : '⧉'}</button>
+  return <button type="button" className="-my-0.5 -mr-1.5 grid h-6 w-6 shrink-0 place-items-center rounded-md text-sm text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60" aria-label={t('common.copy')} title={result ? t(`common.${result}`) : t('common.copy')} onClick={() => void copy()}>{result === 'copied' ? '✓' : result === 'error' ? '!' : '⧉'}</button>
 }
 
 const cells = (line: string) => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(cell => cell.trim())
 function prose(part: string): ReactNode[] {
   const lines = part.split('\n'), result: ReactNode[] = []
+  let listIndents: number[] = []
   for (let row = 0; row < lines.length; row++) {
     const line = lines[row]
     const header = cells(line), separator = cells(lines[row + 1] || '')
@@ -37,9 +41,14 @@ function prose(part: string): ReactNode[] {
       row = next - 1
       continue
     }
-    const heading = line.match(/^(#{1,6})\s+(.+)/), list = line.match(/^\s*([-*]|\d+\.)\s+(.+)/), quote = line.match(/^>\s?(.*)/)
+    const heading = line.match(/^(#{1,6})\s+(.+)/), list = parseListItem(line), quote = line.match(/^>\s?(.*)/)
+    // A blank or indented line may continue a list; any other text ends it.
+    if (!list && /^\S/.test(line)) listIndents = []
     if (heading) result.push(createElement(`h${heading[1].length}`, { key: row, className: 'mt-3 font-semibold' }, inline(heading[2])))
-    else if (list) result.push(<div key={row} className="pl-3">{list[1].match(/\d/) ? list[1] : '•'} {inline(list[2])}</div>)
+    else if (list) {
+      const level = Math.min(listLevel(listIndents, list.indent), 6)
+      result.push(<div key={row} style={{ paddingLeft: `${0.75 + level * 1.25}rem` }}>{/\d/.test(list.marker) ? list.marker : level % 2 ? '◦' : '•'} {inline(list.text)}</div>)
+    }
     else if (quote) result.push(<blockquote key={row} className="border-l-2 pl-3 text-muted-foreground">{inline(quote[1])}</blockquote>)
     else result.push(<Fragment key={row}>{inline(line)}{row < lines.length - 1 ? '\n' : ''}</Fragment>)
   }

@@ -234,6 +234,8 @@ export class AccountManager {
     }
     
     const result = await validateCredentials(provider, account.credentials)
+    // An account must not leave the rotation because this computer was offline or the provider was busy.
+    if (result.inconclusive) return result
     storeManager.updateAccount(id, { lastValidatedAt: result.validatedAt })
     
     if (result.valid) {

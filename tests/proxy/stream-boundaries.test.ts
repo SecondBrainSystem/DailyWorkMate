@@ -5,7 +5,7 @@ import { setImmediate as nextTurn } from 'node:timers/promises'
 import { jsonSseTransform } from '../../src/main/proxy/jsonSseTransform.ts'
 import { readUpstreamErrorBody } from '../../src/main/proxy/upstreamError.ts'
 import { parseStoredCookies } from '../../src/main/proxy/adapters/storedCookies.ts'
-import { watchResponseStream } from '../../src/main/proxy/responseStream.ts'
+import { relayResponseStream, watchResponseStream } from '../../src/main/proxy/responseStream.ts'
 
 test('an error emitted before the forwarder attaches is propagated without waiting for timeout', { timeout: 1000 }, async () => {
   const source = new PassThrough()
@@ -42,6 +42,22 @@ test('upstream error decoding preserves split multilingual text and bounds the o
   assert.deepEqual(await readUpstreamErrorBody(Readable.from(Array.from(source, byte => Buffer.from([byte])))), { error: '模型不存在🙂' })
   const oversized = await readUpstreamErrorBody(Readable.from(['x'.repeat(70000)])) as { message: string }
   assert.equal(oversized.message.length, 1000)
+})
+
+test('an empty upstream error body is absent, so the HTTP status is reported', async () => {
+  assert.equal(await readUpstreamErrorBody(Readable.from([])), undefined)
+})
+
+test('the end of a reply delivered in one burst reaches a slow client', async () => {
+  const pieces = Array.from({ length: 5000 }, (_value, index) => `data: {"choices":[{"delta":{"content":"${String(index).padStart(20, '0')}"}}]}\n\n`)
+  const source = [...pieces, 'data: [DONE]\n\n']
+  let completed: Error | undefined | null = null
+  const output = relayResponseStream(Readable.from(source), [], 'openai', error => { completed = error })
+  let received = ''
+  for await (const chunk of output) { received += chunk; await nextTurn() }
+  assert.equal(received.length, source.join('').length)
+  assert.ok(received.endsWith('data: [DONE]\n\n'))
+  assert.equal(completed, undefined)
 })
 
 test('saved cookies parse JSON and header forms without losing embedded equals or changing old objects', () => {

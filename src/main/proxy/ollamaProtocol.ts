@@ -1,8 +1,9 @@
 import { Transform } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
 import { jsonSseTransform } from './jsonSseTransform.ts'
+import { mergeToolName } from './protocol/responsesStream.ts'
 import { createThinkTagStreamSplitter } from './protocol/thinkTags.ts'
-import type { ChatCompletionRequest, ChatMessage } from './types'
+import type { ChatCompletionRequest, ChatMessage, ChatMessageContent } from './types'
 import { ModelFeatureError, normalizeFeatureRequest, ollamaThinking } from './modelFeatures.ts'
 import { explicitThinking } from '../../shared/modelFeatures.ts'
 
@@ -172,6 +173,16 @@ export function ollamaGenerateToOpenAI(data: any, fallbackModel: string): Record
   }
 }
 
+/**
+ * A Claude model name's version as major * 100 + minor (claude-opus-4-8 is 408). Infinity for a Claude
+ * name without one, which is an alias of a current model; undefined for every other model.
+ */
+function claudeVersion(model: string): number | undefined {
+  if (!/claude/i.test(model)) return undefined
+  const match = model.match(/claude[^\d]*(\d{1,2})(?:[-.](\d{1,2}))?(?!\d)/i)
+  return match ? Number(match[1]) * 100 + Number(match[2] || 0) : Infinity
+}
+
 export function openAIToClaudeRequest(request: ChatCompletionRequest, model: string): Record<string, unknown> {
   request = normalizeFeatureRequest(request)
   const system: string[] = []
@@ -206,7 +217,12 @@ export function openAIToClaudeRequest(request: ChatCompletionRequest, model: str
   const maxTokens = request.max_completion_tokens ?? request.max_tokens ?? (enabled ? 4096 : 1024)
   const nativeThinking = typeof request.thinking === 'object' ? request.thinking : undefined
   const budget = nativeThinking?.budget_tokens ?? Math.min(1024, maxTokens - 1)
-  const adaptive = nativeThinking?.type === 'adaptive' || /claude.*(?:opus|sonnet)[-.]4[-.]6/.test(model)
+  // Claude 4.6 and later think adaptively; from 4.7 on, a thinking budget and sampling parameters are refused.
+  const version = claudeVersion(model)
+  const adaptive = nativeThinking?.type === 'adaptive' || (version !== undefined && version >= 406)
+  const sampling = !enabled && (version === undefined || version < 407)
+  // These models always think, and refuse an explicit "disabled".
+  const alwaysThinks = /claude.*(?:fable|mythos)/i.test(model) || (version !== undefined && version >= 505 && !/haiku/i.test(model))
   if (enabled && !adaptive && budget < 1024) throw new ModelFeatureError('Claude thinking needs max_tokens > 1024 and a thinking budget of at least 1024.', 'max_tokens')
   if (enabled && !adaptive && budget >= maxTokens) throw new ModelFeatureError('thinking.budget_tokens must be smaller than max_tokens.', 'thinking')
   return {
@@ -214,8 +230,8 @@ export function openAIToClaudeRequest(request: ChatCompletionRequest, model: str
     system: system.join('\n\n') || undefined,
     messages,
     max_tokens: maxTokens,
-    ...(enabled ? {} : { temperature: request.temperature, top_p: request.top_p }),
-    ...(enabled === undefined ? {} : { thinking: enabled ? adaptive ? { type: 'adaptive' } : { type: 'enabled', budget_tokens: budget } : { type: 'disabled' } }),
+    ...(sampling ? { temperature: request.temperature, top_p: request.top_p } : {}),
+    ...(enabled === undefined || (!enabled && alwaysThinks) ? {} : { thinking: enabled ? adaptive ? { type: 'adaptive' } : { type: 'enabled', budget_tokens: budget } : { type: 'disabled' } }),
     stream: Boolean(request.stream),
     stop_sequences: typeof request.stop === 'string' ? [request.stop] : request.stop,
     tool_choice: request.tool_choice === undefined ? undefined
@@ -263,6 +279,37 @@ function validateNativeRequest(request: any): void {
   }
 }
 
+function claudeImagePart(part: any): ChatMessageContent {
+  const source = part?.source
+  if (!source || (source.type !== 'base64' && source.type !== 'url')) throw new ModelFeatureError('Invalid Claude image source', 'messages')
+  if (source.type === 'base64' && (!/^image\/(png|jpeg|gif|webp)$/.test(source.media_type) || typeof source.data !== 'string' || !source.data)) throw new ModelFeatureError('Invalid Claude base64 image', 'messages')
+  const url = source.type === 'base64' ? `data:${source.media_type};base64,${source.data}` : source.url
+  return { type: 'image_url', image_url: { url } }
+}
+
+/** Text of a Claude document block, or undefined for one without text (a PDF, a URL or a file id). */
+function claudeDocumentText(part: any): string | undefined {
+  const source = part?.source
+  const text = source?.type === 'text' ? source.data : source?.type === 'content' ? source.content : undefined
+  const body = Array.isArray(text) && text.every((block: any) => block?.type === 'text')
+    ? text.map((block: any) => block.text || '').join('\n') : text
+  if (typeof body !== 'string') return undefined
+  return part.title ? `${part.title}\n${body}` : body
+}
+
+/**
+ * Why a Messages body cannot be sent to a provider that does not speak Anthropic, or undefined. Other
+ * protocols have no PDF or file block, so the model would answer as if the document were empty.
+ */
+export function unconvertibleClaudeContent(body: Record<string, unknown>): string | undefined {
+  const blocks = (Array.isArray(body.messages) ? body.messages : []).flatMap((message: any) => Array.isArray(message?.content) ? message.content : [])
+  const documents = blocks.flatMap((block: any) => block?.type === 'tool_result' && Array.isArray(block.content) ? block.content : [block])
+    .filter((block: any) => block?.type === 'document')
+  return documents.some((block: any) => claudeDocumentText(block) === undefined)
+    ? '该供应商不支持 PDF 或文件类文档，请改用 Anthropic 协议的供应商，或以文本方式提供内容。 / This provider cannot read PDF or file documents. Use a provider with an Anthropic endpoint, or send the content as text.'
+    : undefined
+}
+
 export function claudeRequestToOpenAI(request: any): ChatCompletionRequest {
   validateNativeRequest(request)
   const choice = request.tool_choice
@@ -295,17 +342,12 @@ export function claudeRequestToOpenAI(request: any): ChatCompletionRequest {
       continue
     }
     const parts = Array.isArray(item?.content) ? item.content : []
-    const content = parts.flatMap((part: any) => {
+    const content: ChatMessageContent[] = parts.flatMap((part: any): ChatMessageContent[] => {
       if (!part || typeof part !== 'object') throw new ModelFeatureError('Invalid content block', 'messages')
-      if (part?.type === 'text') return [{ type: 'text' as const, text: part.text || '' }]
-      if (part?.type === 'image') {
-        const source = part?.source
-        if (!source || (source.type !== 'base64' && source.type !== 'url')) throw new ModelFeatureError('Invalid Claude image source', 'messages')
-        if (source.type === 'base64' && (!/^image\/(png|jpeg|gif|webp)$/.test(source.media_type) || typeof source.data !== 'string' || !source.data)) throw new ModelFeatureError('Invalid Claude base64 image', 'messages')
-        const url = source.type === 'base64' ? `data:${source.media_type};base64,${source.data}` : source.url
-        return [{ type: 'image_url' as const, image_url: { url } }]
-      }
-      return []
+      if (part?.type === 'text') return [{ type: 'text', text: part.text || '' }]
+      if (part?.type === 'image') return [claudeImagePart(part)]
+      // Only an Anthropic upstream gets a PDF, from the original body; the note keeps the turn from being empty here.
+      return part.type === 'document' ? [{ type: 'text', text: claudeDocumentText(part) ?? '[document]' }] : []
     })
     // A missing id stays missing: preprocessChatRequest gives a deterministic one, so the
     // same history is sent byte for byte on every turn and the upstream's prompt cache holds.
@@ -316,23 +358,29 @@ export function claudeRequestToOpenAI(request: any): ChatCompletionRequest {
     }))
     // Tool results answer the previous assistant turn; OpenAI-compatible upstreams reject a user
     // message between tool_calls and their results, so text in the same Claude turn goes after them.
+    // A tool message holds text only, so images in a result go to the user message after it.
+    const resultImages: ChatMessageContent[] = []
     for (const part of parts.filter((candidate: any) => candidate?.type === 'tool_result')) {
+      const nested: any[] = Array.isArray(part.content) ? part.content : []
       const resultContent = typeof part.content === 'string'
         ? part.content
-        : (Array.isArray(part.content) ? part.content : [])
-            .filter((nested: any) => nested?.type === 'text')
-            .map((nested: any) => nested.text || '')
+        : nested
+            .map(block => block?.type === 'text' ? block.text || '' : block?.type === 'document' ? claudeDocumentText(block) : undefined)
+            .filter(text => text !== undefined)
             .join('\n')
+      const images = nested.filter(block => block?.type === 'image').map(claudeImagePart)
+      if (images.length) resultImages.push({ type: 'text', text: `Image from tool result ${part.tool_use_id || ''}:` }, ...images)
       messages.push({
         role: 'tool',
         ...(typeof part.tool_use_id === 'string' && part.tool_use_id ? { tool_call_id: part.tool_use_id } : {}),
         content: resultContent,
       })
     }
-    if (content.length > 0 || toolCalls.length > 0) {
+    const userContent = [...resultImages, ...content]
+    if (userContent.length > 0 || toolCalls.length > 0) {
       messages.push({
         role: item?.role === 'assistant' ? 'assistant' : 'user',
-        content: content.length > 0 ? content : null,
+        content: userContent.length > 0 ? userContent : null,
         ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
       })
     }
@@ -354,6 +402,8 @@ export function claudeRequestToOpenAI(request: any): ChatCompletionRequest {
     top_p: request?.top_p,
     stop: request?.stop_sequences,
     stream: request?.stream ?? false,
+    // Many upstreams report streamed usage only on request; the converted reply always carries it.
+    ...(request.stream ? { stream_options: { include_usage: true } } : {}),
     tool_choice: choice === undefined ? undefined : choice.type === 'tool'
       ? { type: 'function', function: { name: choice.name } }
       : choice.type === 'any' ? 'required' : choice.type,
@@ -454,6 +504,7 @@ export function ollamaRequestToOpenAI(request: any): ChatCompletionRequest {
     model: request?.model || '',
     messages,
     stream: request?.stream === undefined ? true : request.stream,
+    ...(request.stream === false ? {} : { stream_options: { include_usage: true } }),
     tools: request?.tools,
     temperature: request?.options?.temperature,
     top_p: request?.options?.top_p,
@@ -688,7 +739,7 @@ function openAIUsageFromClaude(counts: ClaudeUsageCounts): Record<string, unknow
 export function createClaudeToOpenAIStream(model: string): Transform {
   const completionId = id('chatcmpl')
   const created = Math.floor(Date.now() / 1000)
-  const tools = new Map<number, number>()
+  const tools = new Map<number, { index: number; hasArguments: boolean }>()
   let finished = false
   let usageCounts = claudeUsageCounts(undefined)
   const emit = (target: Transform, delta: Record<string, unknown>, reason: string | null = null, usage = false) => {
@@ -717,9 +768,10 @@ export function createClaudeToOpenAIStream(model: string): Transform {
       if (block.type === 'thinking' && block.thinking) emit(target, { reasoning_content: block.thinking })
       if (block.type === 'tool_use') {
         const index = tools.size
-        tools.set(data.index, index)
+        const hasArguments = Boolean(block.input && Object.keys(block.input).length)
+        tools.set(data.index, { index, hasArguments })
         emit(target, { tool_calls: [{ index, id: block.id || id('call'), type: 'function', function: {
-          name: block.name, arguments: block.input && Object.keys(block.input).length ? JSON.stringify(block.input) : '',
+          name: block.name, arguments: hasArguments ? JSON.stringify(block.input) : '',
         } }] })
       }
     }
@@ -727,9 +779,16 @@ export function createClaudeToOpenAIStream(model: string): Transform {
       const delta = data.delta || {}
       if (delta.type === 'text_delta') emit(target, { content: delta.text })
       if (delta.type === 'thinking_delta') emit(target, { reasoning_content: delta.thinking })
-      if (delta.type === 'input_json_delta' && tools.has(data.index)) {
-        emit(target, { tool_calls: [{ index: tools.get(data.index), function: { arguments: delta.partial_json } }] })
+      const tool = tools.get(data.index)
+      if (delta.type === 'input_json_delta' && tool) {
+        if (delta.partial_json) tool.hasArguments = true
+        emit(target, { tool_calls: [{ index: tool.index, function: { arguments: delta.partial_json } }] })
       }
+    }
+    if (data.type === 'content_block_stop') {
+      // A tool called without arguments streams none; OpenAI clients expect a JSON object.
+      const tool = tools.get(data.index)
+      if (tool && !tool.hasArguments) emit(target, { tool_calls: [{ index: tool.index, function: { arguments: '{}' } }] })
     }
     if (data.type === 'message_delta') {
       usageCounts = claudeUsageCounts(data.usage, usageCounts)
@@ -771,7 +830,7 @@ export function createOpenAISseToOllamaStream(model: string): Transform {
     if (delta.content || delta.reasoning_content) emit(target, { content: delta.content || '', ...(delta.reasoning_content ? { thinking: delta.reasoning_content } : {}) })
     for (const call of delta.tool_calls || []) {
       const previous = tools.get(call.index || 0) || { name: '', arguments: '' }
-      tools.set(call.index || 0, { name: previous.name + (call.function?.name || ''), arguments: previous.arguments + (call.function?.arguments || '') })
+      tools.set(call.index || 0, { name: mergeToolName(previous.name, call.function?.name || ''), arguments: previous.arguments + (call.function?.arguments || '') })
     }
     if (choice.finish_reason) finishReason = choice.finish_reason
   }, finish)
@@ -806,7 +865,8 @@ export function createOpenAISseToClaudeStream(model: string): Transform {
     }
     for (let index = 0; index < nextBlock; index++) if (!closedBlocks.has(index)) emit(target, 'content_block_stop', { index })
     emit(target, 'message_delta', {
-      delta: { stop_reason: finishReason === 'length' ? 'max_tokens' : finishReason === 'tool_calls' ? 'tool_use' : 'end_turn', stop_sequence: null },
+      // Some upstreams end a tool call with "stop"; an agent runs the tool only on "tool_use".
+      delta: { stop_reason: finishReason === 'length' ? 'max_tokens' : pendingTools.size || finishReason === 'tool_calls' ? 'tool_use' : 'end_turn', stop_sequence: null },
       usage: { input_tokens: usage.prompt_tokens || 0, output_tokens: usage.completion_tokens || 0 },
     })
     emit(target, 'message_stop'); finished = true
@@ -835,7 +895,7 @@ export function createOpenAISseToClaudeStream(model: string): Transform {
     for (const call of delta.tool_calls || []) {
       const toolIndex = call.index || 0
       const previous = pendingTools.get(toolIndex) || { id: call.id || id('toolu'), name: '', arguments: '' }
-      pendingTools.set(toolIndex, { id: call.id || previous.id, name: previous.name + (call.function?.name || ''), arguments: previous.arguments + (call.function?.arguments || '') })
+      pendingTools.set(toolIndex, { id: call.id || previous.id, name: mergeToolName(previous.name, call.function?.name || ''), arguments: previous.arguments + (call.function?.arguments || '') })
     }
     if (choice.finish_reason) finishReason = choice.finish_reason
   }, finish)

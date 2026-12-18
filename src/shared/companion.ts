@@ -1,6 +1,9 @@
 export type CompanionMode = 'chat' | 'agent'
 export type AvatarState = 'idle' | 'listening' | 'thinking' | 'speaking' | 'working'
 export interface WorkspaceGrant { id: string; path: string; name: string; writable: boolean }
+/** A folder on a saved server. Kept apart from WorkspaceGrant, so a path of a server is never taken for one of this computer. */
+export interface RemoteWorkspace { id: string; hostId: string; path: string; name: string; writable: boolean }
+export interface RemoteWorkspaceInput { hostId: string; path: string; name?: string; writable: boolean; groupId?: string }
 export interface WorkspaceGroup { id: string; name: string; workspaceIds: string[] }
 export interface WorkspaceGroupInput { id?: string; name: string; workspaceIds: string[] }
 export interface DroppedFolder { path: string; name: string; workspaceId?: string; writable: boolean }
@@ -58,6 +61,8 @@ export interface CompanionSnapshot {
   warnings?: string[]
   settings: CompanionSettings
   workspaces: WorkspaceGrant[]
+  remoteWorkspaces?: RemoteWorkspace[]
+  /** Members can be local and remote workspaces. */
   groups: WorkspaceGroup[]
   /** Legacy chat messages from before history moved to the renderer, for one-time migration. */
   messages: CompanionMessage[]
@@ -132,6 +137,7 @@ export interface CompanionAPI {
   resetAvatar: () => Promise<CompanionSnapshot>
   resetAvatarModel: () => Promise<CompanionSnapshot>
   addWorkspace: () => Promise<CompanionSnapshot>
+  addRemoteWorkspace: (input: RemoteWorkspaceInput) => Promise<CompanionSnapshot>
   inspectFolders: (paths: string[]) => Promise<DroppedFolder[]>
   importWorkspaces: (input: WorkspaceImportInput) => Promise<CompanionSnapshot>
   openWorkspace: (id: string, relativePath?: string) => Promise<void>

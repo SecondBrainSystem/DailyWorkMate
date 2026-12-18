@@ -40,3 +40,12 @@ test('free service limits take priority over generic authentication errors and k
   assert.match(html,/HTTP 403: upstream quota reached/)
   assert.ok(!html.includes('认证失败'))
 })
+
+test('a short message of the app itself is shown as written; payloads and foreign text keep the summary', () => {
+  const own = renderToStaticMarkup(createElement(ErrorText,{error:'请先选择一个模型'}))
+  assert.match(own,/请先选择一个模型/); assert.ok(!own.includes('操作未完成') && !own.includes('<details'))
+  for (const detail of ['Something odd happened upstream','{"code":"奇怪"}','第一行\n第二行']) {
+    const html = renderToStaticMarkup(createElement(ErrorText,{error:detail}))
+    assert.match(html,/操作未完成/); assert.match(html,/<details/)
+  }
+})

@@ -1,15 +1,18 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Folder, Plus, Trash2 } from 'lucide-react'
+import { Folder, Plus, Server, Trash2 } from 'lucide-react'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
-import type { WorkspaceGrant, WorkspaceGroup, WorkspaceGroupInput } from '@shared/companion'
+import { useSshStore } from '@/stores/sshStore'
+import type { RemoteWorkspace, WorkspaceGrant, WorkspaceGroup, WorkspaceGroupInput } from '@shared/companion'
 
-export function WorkspaceGroupsPanel({ groups, workspaces, onClose, onSave, onDelete }: {
-  groups: WorkspaceGroup[]; workspaces: WorkspaceGrant[]; onClose: () => void
+export function WorkspaceGroupsPanel({ groups, workspaces, remote = [], onClose, onSave, onDelete }: {
+  groups: WorkspaceGroup[]; workspaces: WorkspaceGrant[]; remote?: RemoteWorkspace[]; onClose: () => void
   onSave: (group: WorkspaceGroupInput) => Promise<void>; onDelete: (id: string) => Promise<void>
 }) {
   const { t } = useTranslation()
+  const hosts = useSshStore(state => state.hosts)
+  const folders = [...workspaces.map(folder => ({ ...folder, server: '' })), ...remote.map(folder => ({ ...folder, server: hosts.find(host => host.id === folder.hostId)?.name || 'SSH' }))]
   const [id, setId] = useState<string | undefined>()
   const [name, setName] = useState('')
   const [members, setMembers] = useState<string[]>([])
@@ -43,8 +46,8 @@ export function WorkspaceGroupsPanel({ groups, workspaces, onClose, onSave, onDe
       <form className="grid content-start gap-4" onSubmit={event => { event.preventDefault(); void save() }}>
         <label className="companion-field">{t('companion.groups.name')}<input autoFocus maxLength={80} value={name} disabled={busy} onChange={event => setName(event.target.value)} /></label>
         <fieldset className="grid gap-2"><legend className="mb-2 text-sm">{t('companion.groups.folders')}</legend>
-          {!workspaces.length && <p className="text-xs text-[var(--text-muted)]">{t('companion.groups.empty')}</p>}
-          {workspaces.map(folder => <label key={folder.id} className="flex items-start gap-2 rounded-lg border border-[var(--glass-border)] p-2 text-xs"><input type="checkbox" className="mt-0.5" disabled={busy} checked={members.includes(folder.id)} onChange={event => setMembers(event.target.checked ? [...members, folder.id] : members.filter(member => member !== folder.id))} /><Folder size={14} className="mt-0.5 shrink-0" /><span className="min-w-0 flex-1"><span className="block break-words font-medium">{folder.name}</span><span className="block break-all text-[var(--text-muted)]">{folder.path}</span></span><span className="shrink-0 text-[var(--text-muted)]">{folder.writable ? t('companion.groups.write') : t('companion.groups.read')}</span></label>)}
+          {!folders.length && <p className="text-xs text-[var(--text-muted)]">{t('companion.groups.empty')}</p>}
+          {folders.map(folder => <label key={folder.id} className="flex items-start gap-2 rounded-lg border border-[var(--glass-border)] p-2 text-xs"><input type="checkbox" className="mt-0.5" disabled={busy} checked={members.includes(folder.id)} onChange={event => setMembers(event.target.checked ? [...members, folder.id] : members.filter(member => member !== folder.id))} />{folder.server ? <Server size={14} className="mt-0.5 shrink-0" aria-hidden="true" /> : <Folder size={14} className="mt-0.5 shrink-0" aria-hidden="true" />}<span className="min-w-0 flex-1"><span className="block break-words font-medium">{folder.name}</span><span className="block break-all text-[var(--text-muted)]">{folder.server ? folder.server + ':' : ''}{folder.path}</span></span><span className="shrink-0 text-[var(--text-muted)]">{folder.writable ? t('companion.groups.write') : t('companion.groups.read')}</span></label>)}
         </fieldset>
         <p className="text-xs text-[var(--text-muted)]">{t('companion.groups.membersHint')}</p>
         {confirmDelete && <div className="rounded-lg border border-warning/30 p-3 text-xs"><p>{t('companion.groups.deleteHint')}</p><div className="mt-2 flex flex-wrap gap-2"><Button type="button" size="sm" variant="destructive" disabled={busy} onClick={() => void remove()}>{t('companion.groups.deleting')}</Button><Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmDelete(false)}>{t('companion.groups.back')}</Button></div></div>}

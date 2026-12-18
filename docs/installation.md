@@ -139,7 +139,7 @@ This variable overrides only the companion directory, not all configuration and 
 | --- | --- |
 | OpenCode is unavailable | Check that the runtime is installed or that the distribution contains matching platform resources. |
 | WSL is missing from the terminal list | Only installed distributions can be offered; check the local WSL installation. |
-| An old command does not continue after restart | Ordinary shell restoration recreates tabs, directories and layouts using new processes. Native conversation history is also separate from a running task. |
+| An old command does not continue after restart | Ordinary shell restoration recreates tabs, directories and layouts using new processes. To return to Claude Code and Codex conversations, turn on “Continue the last tasks on startup” in the terminal options. Native conversation history is also separate from a running task. |
 | A free model reports a limit | Inspect the upstream error, retry later or choose an available model. The app cannot increase upstream quota. |
 | Display or graphics-driver problems | Change GPU compositing in Settings and restart the app. |
 | Speech resources are missing | Install local speech or select a system voice/speech API. |

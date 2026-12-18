@@ -1,13 +1,23 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, renameSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, rmdirSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 
 /** Copy once, atomically, and never remove or overwrite the previous application's data. */
 export function migrateDirectory(source: string, target: string): boolean {
-  if (existsSync(target) || !existsSync(source)) return false
+  // Electron creates an empty profile folder as soon as its path is read, so only content counts as existing data.
+  const created = existsSync(target)
+  if ((created && readdirSync(target).length > 0) || !existsSync(source)) return false
   mkdirSync(dirname(target), { recursive: true })
   const staging = mkdtempSync(join(dirname(target), '.dailyworkmate-migration-'))
-  cpSync(source, staging, { recursive: true, errorOnExist: true, force: false })
-  renameSync(staging, target)
+  try {
+    // Singleton* (macOS, Linux) are links to the previous application's process, not data.
+    cpSync(source, staging, { recursive: true, errorOnExist: true, force: false, filter: file => !/^Singleton(?:Lock|Socket|Cookie)$/.test(basename(file)) })
+    if (created) rmdirSync(target)
+    renameSync(staging, target)
+  } catch (error) {
+    // The previous application may still hold its files; leave no partial copy behind for each attempt.
+    rmSync(staging, { recursive: true, force: true })
+    throw error
+  }
   return true
 }
 

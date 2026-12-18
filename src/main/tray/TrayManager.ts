@@ -11,6 +11,7 @@ import {
 import path from 'path'
 import { TrayWindow } from './TrayWindow'
 import { ConfigManager } from '../store/config'
+import { storeManager } from '../store/store'
 import { proxyServer } from '../proxy/server'
 
 const isWindows = process.platform === 'win32'
@@ -69,7 +70,7 @@ function createFallbackIcon(): import('electron').NativeImage {
 export class TrayManager {
   private unsubscribeStatus?: () => void
   notifyBackground(): void {
-    const chinese = ConfigManager.get().language === 'zh-CN'
+    const chinese = storeManager.prefersChinese()
     const message = chinese ? '工作任务仍在后台运行，可从托盘重新打开。' : 'Tasks are still running in the background. Reopen DailyWorkMate from the tray.'
     if (process.platform === 'win32') this.tray?.displayBalloon({ title: 'DailyWorkMate', content: message })
     else if (Notification.isSupported()) new Notification({ title: 'DailyWorkMate', body: message }).show()
@@ -187,8 +188,7 @@ export class TrayManager {
   }
 
   private buildMenu(): Menu {
-    const config = ConfigManager.get()
-    const isZh = config.language === 'zh-CN'
+    const isZh = storeManager.prefersChinese()
     const template: MenuItemConstructorOptions[] = [
       {
         label: isZh
@@ -205,11 +205,12 @@ export class TrayManager {
             ? 'Stop local service'
             : 'Start local service',
         click: () => {
-          const config = ConfigManager.get()
-          void (proxyServer.isRunning() ? proxyServer.stop() : proxyServer.start(config.proxyPort, config.proxyHost)).then(success => {
+          void (async () => {
+            const config = ConfigManager.get()
+            const success = await (proxyServer.isRunning() ? proxyServer.stop() : proxyServer.start(config.proxyPort, config.proxyHost))
             this.updateProxyStatus(proxyServer.isRunning())
             if (!success) console.error('[Tray] Proxy operation failed')
-          }).catch(error => console.error('[Tray] Proxy operation failed:', error))
+          })().catch(error => console.error('[Tray] Proxy operation failed:', error))
         },
       },
       { type: 'separator' },

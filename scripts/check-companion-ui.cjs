@@ -227,6 +227,8 @@ async function checkToolRecovery() {
   await click(retryButton)
   await waitFor(`document.querySelector('.companion-messages').getAttribute('aria-busy') === 'true'`, 'retry waits for its fresh snapshot')
   await click(`document.querySelector('a[href="#/monitor"]')`)
+  await waitFor(`document.querySelector('[role="dialog"]')?.textContent.includes('still being written')`, 'leaving during a reply asks first')
+  await click(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent.trim() === 'Stop and Leave')`)
   await sleep(1000)
   assert.equal(await js(`${agentCalls}.length`), beforeLeaving, 'Leaving during preflight cannot start a background agent')
   await click(`document.querySelector('a[href="#/"]')`)

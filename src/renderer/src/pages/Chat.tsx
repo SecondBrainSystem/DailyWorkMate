@@ -53,6 +53,7 @@ import { ModelFeatureControls } from '@/components/proxy/ModelFeatureControls'
 import { ErrorText } from '@/components/ui/error-text'
 import { ChatWorkspaceAccess, WorkspaceAgentStatus } from '@/components/chat/ChatWorkspaceAccess'
 import { useWorkspaceAgent } from '@/hooks/useWorkspaceAgent'
+import { useNavigationBlocker } from '@/hooks/use-navigation-blocker'
 import { chatWorkspaceIdentity, workspaceSelectionFromState, workspaceStateFields, type ChatWorkspaceSelection } from '@/lib/workspaceAgent'
 import type { CompanionSnapshot } from '@shared/companion'
 import { isKiloFreeModel } from '@shared/freeModels'
@@ -161,6 +162,8 @@ export function Chat() {
   const [config, setConfig] = useState<AppConfig | null>(null)
   const [isLoadingModels, setIsLoadingModels] = useState(true)
   const [isSending, setIsSending] = useState(false)
+  // Leaving unmounts the page and stops the reply, so ask first while one is being written.
+  useNavigationBlocker('chat-reply', isSending, { message: t('chat.replyRunningEffect'), title: t('chat.replyRunningTitle'), confirmLabel: t('chat.stopAndLeave') })
   const [isDragging, setIsDragging] = useState(false)
   const [error, setError] = useState('')
   const [modelNotice, setModelNotice] = useState('')
@@ -537,14 +540,21 @@ export function Chat() {
     await generateAssistant(messages.slice(0, assistantIndex), true)
   }
 
-  const editAndResend = (index: number) => {
+  const editAndResend = async (index: number) => {
     const message = messages[index]
     if (!message || message.role !== 'user' || isSending || historyBusyRef.current || !historyReadyRef.current) return
+    const later = messages.length - index - 1
+    if (later > 0 && !await confirm(t('chat.editResendConfirm'), t('chat.editResendEffect', { count: later }))) return
+    // The chat may have moved on while the question was open.
+    const current = snapshotRef.current.messages
+    const position = current.findIndex(item => item.id === message.id)
+    if (position < 0 || !mountedRef.current || abortControllerRef.current || historyBusyRef.current) return
     setInput(message.content)
     setAttachments(message.attachments ? [...message.attachments] : [])
-    setMessages(messages.slice(0, index))
-    setAgentState(current => ({ ...current, sessionId: '' }))
+    setMessages(current.slice(0, position))
+    setAgentState(state => ({ ...state, sessionId: '' }))
     setError('')
+    window.setTimeout(() => inputRef.current?.focus(), 0)
   }
 
   const stopWorkspaceWork = () => {
@@ -882,7 +892,7 @@ export function Chat() {
                               {index === messages.length - 1 && message.content && <button className="hover:underline" onClick={() => void generateAssistant([...messages, { id: createId(), role: 'user', content: t('chat.continuePrompt') }])}>{t('chat.continue')}</button>}
                             </>
                           ) : (
-                            <button className="flex items-center gap-1 hover:underline" onClick={() => editAndResend(index)}>
+                            <button className="flex items-center gap-1 hover:underline" onClick={() => void editAndResend(index)}>
                               <Pencil className="h-3 w-3" />{t('chat.editResend')}
                             </button>
                           )}
@@ -915,7 +925,7 @@ export function Chat() {
                   <div key={item.id} className="flex max-w-[260px] items-center gap-2 rounded-lg border bg-muted/40 px-2 py-1.5 text-xs">
                     {item.kind === 'image' ? <ImageIcon className="h-4 w-4 text-primary" /> : <FileText className="h-4 w-4 text-primary" />}
                     <div className="min-w-0"><div className="truncate font-medium">{item.name}</div><div className="text-muted-foreground">{formatBytes(item.size)}</div></div>
-                    <button aria-label={t('chat.removeAttachment', { name: item.name })} onClick={() => setAttachments(current => current.filter(file => file.id !== item.id))}><X className="h-3.5 w-3.5" /></button>
+                    <button aria-label={t('chat.removeAttachment', { name: item.name })} className="-my-1 -mr-1 shrink-0 rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60" onClick={() => setAttachments(current => current.filter(file => file.id !== item.id))}><X className="h-3.5 w-3.5" /></button>
                   </div>
                 ))}
               </div>

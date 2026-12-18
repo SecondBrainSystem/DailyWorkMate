@@ -82,6 +82,9 @@ app.whenReady().then(async () => {
     } })
     window.webContents.on('console-message', (_event, level, message) => { if (level === 3) errors.push(message) })
     await window.loadFile(path.join(root, 'out/renderer/index.html'))
+    // A window cannot be larger than the screen, so the page is told its size and does not depend on this computer's screen.
+    const viewport = { width: 1440, height: 1000 }
+    window.webContents.enableDeviceEmulation({ screenPosition: 'desktop', screenSize: viewport, viewPosition: { x: 0, y: 0 }, deviceScaleFactor: 0, viewSize: viewport, scale: 1 })
     await wait(`!!document.querySelector('[data-companion-ready="true"]')`, 'assistant ready')
     // Workspace, engine and terminal access share one context row; the workspace is a single chip there.
     assert.ok(await js(`!!document.querySelector('.companion-chat-context section[data-chat-workspace] select') && !document.querySelector('[data-workspace-toggle]')`), 'the workspace is one chip in the context row')

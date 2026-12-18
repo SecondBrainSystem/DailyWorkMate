@@ -7,8 +7,10 @@ import { safeConsole } from '../../../shared/safeConsole.ts'
 import axios from 'axios'
 import type { AxiosResponse } from 'axios'
 import { PassThrough } from 'stream'
+import { StringDecoder } from 'string_decoder'
 import type { Account, Provider } from '../../store/types'
 import type { ChatMessage } from '../types.ts'
+import { messageText, withMessageText } from './messageText.ts'
 import { ToolStreamParser } from '../toolCalling/ToolStreamParser.ts'
 import type { ToolCallingPlan } from '../toolCalling/types.ts'
 import { getProviderToolProfile } from '../toolCalling/providerProfiles.ts'
@@ -257,19 +259,6 @@ function extractThinkContent(text: string): { thinking: string; content: string 
   return { thinking, content }
 }
 
-function extractTextContent(content: ChatMessage['content']): string {
-  if (typeof content === 'string') {
-    return content
-  }
-  if (Array.isArray(content)) {
-    return content
-      .filter((part) => typeof part === 'object' && part !== null && part.type === 'text' && part.text)
-      .map((part) => part.text)
-      .join('\n')
-  }
-  return ''
-}
-
 export function buildMimoQuery(messages: MimoMessage[]): string {
   const toolProfile = getProviderToolProfile('mimo')
   const entries: Array<{ role: string; content: string }> = []
@@ -278,11 +267,11 @@ export function buildMimoQuery(messages: MimoMessage[]): string {
     if (message.role === 'assistant' && message.tool_calls && message.tool_calls.length > 0) {
       entries.push({
         role: 'Assistant',
-        content: toolProfile.formatAssistantToolCalls(message.tool_calls.map((toolCall) => ({
+        content: withMessageText(message.content, toolProfile.formatAssistantToolCalls(message.tool_calls.map((toolCall) => ({
           id: toolCall.id,
           name: toolCall.function.name,
           arguments: toolCall.function.arguments,
-        }))),
+        })))),
       })
       continue
     }
@@ -292,13 +281,13 @@ export function buildMimoQuery(messages: MimoMessage[]): string {
         role: 'User',
         content: toolProfile.formatToolResult({
           toolCallId: message.tool_call_id,
-          content: extractTextContent(message.content),
+          content: messageText(message.content),
         }),
       })
       continue
     }
 
-    const content = extractTextContent(message.content).trim()
+    const content = messageText(message.content).trim()
     if (!content) {
       continue
     }
@@ -625,8 +614,9 @@ export class MimoStreamHandler {
     const id = `chatcmpl-${uuid(false)}`
     const created = Math.floor(Date.now() / 1000)
 
-    yield this.formatOpenAIChunk(id, created, { role: 'assistant', content: '' }, 'role')
+    yield this.formatOpenAIChunk(id, created, { role: 'assistant', content: '' })
 
+    const decoder = new StringDecoder('utf8')
     let buffer = ''
     let currentEvent = ''
     
@@ -639,7 +629,7 @@ export class MimoStreamHandler {
     const thinkEndTag2 = '</thinkgt;'
 
     for await (const chunk of stream) {
-      buffer += chunk.toString()
+      buffer += decoder.write(chunk as Buffer)
       const lines = buffer.split('\n')
       buffer = lines.pop() || ''
 
@@ -758,11 +748,12 @@ export class MimoStreamHandler {
   }
 
   async handleNonStream(stream: NodeJS.ReadableStream): Promise<string> {
+    const decoder = new StringDecoder('utf8')
     let buffer = ''
     let currentEvent = ''
 
     for await (const chunk of stream) {
-      buffer += chunk.toString()
+      buffer += decoder.write(chunk as Buffer)
       const lines = buffer.split('\n')
       buffer = lines.pop() || ''
 

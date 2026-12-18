@@ -8,6 +8,7 @@ import { Badge } from '@/components/ui/badge'
 import { useShallow } from 'zustand/react/shallow'
 import { useProxyStore } from '@/stores/proxyStore'
 import { useToast } from '@/hooks/use-toast'
+import { useNavigationBlocker } from '@/hooks/use-navigation-blocker'
 import { Server, AlertCircle } from 'lucide-react'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { getProxyListeners, listenerKey, normalizeListenerHost, validateListenerHost, validateListenerPort } from './listener-utils'
@@ -45,6 +46,7 @@ export function ProxyConfigForm({ onConfigChange }: ProxyConfigFormProps) {
   const [hasChanges, setHasChanges] = useState(false)
   const [showRestartDialog, setShowRestartDialog] = useState(false)
   const [isRestarting, setIsRestarting] = useState(false)
+  useNavigationBlocker('proxy-config-changes', hasChanges, { message: t('proxy.unsavedChangesDescription') })
 
   useEffect(() => {
     const newFormData = {

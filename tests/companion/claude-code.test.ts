@@ -20,6 +20,20 @@ test('Claude Code is found as a native install or through the npm package, never
   assert.equal(findClaudeCode({ HOME: '/home/qa', PATH: '' }, 'linux', () => false), null)
 })
 
+test('Claude Code is found on macOS and Linux although the application was opened without the terminal PATH', () => {
+  const find = (file: string, platform: NodeJS.Platform = 'darwin', env: NodeJS.ProcessEnv = {}) => findClaudeCode({ HOME: '/Users/qa', PATH: '/usr/bin:/bin:/usr/sbin:/sbin', ...env }, platform,
+    candidate => candidate === file, directory => directory.endsWith('/versions/node') ? ['v9.11.2', 'v22.3.0', 'v20.11.1', 'system'] : [])
+  for (const file of ['/opt/homebrew/bin/claude', '/usr/local/bin/claude', '/Users/qa/.local/bin/claude', '/Users/qa/.claude/local/claude', '/Users/qa/.npm-global/bin/claude',
+    '/Users/qa/.volta/bin/claude', '/Users/qa/.bun/bin/claude', '/Users/qa/.nvm/versions/node/v20.11.1/bin/claude']) assert.deepEqual(find(file), { file, prefix: [], display: file })
+  assert.equal(find('/home/linuxbrew/.linuxbrew/bin/claude', 'linux')?.file, '/home/linuxbrew/.linuxbrew/bin/claude')
+  assert.equal(find('/srv/nvm/versions/node/v9.11.2/bin/claude', 'linux', { NVM_DIR: '/srv/nvm' })?.file, '/srv/nvm/versions/node/v9.11.2/bin/claude')
+  assert.equal(find('/srv/npm/bin/claude', 'linux', { NPM_CONFIG_PREFIX: '/srv/npm' })?.file, '/srv/npm/bin/claude')
+  // PATH decides first, then the newest Node version.
+  const everywhere = (env: NodeJS.ProcessEnv) => findClaudeCode({ HOME: '/Users/qa', ...env }, 'darwin', file => file.includes('/.nvm/') || file === '/custom/claude', () => ['v9.11.2', 'v22.3.0', 'v20.11.1'])?.file
+  assert.equal(everywhere({ PATH: '/usr/bin:/custom' }), '/custom/claude')
+  assert.equal(everywhere({ PATH: '/usr/bin' }), '/Users/qa/.nvm/versions/node/v22.3.0/bin/claude')
+})
+
 test('Claude Code talks only to the local proxy with the chosen model and an isolated config folder', () => {
   const env = claudeCodeEnvironment({ PATH: 'x', ANTHROPIC_API_KEY: 'personal', ANTHROPIC_BASE_URL: 'https://elsewhere', CLAUDECODE: '1', CLAUDE_CODE_USE_BEDROCK: '1' }, proxy, 'gemma4:31b-cloud', 'C:/data/claude')
   assert.equal(env.ANTHROPIC_BASE_URL, 'http://127.0.0.1:11434')

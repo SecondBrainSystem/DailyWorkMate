@@ -12,8 +12,8 @@ export function observeTerminalLayout(host: HTMLElement, resize: () => void): ()
   return () => { observer.disconnect(); cancelAnimationFrame(frame) }
 }
 
-/** Windows shells run through the bundled ConPTY, which reflows and repaints the screen itself after a
- * resize. If xterm reflows as well, long-lived screens end up with truncated prompts and displaced text
- * (e.g. after entering or leaving focus mode). A pre-21376 build number makes xterm leave reflow to ConPTY. */
+/** Windows shells run through the bundled ConPTY (1.23), which wraps its own copy of the screen again after a
+ * resize. xterm has to wrap the same way, which a build number from 21376 on tells it, and has to be moved to the
+ * row ConPTY ends up on (see terminalReflow): otherwise long lines are cut and prompts land on older output. */
 export const windowsPtyOptions = typeof navigator !== 'undefined' && /Windows/.test(navigator.userAgent)
-  ? { windowsPty: { backend: 'conpty' as const, buildNumber: 19041 } } : {}
+  ? { windowsPty: { backend: 'conpty' as const, buildNumber: 26100 } } : {}

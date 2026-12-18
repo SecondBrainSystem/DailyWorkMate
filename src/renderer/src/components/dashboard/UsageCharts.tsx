@@ -92,13 +92,13 @@ export function UsageHeatmap({ days }: { days: UsageDay[] }) {
         {Array.from({ length: leading }, (_, index) => <span key={`blank-${index}`} />)}
         {days.map((day, index) => <button key={day.date} className={`usage-cell ${day.available ? `level-${level(day.tokens)}${day.requests && !day.tokens ? ' has-requests' : ''}` : 'is-unavailable'}`}
           aria-pressed={selected?.date === day.date} tabIndex={selected?.date === day.date ? 0 : -1}
-          aria-label={day.available ? `${day.date}: ${day.tokens.toLocaleString(i18n.language)} tokens, ${day.requests} ${t('monitor.requests')}` : `${day.date}: ${t('monitor.historyUnavailable')}`}
-          title={`${day.date} · ${day.available ? day.tokens.toLocaleString(i18n.language) + ' tokens' : t('monitor.historyUnavailable')}`}
+          aria-label={day.available ? `${day.date}: ${day.tokens.toLocaleString(i18n.language)} ${t('monitor.tokenUnit')}, ${day.requests} ${t('monitor.requests')}` : `${day.date}: ${t('monitor.historyUnavailable')}`}
+          title={`${day.date} · ${day.available ? day.tokens.toLocaleString(i18n.language) + ' ' + t('monitor.tokenUnit') : t('monitor.historyUnavailable')}`}
           onFocus={() => setSelectedDate(day.date)} onClick={() => setSelectedDate(day.date)} onKeyDown={event => move(event, index)} />)}
       </div>
       <div className="usage-calendar-legend"><span>{days[0] && usageDate(days[0].date, i18n.language)}</span><div><span>{t('monitor.less')}</span>{[0, 1, 2, 3, 4].map(level => <i key={level} className={`usage-cell level-${level}`} />)}<span>{t('monitor.more')}</span></div></div>
       {availableDays < days.length && <div className="usage-unavailable-legend"><i className="usage-cell is-unavailable" /><span>{t('monitor.historyUnavailable')}</span></div>}
-      <div className="usage-day-detail" aria-live="polite"><span>{selected?.date}</span>{selected?.available ? <><strong>{selected.tokens.toLocaleString(i18n.language)} <small>tokens</small></strong><span>{t('monitor.requestCount', { count: selected.requests })}</span></> : <strong>{t('monitor.historyUnavailable')}</strong>}</div>
+      <div className="usage-day-detail" aria-live="polite"><span>{selected?.date}</span>{selected?.available ? <><strong>{selected.tokens.toLocaleString(i18n.language)} <small>{t('monitor.tokenUnit')}</small></strong><span>{t('monitor.requestCount', { count: selected.requests })}</span></> : <strong>{t('monitor.historyUnavailable')}</strong>}</div>
     </section>
   )
 }
