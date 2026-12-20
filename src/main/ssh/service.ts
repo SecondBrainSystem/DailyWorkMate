@@ -1,11 +1,14 @@
 import path from 'node:path'
 import { boundedText } from '../../shared/companion.ts'
 import { sshId, type SshEvent, type SshHost, type SshHostInput, type SshHostView, type SshImportCandidate, type SshPrompt, type SshPromptReply, type SshStatus, type SshTransfer } from '../../shared/ssh.ts'
+import type { RemoteFolderStore } from './folders.ts'
 import type { SshOperation } from './operations.ts'
 import type { SecretKind, SshHostStore } from './store.ts'
 
 export interface SshServiceOptions {
   store: SshHostStore
+  /** Folders the terminals used on each server. */
+  folders?: RemoteFolderStore
   /** Runs an operation in the terminal host, where the connections are. */
   run: <T>(operation: SshOperation, args?: unknown[], timeout?: number) => Promise<T>
   /** Sends changed hosts to a running terminal host. */
@@ -40,7 +43,22 @@ export class SshService {
     await this.hostsChanged()
     return saved
   }
-  async removeHost(id: unknown) { await this.options.store.remove(id); await this.options.synchronize(); await this.hostsChanged() }
+  async removeHost(id: unknown) {
+    await this.options.store.remove(id)
+    await this.options.folders?.removeHost(id).catch(error => console.warn('[SSH] Remembered folders:', message(error)))
+    await this.options.synchronize(); await this.hostsChanged()
+  }
+  /** A terminal on a saved server opened in or moved to a folder; remembering it must never disturb the terminal. */
+  async terminalFolder(hostId: unknown, directory: unknown, previous?: unknown) {
+    const folders = this.options.folders
+    if (!folders || typeof directory !== 'string') return
+    try {
+      const host = (await this.options.store.list()).find(item => item.id === hostId)
+      if (!host) return
+      if (previous === undefined) { if (directory.startsWith('/')) await folders.visit(host.id, directory) }
+      else await folders.moved(host.id, directory, typeof previous === 'string' ? previous : '', host.directory)
+    } catch (error) { console.warn('[SSH] Remembered folders:', message(error)) }
+  }
   async importHosts(inputs: unknown): Promise<Array<{ name: string; jump: string }>> {
     if (!Array.isArray(inputs) || !inputs.length || inputs.length > 500) throw new Error('Choose servers to import')
     try { return await this.options.store.importHosts(inputs as SshImportCandidate[]) }

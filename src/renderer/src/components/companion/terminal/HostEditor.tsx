@@ -4,7 +4,7 @@ import { FolderOpen } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { useSshStore } from '@/stores/sshStore'
+import { foldersOf, useSshStore } from '@/stores/sshStore'
 import { parseSshAddress, type SshAuthMethod, type SshHostInput, type SshHostView } from '@shared/ssh'
 
 export const HOST_COLORS = ['#e5484d', '#f2994a', '#e2b93b', '#46a758', '#3b9eff', '#8e6cef', '#d6409f', '#8b8d98']
@@ -57,7 +57,9 @@ export function HostEditor({ host, onClose, onSaved }: { host: Partial<SshHostVi
         <details className="ssh-host-more" open={!!(host.jumpId || host.proxy || host.startup || host.directory)}>
           <summary>{t('remote.host.more')}</summary>
           <div className="ssh-host-grid">
-            <label className="is-wide">{t('remote.host.directory')}<Input value={draft.directory} spellCheck={false} placeholder="~" onChange={event => set({ directory: event.target.value })} /></label>
+            <label className="is-wide">{t('remote.host.directory')}<Input value={draft.directory} spellCheck={false} placeholder="~" list="ssh-host-folders" onChange={event => set({ directory: event.target.value })} />
+              {/* The folders its terminals used, as a start folder in one click. */}
+              <datalist id="ssh-host-folders">{(host.id ? foldersOf(useSshStore.getState().folders, host.id) : []).map(folder => <option key={folder.path} value={folder.path}>{folder.label}</option>)}</datalist></label>
             <label>{t('remote.host.keepAlive')}<Input type="number" min={0} max={3600} value={draft.keepAlive} onChange={event => set({ keepAlive: Number(event.target.value) })} /></label>
             <label className="is-full">{t('remote.host.startup')}<Input value={draft.startup} spellCheck={false} placeholder="tmux attach || tmux new" onChange={event => set({ startup: event.target.value })} /></label>
             <label className="is-full">{t('remote.host.jump')}<select className={select} value={draft.jumpId} onChange={event => set({ jumpId: event.target.value })}><option value="">{t('remote.host.noJump')}</option>{hosts.filter(item => item.id !== host.id).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>

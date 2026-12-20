@@ -12,7 +12,7 @@ import { launcherPath } from '../store/autoStart'
 
 interface SavedState { nameVersion?: number; settings: CompanionSettings; workspaces: WorkspaceGrant[]; remoteWorkspaces: RemoteWorkspace[]; groups: WorkspaceGroup[]; messages: CompanionMessage[] }
 /** Agent conversations, saved servers with their passwords, and accepted server keys. */
-const PRIVATE_FOLDERS = ['opencode-v2', 'claude-code/config', 'ssh', 'terminal/ssh', 'orchestration']
+const PRIVATE_FOLDERS = ['opencode-v2', 'claude-code/config', 'ssh', 'terminal/ssh', 'orchestration', 'agents']
 /** The AppImage this process runs from. A variable inherited from another AppImage's terminal does not count. */
 const appImage = () => process.platform === 'linux' && launcherPath() !== process.execPath ? launcherPath() : ''
 export function companionHome(): string {

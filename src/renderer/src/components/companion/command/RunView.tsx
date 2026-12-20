@@ -28,7 +28,7 @@ function TaskRow({ run, task, now, onOpen }: { run: CommandRun; task: CommandTas
 }
 
 /** One run: the talk with the commander on the left, its tasks or one of them on the right. */
-export function RunView({ run, visible, onRemoved, onError }: { run: CommandRun; visible: boolean; onRemoved: () => void; onError: (message: string) => void }) {
+export function RunView({ run, visible, focus, onRemoved, onError }: { run: CommandRun; visible: boolean; focus?: { task: string; nonce: number }; onRemoved: () => void; onError: (message: string) => void }) {
   const { t } = useTranslation()
   const confirm = useConfirm(visible), errorText = useErrorText()
   const api = window.electronAPI.orchestration
@@ -36,6 +36,8 @@ export function RunView({ run, visible, onRemoved, onError }: { run: CommandRun;
   const task = run.tasks.find(item => item.id === taskId), running = run.tasks.filter(item => item.status === 'running').length
   const commander = run.commander.kind === 'builtin' ? run.commander.model : AGENT_NAMES[run.commander.kind]
   useEffect(() => { if (!running || !visible) return; const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer) }, [running, visible])
+  // The agent board opens a task: show it.
+  useEffect(() => { if (focus && run.tasks.some(item => item.id === focus.task)) { setTaskId(focus.task); setSide('tasks') } }, [focus?.nonce])
   // Where only one side fits, show the plan that waits for an answer.
   useEffect(() => { if (run.status === 'approval') setSide('tasks') }, [run.status])
   const perform = async (work: () => Promise<unknown>) => { try { await work(); return true } catch (reason) { onError(errorText(reason)); return false } }

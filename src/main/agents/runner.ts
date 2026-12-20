@@ -11,6 +11,10 @@ export type AgentEvent =
   /** The piece being written, whole so far; empty once it is complete. */
   | { type: 'partial'; text: string }
   | { type: 'tool'; id: string; name: string; title: string; status: 'running' | 'completed' | 'error' }
+  /** The task runs in this visible terminal (see TerminalRunner). */
+  | { type: 'terminal'; id: string }
+  /** In its terminal, the agent waits for the user's answer (an approval or a question). */
+  | { type: 'waiting'; question: string }
 export interface AgentTurn {
   prompt: string
   /** Rules for the whole session. */
@@ -24,10 +28,14 @@ export interface AgentTurn {
   tools: readonly AgentTool[]
   account: AgentAccount
   model: string
+  /** A launch environment of the user's (Claude Code or Codex on its own sign-in). */
+  environment?: string
   /** '' starts a new session. */
   sessionId: string
   signal: AbortSignal
   onEvent: (event: AgentEvent) => void
+  /** The command run task this turn belongs to; a terminal runner keeps one terminal per task. */
+  task?: { run: string; task: string; title: string }
 }
 export interface AgentResult { sessionId: string; text: string; error: string; usage?: AgentUsage }
 export interface AgentRunner {

@@ -6,7 +6,7 @@ import { SearchAddon } from '@xterm/addon-search'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { createPortal } from 'react-dom'
-import { Columns2, Eraser, FileDown, FolderOpen, LoaderCircle, PanelRight, Plus, RadioTower, RefreshCcw, RotateCw, Rows2, Search, Server, SlidersHorizontal, SquareTerminal, Terminal as TerminalIcon, X } from 'lucide-react'
+import { Columns2, Eraser, FileDown, Folder, FolderOpen, LoaderCircle, Pin, PanelRight, Plus, RadioTower, RefreshCcw, RotateCw, Rows2, Search, Server, SlidersHorizontal, SquareTerminal, Terminal as TerminalIcon, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useConfirm } from '@/components/ui/confirmation-provider'
 import { observeTerminalLayout } from '@/lib/terminalLayout'
@@ -24,7 +24,7 @@ import { enableShiftWheelScroll, fittedSize, followPtySize, followScrollback, re
 import { forwardImeSpaces } from '@/lib/terminalInput'
 import { enableTerminalCopy } from '@/lib/terminalClipboard'
 import { folderLabel } from '@/lib/folderLabel'
-import { useSshStore } from '@/stores/sshStore'
+import { foldersOf, useSshStore } from '@/stores/sshStore'
 import { AppearanceFields, useTerminalAppearance } from './terminal/AppearanceFields'
 import { QuickMenu, type QuickItem } from './terminal/QuickMenu'
 import { SearchBar } from './terminal/SearchBar'
@@ -293,9 +293,13 @@ function PaneDivider({ path, split, ratio, area, container, onChange, onCommit }
     onPointerCancel={() => { if (dragging) { setDragging(false); onCommit() } }} />
 }
 
-export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdTerminalId, screenReaderMode = false, onActivity, optionsSlot }: {
+export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdTerminalId, reveal, agentStates, screenReaderMode = false, onActivity, optionsSlot }: {
   visible: boolean; workspaces: WorkspaceGrant[]; model: string
   onOpenWork?: () => void; createdTerminalId?: string; screenReaderMode?: boolean
+  /** Show and focus this terminal (from the agent board); a new nonce asks again for the same terminal. */
+  reveal?: { id: string; nonce: number }
+  /** What the agent board knows: an approval or a failure a coding agent shows, which the screen alone may miss. */
+  agentStates?: Record<string, ActivityState>
   /** All terminals together, for the Terminal tab above: working, an unseen finished result, or idle. */
   onActivity?: (state: ActivityState) => void
   /** Where the options button goes: the Assistant's control row. Without it the button sits in the tab bar. */
@@ -306,7 +310,7 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
   const [state, setState] = useState<TerminalState | null>(null)
   const [choice, setChoice] = useState('')
   const [directory, setDirectory] = useState(''), [remoteDirectory, setRemoteDirectory] = useState('')
-  const hosts = useSshStore(state => state.hosts), startSsh = useSshStore(state => state.start)
+  const hosts = useSshStore(state => state.hosts), startSsh = useSshStore(state => state.start), remoteFolders = useSshStore(state => state.folders)
   const appearance = useTerminalAppearance()
   const [side, setSideState] = useState(readSide), [filesFor, setFilesFor] = useState<{ hostId: string; at: number }>()
   const setSide = (section?: SideSection) => { setSideState(section); try { if (section) localStorage.setItem(SIDE_KEY, section); else localStorage.removeItem(SIDE_KEY) } catch { /* this session only */ } }
@@ -411,7 +415,8 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
   const activeTab = state ? tabOf(tabs, state.activeId) ?? tabs[0] : undefined
   const active = state?.sessions.find(session => session.id === state.activeId)
   const paneSessions = (tab: TerminalTab) => panesOf(tab.layout).flatMap(id => sessions.get(id) ? [sessions.get(id)!] : [])
-  const paneActivity = (session: TerminalSession): ActivityState => session.status === 'starting' ? 'working' : session.status === 'running' ? activity[session.id] ?? 'idle' : activity[session.id] === 'error' ? 'error' : activity[session.id] === 'done' ? 'done' : 'idle'
+  const agentState = (id: string) => agentStates?.[id] === 'waiting' || agentStates?.[id] === 'error' ? agentStates[id] : undefined
+  const paneActivity = (session: TerminalSession): ActivityState => session.status === 'starting' ? 'working' : session.status === 'running' ? agentState(session.id) ?? activity[session.id] ?? 'idle' : activity[session.id] === 'error' ? 'error' : activity[session.id] === 'done' ? 'done' : 'idle'
   const working = (session: TerminalSession) => paneActivity(session) === 'working'
   const updateSession = (session: TerminalSession) => {
     const current = accepted.current
@@ -430,6 +435,15 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
       .catch(reason => { report(reason); void api.get().then(accept).catch(report) })
   }
   const focusPane = (id: string, focusTerminal: boolean) => { if (focusTerminal) focusOnActivate.current = true; select(id) }
+  useEffect(() => {
+    if (!reveal || !api) return
+    focusOnActivate.current = true
+    // Before the first state arrives, ask the host to switch; the answer is the state to show.
+    if (accepted.current?.sessions.some(session => session.id === reveal.id)) select(reveal.id)
+    else { const epoch = ++selection.current; void api.select(reveal.id).then(next => { if (epoch === selection.current) accept(next) }).catch(report) }
+    // Only a new request moves the selection; select itself changes on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reveal?.nonce, api])
   const markActivity = useCallback((id: string, state: ActivityState) => setActivity(current => (current[id] ?? 'idle') === state ? current : { ...current, [id]: state }), [])
   const summary = combineActivity((state?.sessions ?? []).map(paneActivity))
   const reportActivity = useRef(onActivity); reportActivity.current = onActivity
@@ -519,6 +533,9 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
     ...(state?.shells || []).map(shellChoice).filter(item => item.kind !== 'opencode').map(item => ({ id: item.value, group: t('terminal.quick.shells'), name: item.name, icon: <TerminalIcon size={14} />, disabled: full || (item.available ? '' : item.reason || t('terminal.split.shellUnavailable')),
       run: () => void open(item, active && active.kind !== 'ssh' ? active.directory : directory.trim() || state!.defaultDirectory) })),
     ...[...hosts].sort((a, b) => b.lastUsedAt - a.lastUsedAt).map(host => ({ id: 'ssh:' + host.id, group: t('terminal.quick.servers'), name: host.name, detail: (host.user ? host.user + '@' : '') + host.host, icon: <Server size={14} />, disabled: full, run: () => void openHost(host) })),
+    // Each server's most used folders lately, pinned first, as "recent folders" of VS Code Remote-SSH.
+    ...[...hosts].sort((a, b) => b.lastUsedAt - a.lastUsedAt).flatMap(host => foldersOf(remoteFolders, host.id).slice(0, 5).map(folder => ({ id: 'ssh-folder:' + host.id + ':' + folder.path, group: t('remote.folders.quick'), name: folder.label, detail: host.name + (folder.label === folder.path ? '' : ' · ' + folder.path),
+      icon: folder.pinned ? <Pin size={14} /> : <Folder size={14} />, disabled: full, run: () => void openHost(host, folder.path) }))).slice(0, 40),
     ...readSnippets().map(snippet => ({ id: snippet.id, group: t('terminal.quick.snippets'), name: snippet.name, detail: snippet.command.split('\n')[0], icon: <SquareTerminal size={14} />, disabled: active?.status === 'running' ? '' : t('terminal.quick.needsTerminal'), run: () => void insert(snippet.command, snippet.run) })),
     ...(active ? [
       { id: 'search', group: t('terminal.quick.actions'), name: t('terminal.tools.search'), detail: 'Ctrl+Shift+F', icon: <Search size={14} />, run: () => handles.current.get(active.id)?.search() },
@@ -588,7 +605,8 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
         {choices.filter(item => item.kind !== 'ssh').map(item => <option key={item.value} value={item.value} disabled={!item.available}>{item.name}</option>)}
         {!!hosts.length && <optgroup label={t('terminal.quick.servers')}>{choices.filter(item => item.kind === 'ssh').map(item => <option key={item.value} value={item.value}>{item.name}</option>)}</optgroup>}</select></label>
       {selected?.kind === 'opencode' ? <label className="terminal-directory-field">{t('terminal.create.authorizedFolder')}<select aria-label={t('terminal.create.authorizedFolderLabel')} value={workspaceId} disabled={busy} onChange={event => setWorkspaceId(event.target.value)}><option value="">{t('terminal.create.chooseAuthorizedFolder')}</option>{workspaces.map(folder => <option key={folder.id} value={folder.id}>{folder.name} · {folder.writable ? t('terminal.create.writable') : t('terminal.create.readOnly')}</option>)}</select></label>
-        : selected?.kind === 'ssh' ? <label className="terminal-directory-field">{t('terminal.create.remoteDirectory')}<div><input aria-label={t('terminal.create.remoteDirectory')} value={remoteDirectory} disabled={busy} placeholder="~" spellCheck={false} onChange={event => setRemoteDirectory(event.target.value)} /></div></label>
+        : selected?.kind === 'ssh' ? <label className="terminal-directory-field">{t('terminal.create.remoteDirectory')}<div><input aria-label={t('terminal.create.remoteDirectory')} value={remoteDirectory} disabled={busy} placeholder="~" spellCheck={false} list="terminal-remote-folders" onChange={event => setRemoteDirectory(event.target.value)} />
+          <datalist id="terminal-remote-folders">{foldersOf(remoteFolders, selected.profile || '').map(folder => <option key={folder.path} value={folder.path}>{folder.label}</option>)}</datalist></div></label>
         : <label className="terminal-directory-field">{t('terminal.create.directory')}<div><input aria-label={t('terminal.create.directoryLabel')} value={directory} disabled={busy} placeholder={state?.defaultDirectory} onChange={event => setDirectory(event.target.value)} /><button type="button" aria-label={t('terminal.create.chooseDirectory')} disabled={busy} onClick={() => { void api.pickDirectory().then(selected => { if (selected && mounted.current) setDirectory(selected) }).catch(report) }}><FolderOpen size={17} /></button></div></label>}
       <Button disabled={busy || !selected?.available || (selected.kind === 'opencode' ? !onOpenWork : selected.kind !== 'ssh' && !directory.trim())} onClick={() => { void open(selected!, selected!.kind === 'ssh' ? remoteDirectory.trim() || '~' : directory.trim()) }}>{busy ? <LoaderCircle size={15} className="animate-spin" /> : <Plus size={15} />}{t('terminal.create.open')}</Button>
       {creating && !!state?.sessions.length && <Button variant="ghost" disabled={busy} onClick={() => setCreating(false)}>{t('terminal.create.cancel')}</Button>}
@@ -615,6 +633,6 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
     })}</div>
       : state && <div className="terminal-empty"><TerminalIcon size={32} /><h2>{t('terminal.empty')}</h2>
 </div>}
-    </div>{side && <SidePanel section={side} onSection={setSide} visible={visible} active={active} request={filesFor} onOpenHost={host => { if (full) setError(full); else void openHost(host) }} onSnippet={snippet => void insert(snippet.command, snippet.run)} onCommand={command => void insert(command, false)} />}</div>
+    </div>{side && <SidePanel section={side} onSection={setSide} visible={visible} active={active} request={filesFor} onOpenHost={(host, folder) => { if (full) setError(full); else void openHost(host, folder) }} onSnippet={snippet => void insert(snippet.command, snippet.run)} onCommand={command => void insert(command, false)} />}</div>
   </section>
 }

@@ -108,6 +108,20 @@ process.stdin.on('data', chunk => input += chunk).on('end', async () => {
   assert.deepEqual(codexArgs({ directory: '/p', folders: ['/q'], native: 'write', tools: [], sessionId: 'S' }, { url: '', output: '/o', model: 'gpt' }), ['exec', '--json', '--skip-git-repo-check', '--sandbox', 'workspace-write', '--cd', '/p', '--add-dir', '/q', '--model', 'gpt', '--output-last-message', '/o', '-c', 'approval_policy="never"', 'resume', 'S', '-'])
 })
 
+test('Codex on the global local model asks for that account and runs under the model it is given', async t => {
+  const { home, server, turn } = await setup(t), fake = path.join(home, 'codex.js'), log = path.join(home, 'log.json')
+  await writeFile(fake, `
+const fs = require('node:fs'); process.stdin.resume().on('end', () => {
+  fs.writeFileSync(${JSON.stringify(log)}, JSON.stringify({ args: process.argv.slice(2), key: process.env.DAILYWORKMATE_MODEL_KEY }))
+  for (const value of [{ type: 'thread.started', thread_id: 't' }, { type: 'item.completed', item: { id: 'i', type: 'agent_message', text: 'Done' } }, { type: 'turn.completed' }]) console.log(JSON.stringify(value))
+})`)
+  const accounts = []
+  const runner = new CodexRunner({ home, server, locate: () => ({ file: process.execPath, prefix: [fake], display: fake }), connect: async account => { accounts.push(account); return { baseURL: 'http://127.0.0.1:1/v1', apiKey: 'local-key', model: 'gpt-5.5' } } })
+  const result = await runner.run({ ...turn, account: 'global', model: '' }), seen = JSON.parse(await readFile(log, 'utf8'))
+  assert.equal(result.text, 'Done'); assert.deepEqual(accounts, ['global']); assert.equal(seen.key, 'local-key')
+  assert.equal(seen.args[seen.args.indexOf('--model') + 1], 'gpt-5.5'); assert.ok(seen.args.includes('model_providers.dailyworkmate.base_url="http://127.0.0.1:1/v1"'))
+})
+
 test('Codex is found as a program or as npm\'s script, never through a batch file', () => {
   const found = new Set(['C:\\npm\\codex.cmd', 'C:\\npm\\node_modules\\@openai\\codex\\bin\\codex.js'])
   assert.deepEqual(findCodex({ PATH: 'C:\\npm' }, 'win32', file => found.has(file), () => [])?.prefix, ['C:\\npm\\node_modules\\@openai\\codex\\bin\\codex.js'])

@@ -21,7 +21,8 @@ export function SidePanel({ section, onSection, visible, active, request, onOpen
   active?: TerminalSession
   /** A server chosen elsewhere, e.g. "files" in a terminal's footer; `at` makes repeats count. */
   request?: { hostId: string; at: number }
-  onOpenHost: (host: SshHostView) => void; onSnippet: (snippet: TerminalSnippet) => void; onCommand: (command: string) => void
+  /** Opens a terminal on a server, in `folder` when given. */
+  onOpenHost: (host: SshHostView, folder?: string) => void; onSnippet: (snippet: TerminalSnippet) => void; onCommand: (command: string) => void
 }) {
   const { t } = useTranslation()
   const { available, hosts, loaded } = useSshStore()
@@ -30,6 +31,8 @@ export function SidePanel({ section, onSection, visible, active, request, onOpen
   // The panel follows the selected terminal's server; a local terminal leaves it where it was.
   useEffect(() => { if (remote) setChosen(remote) }, [remote])
   useEffect(() => { if (request) setChosen(request.hostId) }, [request])
+  // A remembered folder chosen under a server: its files open there.
+  const [filesAt, setFilesAt] = useState<{ path: string; at: number }>()
   const host = hosts.find(item => item.id === chosen) || hosts.find(item => item.id === remote)
   const sections = SECTIONS.filter(([, , needsSsh]) => available || !needsSsh)
   const current = sections.some(([name]) => name === section) ? section : 'snippets'
@@ -51,9 +54,9 @@ export function SidePanel({ section, onSection, visible, active, request, onOpen
     <div id="terminal-side-panel" className="terminal-side-panel" role="tabpanel" aria-labelledby={'terminal-side-tab-' + current}>
       <header><h3>{t('remote.side.' + current)}</h3>
         {hostSection && hosts.length > 0 && <select aria-label={t('remote.side.server')} value={host?.id || ''} onChange={event => setChosen(event.target.value)}><option value="" disabled>{t('remote.side.choose')}</option>{hosts.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select>}</header>
-      {current === 'servers' && <ServersSection visible={visible} onOpen={onOpenHost} onFiles={item => { setChosen(item.id); onSection('files') }} />}
+      {current === 'servers' && <ServersSection visible={visible} onOpen={onOpenHost} onFiles={(item, folder) => { setChosen(item.id); if (folder) setFilesAt({ path: folder, at: Date.now() }); onSection('files') }} />}
       {hostSection && !host && loaded && <div className="terminal-side-empty"><Server size={22} aria-hidden="true" /><p>{t(hosts.length ? 'remote.side.chooseHint' : 'remote.servers.empty')}</p>{!hosts.length && <button type="button" className="is-primary" onClick={() => onSection('servers')}>{t('remote.side.servers')}</button>}</div>}
-      {current === 'files' && host && <FilesSection key={host.id} host={host} visible={visible} terminalPath={active?.kind === 'ssh' && active.profile === host.id ? active.directory : undefined} />}
+      {current === 'files' && host && <FilesSection key={host.id} host={host} visible={visible} start={filesAt} terminalPath={active?.kind === 'ssh' && active.profile === host.id ? active.directory : undefined} />}
       {current === 'forwards' && host && <ForwardsSection key={host.id} host={host} />}
       {current === 'monitor' && host && <MonitorSection key={host.id} host={host} visible={visible} />}
       {current === 'snippets' && <SnippetsSection visible={visible} ready={ready} onInsert={onSnippet} />}

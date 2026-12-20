@@ -117,8 +117,13 @@ async function firstLine(file: string): Promise<string> {
 }
 /** The newest conversation started in this folder since the command, e.g. after /new. */
 async function locateCodex({ since }: Running, directory: string, taken: ReadonlySet<unknown>): Promise<Partial<TerminalTask>> {
+  const session = await findCodexConversation(codexHome(), since, directory, taken)
+  return session ? { session } : {}
+}
+/** The newest interactive Codex conversation in `directory` started since `since` (ms), under a Codex home. */
+export async function findCodexConversation(codexRoot: string, since: number, directory: string, taken: ReadonlySet<unknown> = new Set()): Promise<string | undefined> {
   const two = (value: number) => String(value).padStart(2, '0')
-  const home = path.join(codexHome(), 'sessions')
+  const home = path.join(codexRoot, 'sessions')
   const files: Array<{ file: string; id: string; at: number }> = []
   // Conversations are filed under their local start date.
   for (const day = new Date(since), last = Date.now(); ; day.setDate(day.getDate() + 1)) {
@@ -135,10 +140,10 @@ async function locateCodex({ since }: Running, directory: string, taken: Readonl
     try {
       const { payload } = JSON.parse(await firstLine(file)) as { payload?: { cwd?: unknown; source?: unknown } }
       // Editors and sub-agents write the same kind of file.
-      if (payload?.source === 'cli' && typeof payload.cwd === 'string' && await sameFolder(payload.cwd, directory)) return { session: id }
+      if (payload?.source === 'cli' && typeof payload.cwd === 'string' && await sameFolder(payload.cwd, directory)) return id
     } catch { /* still being written */ }
   }
-  return {}
+  return undefined
 }
 
 /** `shared`: another restored terminal may hold the most recent conversation of this folder. */
@@ -178,6 +183,11 @@ export class TerminalTasks {
     return task
   }
   waiting(): string[] { return [...this.items].filter(([, entry]) => entry.waiting).map(([id]) => id) }
+  /** The agent conversation running in the terminal now, once it was identified. */
+  conversation(id: string): { agent: AgentProgram; id: string } | undefined {
+    const running = this.items.get(id)?.running
+    return running && running.program !== 'psmux' && running.session ? { agent: running.program, id: running.session } : undefined
+  }
   /** The terminal's shell is about to start: work out how to reopen what ran there. */
   async prepare(id: string, reopen: boolean) {
     const entry = this.items.get(id)

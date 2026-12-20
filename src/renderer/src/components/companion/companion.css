@@ -421,6 +421,11 @@ html:has(.companion-page.is-focus-mode) .app-content>.app-page:not(:has(.is-focu
 @media(hover:none){.terminal-side-tools:not(.is-shown){position:static;padding:0;background:none;opacity:1;pointer-events:auto}}
 .terminal-side-group{display:flex;align-items:center;gap:4px;width:100%;padding:4px 2px;font-size:11px;font-weight:600;color:var(--terminal-muted)}
 .terminal-side-group>svg{transition:transform .15s}
+/* A server's remembered folders, under its row. */
+.terminal-side-list>li.terminal-side-folder{margin-left:22px}
+.terminal-side-folder>.terminal-side-item{min-height:26px;padding:3px 8px;font-size:12px}
+.terminal-side-folder>.terminal-side-item>svg.is-pinned{color:var(--terminal-accent)}
+.terminal-side-more{padding:2px 8px;font-size:11px;color:var(--terminal-muted)}.terminal-side-more:hover{color:var(--terminal-strong)}
 .ssh-dot{flex-shrink:0;width:8px;height:8px;border:1.5px solid var(--host-color,var(--terminal-dim));border-radius:50%}
 .ssh-dot.is-connected{border-color:var(--terminal-ok);background:var(--terminal-ok);box-shadow:0 0 0 3px color-mix(in srgb,var(--host-color,var(--terminal-ok)) 30%,transparent)}
 .ssh-dot.is-connecting{border-color:var(--terminal-warn);animation:terminal-breathe 1.4s ease-in-out infinite}.ssh-dot.is-error{border-color:var(--terminal-danger);background:var(--terminal-danger)}
@@ -510,3 +515,110 @@ html:has(.companion-page.is-focus-mode) .app-content>.app-page:not(:has(.is-focu
 .remote-folder-options label{display:grid;gap:5px;font-size:12px;color:var(--text-muted)}
 .remote-folder-options select{height:36px;padding:0 10px;border:1px solid var(--glass-border-hover);border-radius:8px;background:var(--bg-primary);color:var(--text-primary);font-size:13px}
 .work-chip.is-remote{margin-left:8px;color:var(--text-muted)}
+/* Agent board: every coding agent in Terminal and Work tabs, "needs you" first. */
+.agent-board-count{position:absolute;top:2px;right:0;min-width:15px;height:15px;padding:0 4px;border-radius:999px;background:var(--warning);color:#fff;font-size:10px;font-weight:600;line-height:15px;text-align:center;box-shadow:0 0 0 2px var(--bg-primary)}
+.header-popover-panel.agent-board-panel{width:min(32rem,calc(100vw - 2rem));max-height:min(72vh,38rem);gap:12px}
+.agent-board-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;color:var(--text-primary)}
+.agent-board-head span{color:var(--text-muted);font-size:11px}
+.agent-board-head kbd{padding:0 4px;border:1px solid var(--glass-border);border-radius:4px;font-family:inherit;font-size:10px}
+.agent-board-empty,.agent-board-quiet{margin:0;color:var(--text-muted)}
+.agent-board-quiet{display:flex;align-items:center;gap:6px}
+.agent-board-column h3{display:flex;gap:6px;margin:0 0 6px;font-size:11px;font-weight:600;letter-spacing:.02em;text-transform:uppercase;color:var(--text-muted)}
+.agent-board-column ul{display:grid;gap:6px;margin:0;padding:0;list-style:none}
+.agent-board-card{display:grid;gap:4px;padding:8px 10px;border:1px solid var(--glass-border);border-radius:10px;background:var(--glass-bg)}
+.agent-board-card[data-status="waiting"]{border-color:color-mix(in srgb,var(--warning) 55%,var(--glass-border))}
+.agent-board-card[data-status="error"]{border-color:color-mix(in srgb,var(--error) 55%,var(--glass-border))}
+.agent-board-card-line{display:flex;align-items:center;gap:6px;min-width:0}
+.agent-board-icon{flex-shrink:0}
+.agent-board-icon.is-waiting{color:var(--warning)}
+.agent-board-icon.is-error{color:var(--error)}
+.agent-board-icon:is(.is-review,.is-done){color:#2f9e6b}
+.agent-board-icon.is-paused{color:var(--text-muted)}
+.agent-board-idle{flex-shrink:0;width:8px;height:8px;border-radius:50%;border:1.5px solid var(--text-muted)}
+.agent-board-status{flex-shrink:0;font-weight:600;color:var(--text-primary)}
+.agent-board-where{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.agent-board-time{flex-shrink:0;color:var(--text-muted);font-size:11px}
+.agent-board-headline{display:-webkit-box;margin:0;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;color:var(--text-secondary);overflow-wrap:anywhere}
+.agent-board-actions{display:flex;align-items:center;gap:4px}
+.agent-board-ref{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-muted);font-size:11px}
+.agent-board-actions button{height:1.75rem;padding:0 8px;font-size:12px}
+.agent-board-settings summary{cursor:pointer;color:var(--text-primary)}
+.agent-board-settings{display:grid;gap:6px}
+.agent-board-settings[open]{padding-top:2px}
+.agent-board-settings label{display:flex;align-items:center;gap:8px}
+.agent-board-settings p{margin:0;color:var(--text-muted)}
+.agent-board-settings fieldset{display:grid;gap:4px;margin:4px 0 0;padding:0;border:0}
+.agent-board-settings legend{margin-bottom:4px;color:var(--text-secondary)}
+.agent-board-count.is-inline{position:static;margin-left:6px;box-shadow:none}
+/* In Chat the board chip sits far right in a narrow card; its panel hangs from the context row, not the chip. */
+.companion-chat-context{position:relative}
+.companion-chat-context .header-popover.agent-board{position:static}
+.header-popover-panel.agent-board-panel:is(.companion-chat-context *){right:16px;width:min(32rem,calc(100% - 32px))}
+/* New Work session: one agent, or a commander that hands tasks to several. */
+.work-kind{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.work-kind button{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border:1px solid var(--glass-border);border-radius:10px;text-align:left;color:var(--text-secondary)}
+.work-kind button:hover{border-color:var(--glass-border-hover)}
+.work-kind button[aria-checked=true]{border-color:var(--companion-accent);background:var(--companion-accent-faint);color:var(--text-primary)}
+.work-kind button svg{flex-shrink:0;margin-top:2px}
+.work-kind b{display:block;font-weight:500}
+.work-kind small{display:block;margin-top:2px;font-size:11.5px;line-height:1.4;color:var(--text-muted)}
+.work-kind-note{font-size:13px;line-height:1.55;color:var(--text-secondary)}
+.work-session-icon{flex-shrink:0;opacity:.7}
+.is-work .work-sessions>.command-panel:not([hidden]){display:flex}
+
+/* Commander tabs: Claude Code that starts other agents, and the agents beside it. */
+.is-work .work-sessions>.commander-tab:not([hidden]){display:flex}
+.commander-tab{flex:1;flex-direction:column;min-width:0;min-height:0}
+.commander-tab[hidden]{display:none}
+.commander-strip{display:flex;flex-shrink:0;align-items:center;gap:3px;padding:4px 8px;border-bottom:1px solid var(--terminal-border);overflow-x:auto;scrollbar-width:thin;font-size:12px}
+.commander-strip>button{display:flex;flex-shrink:0;align-items:center;gap:6px;max-width:240px;height:26px;padding:0 9px;border-radius:6px;color:var(--terminal-muted)}
+.commander-strip>button:hover{background:var(--terminal-hover);color:var(--terminal-fg)}
+.commander-strip>button[aria-selected=true]{background:var(--terminal-raised);color:var(--terminal-fg)}
+.commander-strip>button>b{font-weight:600}
+.work-session-move{flex-shrink:0;padding:1px 7px;border-radius:5px;font-size:11.5px;color:var(--terminal-accent)}
+.work-session-move:hover{background:var(--terminal-hover)}
+.commander-strip-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.commander-strip-agent{display:flex;flex-shrink:0;align-items:center;max-width:264px;border-radius:6px;color:var(--terminal-muted)}
+.commander-strip-agent:hover{background:var(--terminal-hover);color:var(--terminal-fg)}
+.commander-strip-agent.is-active{background:var(--terminal-raised);color:var(--terminal-fg)}
+.commander-strip-agent>[role=tab]{display:flex;min-width:0;align-items:center;gap:6px;height:26px;padding:0 3px 0 9px;color:inherit}
+.commander-strip-agent>[role=tab]>b{font-weight:600}
+.commander-strip-close{display:grid;flex-shrink:0;place-items:center;width:20px;height:20px;margin-right:3px;border-radius:5px;color:inherit;opacity:.6}
+.commander-strip-close:hover{opacity:1;background:var(--terminal-hover);color:var(--terminal-danger)}
+.commander-strip-fill{flex:1}
+.commander-strip .work-chip{flex-shrink:0}
+.commander-body{display:flex;flex:1;flex-direction:column;min-height:0}
+.commander-body>.companion-terminal{flex:1;min-height:0;height:auto}
+.commander-worker.command-panel{min-width:0}
+.commander-worker>header{display:flex;flex-shrink:0;align-items:center;gap:12px;padding:8px 14px;border-bottom:1px solid var(--glass-border)}
+.commander-worker-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.commander-worker-meta{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin-top:2px;font-size:11.5px;color:var(--text-muted)}
+.commander-worker-meta .work-chip[data-status=failed]{color:var(--error)}
+.commander-worker-meta .work-chip[data-status=done]{color:var(--success,var(--companion-accent))}
+/* The agent's view is a light panel like a planned run's, not the terminal surface around it. */
+.commander-worker .work-chip[data-access=edit]{color:var(--access-edit)}.commander-worker .work-chip[data-access=read]{color:var(--access-read)}
+.commander-worker-folder{max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.commander-worker-views{display:flex;flex-shrink:0;gap:2px}
+.commander-worker-views>button{display:flex;align-items:center;gap:5px;height:28px;padding:0 9px;border-radius:7px;font-size:12px;color:var(--text-secondary)}
+.commander-worker-views>button[aria-pressed=true]{background:var(--companion-accent-faint);color:var(--text-primary)}
+.commander-worker>.command-log{flex:1;min-height:0;padding:14px clamp(14px,3cqw,32px);overflow-y:auto}
+.commander-worker>.command-task-terminal{flex:1}
+.commander-waiting{display:flex;flex-shrink:0;align-items:center;gap:8px;padding:8px 14px;background:color-mix(in srgb,var(--warning,#d97706) 14%,transparent);font-size:12.5px}
+.commander-roster{display:grid;gap:9px}
+.commander-roster .command-worker{grid-template-columns:minmax(0,1fr)}
+.commander-roster-fields{display:flex;flex-wrap:wrap;align-items:flex-start;gap:7px}
+.commander-roster-fields>.command-agent-fields{flex:3 1 320px;min-width:0}
+.commander-roster-fields>select{flex:1 1 120px;min-width:0}
+.commander-roster-add{display:inline-flex;align-items:center;justify-self:start;gap:5px;padding:4px 9px;border-radius:7px;font-size:12px;color:var(--companion-accent)}
+.commander-roster-add:hover:not(:disabled){background:var(--companion-accent-soft)}
+.work-kind.is-three{grid-template-columns:repeat(3,minmax(0,1fr))}
+/* A direct tab with the built-in agent: its log, a command waiting for the user, and the message box. */
+.direct-agent>.companion-terminal-toolbar{border-bottom-color:var(--glass-border)}
+.direct-agent>.companion-terminal-toolbar>.work-session-details{color:var(--text-secondary)}
+.direct-agent>.companion-terminal-toolbar{color:var(--text-primary)}.direct-agent>.companion-terminal-toolbar button{color:var(--text-primary)}.direct-agent>.companion-terminal-toolbar button:hover{background:var(--bg-secondary)}
+.direct-agent>.command-log{flex:1;min-height:0;padding:14px clamp(14px,3cqw,32px);overflow-y:auto}
+.direct-agent-approval{margin:0 14px 10px}
+.direct-agent-approval>p{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
+.direct-agent-approval>p>b{display:inline}
+.direct-agent-approval pre{max-height:10rem;margin-top:6px;padding:7px 9px;overflow:auto;border-radius:8px;background:var(--bg-secondary);font-size:12px;white-space:pre-wrap;word-break:break-all}
+@media (max-width:720px){.work-kind.is-three{grid-template-columns:minmax(0,1fr)}}

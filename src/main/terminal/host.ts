@@ -32,7 +32,9 @@ export interface TerminalContext {
 }
 interface Live { session: TerminalSession; output: OutputBuffer; resume: boolean; pty?: TerminalProcess; cwdPending?: string; mirror?: TerminalMirror; connecting?: AbortController; endedAt?: number }
 /** Pushed to attached clients over their lease (see entry.ts). */
+/** `directory`: a terminal on a saved server reported a new folder; `previous` is the one it had (`~` or '' before the first report). */
 export type TerminalHostEvent = { type: 'info'; id: string; info: TerminalLiveInfo } | { type: 'input'; id: string; at: number } | { type: 'sessions' } | { type: 'ssh'; event: SshEvent }
+  | { type: 'directory'; id: string; hostId: string; directory: string; previous: string }
 export interface TerminalInspectOptions { mode: TerminalReadMode; lines: number; maxChars?: number; markerKey?: string }
 // `tabs` is optional: files from before split panes load as one pane per tab.
 interface Saved { version: 1; preferences: TerminalPreferences; activeId: string; sessions: Array<{ session: TerminalSession; output: string; resume: boolean; task?: TerminalTask }>; tabs?: TerminalTab[] }
@@ -56,7 +58,8 @@ export class TerminalHost {
   private installed: DiscoveredShell[] = []
   /** Every SSH connection of the app lives here, beside the terminals that share it. */
   readonly ssh: SshManager
-  private readonly tasks = new TerminalTasks(() => this.scheduleSave(), (id, command) => {
+  // A newly found conversation also reaches the agent board through a session update.
+  private readonly tasks = new TerminalTasks(() => { this.scheduleSave(); this.emit({ type: 'sessions' }) }, (id, command) => {
     try { this.write(id, command + '\r', 'user', command) } catch (error) { console.error('[Terminal host] Could not reopen the last task:', message(error)) }
   })
   private listeners = new Set<(event: TerminalHostEvent) => void>()
@@ -152,7 +155,10 @@ export class TerminalHost {
     }
   }
   state(): TerminalState {
-    return { defaultDirectory: os.homedir(), preferences: { ...this.preferences }, sessions: [...this.sessions.values()].map(live => ({ ...live.session, title: this.title(live.session), ...(live.mirror ? { info: live.mirror.info() } : {}) })), activeId: this.activeId, shells: this.shells.map(shell => ({ ...shell })), tabs: this.tabs }
+    return { defaultDirectory: os.homedir(), preferences: { ...this.preferences }, sessions: [...this.sessions.values()].map(live => {
+      const conversation = this.tasks.conversation(live.session.id)
+      return { ...live.session, title: this.title(live.session), ...(live.mirror ? { info: live.mirror.info() } : {}), ...(conversation ? { conversation } : {}) }
+    }), activeId: this.activeId, shells: this.shells.map(shell => ({ ...shell })), tabs: this.tabs }
   }
   private title(session: Pick<TerminalSession, 'kind' | 'profile'>): string {
     if (session.kind === 'ssh') { try { return this.ssh.host(session.profile).name } catch { return label.ssh } }
@@ -295,7 +301,10 @@ export class TerminalHost {
     this.sessions.set(id, { ...live, output: appendOutput(live.output, data, LIMIT), cwdPending: pending.slice(-4096), session: moved ? { ...live.session, directory } : live.session })
     // Output is never saved; only a directory change alters sessions.json. It also renames the tab (its folder), which
     // the terminal supervisor shows in the assistant chat.
-    if (moved) { this.scheduleSave(); this.emit({ type: 'sessions' }) }
+    if (moved) {
+      this.scheduleSave(); this.emit({ type: 'sessions' })
+      if (live.session.kind === 'ssh' && live.session.profile) this.emit({ type: 'directory', id, hostId: live.session.profile, directory, previous: live.session.directory })
+    }
   }
   poll(id: string, cursor: number): TerminalOutput {
     const live = this.live(id)

@@ -2,6 +2,7 @@ import { boundedText } from './companion'
 import type { AgentInput } from './companion'
 import type { PaneLayout, SplitDirection, TerminalTab } from './terminalTabs'
 import type { TerminalLiveInfo } from './terminalBrain'
+import type { ConversationRef } from './agentBoard'
 
 /**
  * `opencode` is listed so the Terminal panel can route to a Work tab; the terminal host never runs it.
@@ -36,6 +37,8 @@ export interface TerminalSession {
   name?: string
   /** Live state from the host's headless mirror (not saved). */
   info?: TerminalLiveInfo
+  /** The Claude Code or Codex conversation the host found for the agent running there (not saved). */
+  conversation?: ConversationRef
 }
 /** A choice in the new-terminal menu. The first entry of each kind has no `profile` unless the kind needs one. */
 export interface TerminalShell { kind: ShellKind; available: boolean; reason: string; profile?: string; label?: string }

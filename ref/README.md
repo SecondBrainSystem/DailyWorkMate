@@ -25,10 +25,11 @@ npm run ref -- diff motty internal/sshconn    # 只看对照表里的某个路�
 | magpie 社区插件 | <https://github.com/magpie-community/plugins> | MIT | 移植代码（`zen-free`） | `24d0d42` | 2026-10-30 |
 | dsh-our-free-model | <https://github.com/Ebony-Vinyl/dsh-our-free-model> | MIT | 移植代码，协议参考 | `482500f` | 2026-10-22 |
 | terminal-mcp | <https://github.com/elleryfamilia/terminal-mcp> | MIT | 移植代码 | 未记录 | — |
-| agent-of-empires | <https://github.com/agent-of-empires/agent-of-empires> | MIT | 移植代码 | 未记录 | — |
+| agent-of-empires | <https://github.com/agent-of-empires/agent-of-empires> | MIT | 移植代码；重新实现其代理控制工具（Rust → TypeScript） | 未记录（控制工具参照 `2d9ccba`） | 2026-12-19 |
+| Fibo | <https://github.com/majiayu000/fibo> | MIT | 重新实现其 Agent 状态、看板与提醒，`fibo run`（任务在看得见的终端里跑、结束后汇报），以及把汇报输入回发起者终端（Rust → TypeScript） | `481d149` | 2026-12-20 |
 | motty | <https://github.com/t8y2/motty> | Apache-2.0 | 重新实现其终端功能（Go → TypeScript） | `e9f71e1` | 2026-12-17 |
-| T3 Code | <https://github.com/pingdotgg/t3code> | MIT（仅源代码，不含商标） | 多智能体委派、远程工作区的设计参考 | `88013c5` | 2026-12-17 |
-| OpenAI Codex | <https://github.com/openai/codex> | Apache-2.0 | 协议参考，未复制代码 | 未记录 | — |
+| T3 Code | <https://github.com/pingdotgg/t3code> | MIT（仅源代码，不含商标） | 多智能体委派、远程工作区的设计参考；交互式总指挥的工具约定和指令按 `7dd93b9` 重新实现 | `88013c5` | 2026-12-17 |
+| OpenAI Codex | <https://github.com/openai/codex> | Apache-2.0 | 协议参考，未复制代码；Responses 工具命名空间按 `8aedba0` 重新实现 | `8aedba0` | 2026-12-19 |
 | models.dev | <https://github.com/anomalyco/models.dev> | MIT | 运行时数据源，无需融合 | 不适用 | — |
 
 “未记录”表示移植时没有记下上游提交。下次融合时直接比较上游当前文件和本项目的对应文件，融合后补上基线。
@@ -92,6 +93,27 @@ npm run ref -- diff motty internal/sshconn    # 只看对照表里的某个路�
 | 上游路径 | 本项目文件 | 内容 |
 | --- | --- | --- |
 | `src/tmux/detect/manifests/{claude,codex,opencode,shared}.toml` | `src/shared/agentScreenRules.ts` | 判断智能体在等待用户的屏幕规则 |
+| `src/server/mcp/control.rs`、`src/server/mcp/wait.rs`（`2d9ccba`，重新实现） | `src/main/agents/commanderHub.ts` | 交互式总指挥的代理工具：带任务启动子代理、追加消息、等它结束这一轮、读取它的输出和屏幕、停止；子代理的权限不超过启动者 |
+
+### Fibo（majiayu000/fibo）
+
+用 TypeScript 重新实现，未复制 Rust 代码。Fibo 的 hook 是一段写 Unix socket 的 shell 命令；本项目让 Claude Code 用 HTTP hook 直接发到本机回环地址，且只写入本软件自有的 Claude Code 配置目录。
+
+| 上游路径 | 本项目文件 | 内容 |
+| --- | --- | --- |
+| `crates/fibo-core/src/status.rs` | `src/shared/agentBoard.ts`、`src/main/agentBoard/service.ts` | 状态判定（等你回答 / 出错 / 等你验收 / 停了 / 做完了），“需要你”的先后顺序 |
+| `crates/fibo-core/src/status_group.rs` | `src/shared/agentBoard.ts` | 看板分栏 |
+| `crates/fibo-host/src/store/outcome_turns.rs` | `src/main/agentBoard/service.ts` | 按轮记住“标记完成”，新一轮自动重开 |
+| `crates/fibo-host/src/agents/claude.rs`、`crates/fibo-host/src/agents/codex.rs` | `src/shared/agentTranscript.ts`、`src/main/agentBoard/transcripts.ts` | 读 Claude Code 对话日志和 Codex rollout 判断这一轮的状态 |
+| `crates/fibo-host/src/content/mod.rs`、`content/result.rs`、`content/hook_question.rs` | `src/shared/agentTranscript.ts` | hook 事件、问题文本、“轮次结束时仍在等回答”的保护 |
+| `crates/fibo-host/src/agents/hooks.rs`、`crates/fibo-host/src/host/client/hook.rs` | `src/main/agentBoard/claudeHooks.ts` | 要装的 hook 事件、识别并替换自己的条目、hook 与终端的对应 |
+| `crates/fibo-app/src/workbench/board.rs`、`workbench/board/{column,card}.rs` | `src/renderer/src/components/companion/AgentBoardPanel.tsx` | 看板界面：分栏、卡片、标记完成与重开 |
+| `crates/fibo-app/src/workbench/sidebar_machines.rs` | `src/shared/agentBoard.ts`（`nextNeedingYou`） | 跳到下一个等你的 |
+| `crates/fibo-app/src/desktop.rs`、`workbench/notifications.rs` | `src/main/agentBoard/service.ts`、`src/main/agentBoard/ipc.ts` | 什么时候提醒：默认不提醒、窗口在前台不提醒、安静工作区不提醒、启动时的状态不算新消息 |
+| `crates/fibo-host/src/control/run_agent.rs` | `src/main/agents/terminalRunner.ts`、`src/main/agents/agentTerminals.ts` | `fibo run`：给任务单独开一个可交互的终端启动 Agent，等它就绪后交给它任务 |
+| `crates/fibo-host/src/host/report_back.rs` | `src/main/agents/terminalRunner.ts` | Agent 每结束一轮就把结果交回发起者；等回答或被打断的一轮不算结束 |
+| `crates/fibo-host/src/host/report_back.rs` | `src/main/agents/commanderHub.ts`（汇报） | 交互式总指挥：代理的每轮结束、出错或等回答作为带标记的汇报，在总指挥空闲且没人输入时输入到它的终端；截断到 6000 字，每个代理只排最新一条，最多 20 条；等回答的汇报只让总指挥去问用户，不替用户批准 |
+| `crates/fibo-core/src/agent_input.rs`、`crates/fibo-core/src/terminal.rs`（`find_prompts`） | `src/main/agents/commanderHub.ts`（`promptState`） | 只在空的输入行输入汇报；编号菜单和未发送的草稿都不算空 |
 
 ### motty（t8y2/motty）
 
@@ -133,19 +155,24 @@ motty 是 Go 写的桌面终端。两边语言和界面框架都不同，所以�
 | 上游路径 | 本项目文件 | 内容 |
 | --- | --- | --- |
 | `apps/server/src/mcp/toolkits/orchestrator` | `src/main/agents/commander.ts` | 总指挥通过 MCP 工具交出任务、等待并读取结果 |
+| `apps/server/src/mcp/toolkits/orchestrator/tools.ts`（`7dd93b9`） | `src/main/agents/commanderHub.ts` | 交互式总指挥（工作区里的 Claude Code）的工具：委派前先调用一次 `list_agents`，子代理只看到任务本身，结果直接内联返回 |
+| `packages/provider-core/src/server/orchestrationInstructions.ts`（`7dd93b9`） | `src/main/agents/commanderHub.ts`（`commanderInstructions`） | 总指挥的指令：不擅自换程序或模型、不清楚交给谁时先问用户、不轮询，汇报会自己回来 |
 | `apps/server/src/mcp/McpHttpServer.ts`、`McpSessionRegistry.ts` | `src/main/agents/toolServer.ts` | 本机 MCP 服务，每个代理一个令牌 |
 | `apps/server/src/orchestration-v2` | `src/main/agents/orchestrator.ts`、`src/shared/orchestration.ts` | 任务状态、依赖、并发、重启后继续 |
 | `apps/server/src/orchestration-v2/Adapters` | `src/main/agents/claudeRunner.ts`、`codexRunner.ts`、`builtinRunner.ts` | 每种代理一个适配器 |
 | `apps/server/src/mcp/toolkits/worktree`、`apps/server/src/checkpointing` | `src/main/agents/repository.ts` | 任务在单独的 Git 工作树里进行，按任务看差异 |
 | `docs/internals/05_remote.md` | `src/main/companion/remoteWorkspaces.ts`、`src/main/agents/workspaceTools.ts` | 远程工作区。T3 Code 在远端运行自己的服务；本项目只用 SSH 和 SFTP，服务器上不安装任何东西 |
 
-上游有、本项目还没有的功能：定时任务、连接其他电脑并在电脑之间移动会话、跟踪 PR、从普通对话里直接委派、远程项目的独立副本、把 OpenCode 等更多代理作为执行者。
+上游有、本项目还没有的功能：定时任务、连接其他电脑并在电脑之间移动会话、跟踪 PR、远程项目的独立副本、把 OpenCode 等更多代理作为执行者。
 
 ### OpenAI Codex（openai/codex）
 
 | 上游路径 | 本项目文件 | 内容 |
 | --- | --- | --- |
 | `codex-rs/tui/src/terminal_program_status.rs` | `src/shared/terminalActivity.ts`、`src/main/terminal/mirror.ts` | OSC 7501 任务状态报告的格式（按协议重新实现） |
+| `codex-rs/protocol/src/models.rs`、`codex-rs/core/src/tools/router.rs`（`8aedba0`） | `src/main/proxy/protocol/responses.ts`、`responsesStream.ts` | `namespace` 工具：展开成扁平函数名，调用按（命名空间，名称）还原，默认命名空间 `functions` 不加前缀；客户端 `tool_search` 的调用和结果（按协议重新实现） |
+| `codex-rs/core/src/client.rs`（`8aedba0`） | `src/main/proxy/protocol/responses.ts` | Responses lite：工具放在 `additional_tools` 输入项里（按协议重新实现） |
+| `codex-rs/core/src/windows_sandbox.rs`（`8aedba0`） | `src/main/agents/codexRunner.ts` | 本软件自己的 `CODEX_HOME` 没有 Windows 沙箱设置时命令全被拒绝，因此传 `windows.sandbox="unelevated"` |
 
 说明见 `docs/terminal-activity.md`。
 

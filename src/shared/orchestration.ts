@@ -1,11 +1,22 @@
+import { isCliEnvironmentId } from './cliEnvironments.ts'
 import { boundedText } from './companion.ts'
 
 /** The programs that can work on a task. `builtin` is this app's own agent: any configured or local model. */
 export type AgentKind = 'claude' | 'codex' | 'builtin'
-/** `own`: the sign-in of the installed program. `app`: a model configured in this application. */
-export type AgentAccount = 'own' | 'app'
-export interface AgentChoice { kind: AgentKind; account: AgentAccount; model: string }
+/**
+ * `own`: the sign-in of the installed program. `app`: a model configured in this application. `global`: the program
+ * talks to the local API service under its own model name, and the global model routing's forced model answers.
+ */
+export type AgentAccount = 'own' | 'app' | 'global'
+export interface AgentChoice { kind: AgentKind; account: AgentAccount; model: string
+  /** A launch environment of the user's (see cliEnvironments.ts), such as another CODEX_HOME: Claude Code or Codex on its own sign-in only. */
+  environment?: string }
 export interface WorkerProfile extends AgentChoice { id: string; name: string; note: string }
+/** A saved account: the built-in agent always uses a model of this application. */
+/** The built-in agent has no sign-in of its own: a model of this application, or the global local model. */
+export const readAccount = (kind: AgentKind, value: unknown): AgentAccount => kind === 'builtin' ? value === 'global' ? 'global' : 'app' : value === 'app' || value === 'global' ? value : 'own'
+/** The launch environment of a choice, as `{ environment }` to spread into it; only Claude Code or Codex on its own sign-in has one. */
+export const environmentOf = (kind: AgentKind, account: AgentAccount, value: unknown): { environment?: string } => kind !== 'builtin' && account === 'own' && isCliEnvironmentId(value) ? { environment: value } : {}
 
 export type TaskAccess = 'read' | 'write'
 /** `worktree`: an own copy of the repository, whose changes are applied later. */
@@ -44,6 +55,8 @@ export interface CommandTask {
   applied?: boolean
   branch?: string
   worktree?: string
+  /** The visible terminal the task's agent runs in (Claude Code or Codex on a local folder). */
+  terminal?: string
 }
 export interface CommandRun {
   id: string; title: string; goal: string
@@ -103,11 +116,12 @@ export const MAX_CONCURRENCY = 6
 export function validateAgentChoice(value: unknown): AgentChoice {
   const input = value as AgentChoice
   if (!input || typeof input !== 'object' || !['claude', 'codex', 'builtin'].includes(input.kind)) throw new Error('Choose an agent')
-  const account: AgentAccount = input.kind === 'builtin' ? 'app' : input.account === 'own' ? 'own' : 'app'
+  const account: AgentAccount = input.kind === 'builtin' ? input.account === 'global' ? 'global' : 'app' : input.account === 'own' || input.account === 'global' ? input.account : 'app'
   const model = boundedText(input.model ?? '', 'model', 300).trim()
   if (/[\u0000-\u001f\u007f]/.test(model)) throw new Error('Invalid model')
   if (account === 'app' && !model) throw new Error('请为每个使用本软件模型的代理选择模型。 / Choose a model for every agent that uses a model of this application.')
-  return { kind: input.kind, account, model }
+  // The global routing decides the model.
+  return { kind: input.kind, account, model: account === 'global' ? '' : model, ...environmentOf(input.kind, account, input.environment) }
 }
 
 /** Names for agents to use in tool calls: short, unique and free of spaces. */

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ArrowLeft, Check, Play, RotateCcw, Send, Square, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -8,8 +8,10 @@ import { taskSettled } from '@shared/orchestration'
 import { useErrorText } from '@/lib/errors'
 import { AgentLog, AgentMarkdown } from './AgentLog'
 import { PatchView } from './PatchView'
+// xterm loads with the first task terminal shown.
+const TaskTerminal = lazy(() => import('./TaskTerminal').then(module => ({ default: module.TaskTerminal })))
 
-type Tab = 'log' | 'result' | 'changes' | 'order'
+type Tab = 'terminal' | 'log' | 'result' | 'changes' | 'order'
 
 /** One task: what it was told, what its agent does, the result and the changed files. */
 export function TaskDetail({ run, task, visible, onBack, perform }: { run: CommandRun; task: CommandTask; visible: boolean; onBack: () => void; perform: (work: () => Promise<unknown>) => Promise<boolean> }) {
@@ -17,7 +19,9 @@ export function TaskDetail({ run, task, visible, onBack, perform }: { run: Comma
   const confirm = useConfirm(visible), errorText = useErrorText()
   const api = window.electronAPI.orchestration
   const open = task.status === 'planned' || task.status === 'queued', settled = taskSettled(task)
-  const [tab, setTab] = useState<Tab>(open ? 'order' : task.status === 'done' ? 'result' : 'log')
+  // A task in a terminal is watched (and answered) there while it runs.
+  const [tab, setTab] = useState<Tab>(open ? 'order' : task.status === 'done' ? 'result' : task.terminal ? 'terminal' : 'log')
+  useEffect(() => { if (task.terminal && task.status === 'running') setTab(current => current === 'log' ? 'terminal' : current) }, [task.terminal, task.status])
   const [patch, setPatch] = useState<{ text: string; error: string } | null>(null), [text, setText] = useState(''), [edit, setEdit] = useState<TaskEdit>({})
   const worker = run.workers.find(item => item.id === task.worker), project = run.projects.find(item => item.key === task.project)
   useEffect(() => {
@@ -26,8 +30,8 @@ export function TaskDetail({ run, task, visible, onBack, perform }: { run: Comma
     api.taskPatch(run.id, task.id).then(value => current && setPatch({ text: value, error: '' }), reason => current && setPatch({ text: '', error: errorText(reason) }))
     return () => { current = false }
   }, [tab, run.id, task.id, task.status, task.finishedAt])
-  const tabs: Tab[] = ['log', 'result', 'changes', 'order'], usable = (value: Tab) => value === 'order' || (value === 'changes' ? !!task.changes : value === 'result' ? !!(task.result || task.error) : !open)
-  const send = async () => { const value = text.trim(); if (value && await perform(() => api.messageTask(run.id, task.id, value))) { setText(''); setTab('log') } }
+  const tabs: Tab[] = [...(task.terminal ? ['terminal' as const] : []), 'log', 'result', 'changes', 'order'], usable = (value: Tab) => value === 'order' || value === 'terminal' || (value === 'changes' ? !!task.changes : value === 'result' ? !!(task.result || task.error) : !open)
+  const send = async () => { const value = text.trim(); if (value && await perform(() => api.messageTask(run.id, task.id, value))) { setText(''); setTab(task.terminal ? 'terminal' : 'log') } }
   const value = { instructions: edit.instructions ?? task.instructions, worker: edit.worker ?? task.worker, access: edit.access ?? task.access, isolation: edit.isolation ?? task.isolation }
   const discard = async () => { if (await confirm(t('command.task.discardConfirm'), t('command.task.discardHint'))) void perform(() => api.discardTask(run.id, task.id)) }
   return <section className="command-detail" aria-label={task.title}>
@@ -38,6 +42,7 @@ export function TaskDetail({ run, task, visible, onBack, perform }: { run: Comma
       {task.status === 'planned' && run.status !== 'approval' && <Button size="sm" variant="outline" onClick={() => void perform(() => api.retryTask(run.id, task.id))}><Play size={13} className="mr-1.5" />{t('command.task.start')}</Button>}
     </header>
     <div className="command-detail-tabs" role="tablist" aria-label={task.title}>{tabs.map(item => <button key={item} type="button" role="tab" aria-selected={tab === item} disabled={!usable(item)} onClick={() => setTab(item)}>{t('command.task.tabs.' + item)}{item === 'changes' && task.changes && <small>{task.changes.files}</small>}</button>)}</div>
+    {tab === 'terminal' && task.terminal && <Suspense fallback={<p className="command-note">{t('common.loading')}</p>}><TaskTerminal key={task.terminal} id={task.terminal} hidden={!visible} /></Suspense>}
     {tab === 'log' && <AgentLog entries={task.entries} busy={task.status === 'running'} empty={t('command.task.noLog')} agent={worker?.name || task.worker} />}
     {tab === 'result' && <div className="command-scroll" tabIndex={0}>{task.error && <p role="alert" className="command-problem">{errorText(task.error)}</p>}{task.result && <AgentMarkdown text={task.result} />}</div>}
     {tab === 'changes' && <div className="command-scroll">{!patch ? <p className="command-note">{t('common.loading')}</p> : patch.error ? <p role="alert" className="command-problem">{patch.error}</p> : <PatchView patch={patch.text} />}</div>}

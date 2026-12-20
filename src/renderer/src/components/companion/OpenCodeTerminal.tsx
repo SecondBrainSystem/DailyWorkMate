@@ -199,7 +199,9 @@ export function OpenCodeTerminal({ input, prepare, onSession, onPhase, onActivit
       if (cancelled) return
       resize()
       requested = true
-      const next = await api.openTerminal({ ...initial.current, terminalId: requestId, cols: terminal.cols, rows: terminal.rows })
+      const theme = terminal.options.theme
+      const next = await api.openTerminal({ ...initial.current, terminalId: requestId, cols: terminal.cols, rows: terminal.rows,
+        ...(theme?.foreground && theme.background ? { colors: { foreground: theme.foreground, background: theme.background } } : {}) })
       if (cancelled) { await api.closeTerminal(next.id); return }
       opened.current = next.id
       await accept(next)

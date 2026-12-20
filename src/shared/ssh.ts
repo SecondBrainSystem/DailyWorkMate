@@ -81,7 +81,17 @@ export interface RemoteStats {
   sampledAt: number
 }
 
-export type SshEvent = { type: 'status'; status: SshStatus } | { type: 'prompt'; prompt: SshPrompt } | { type: 'prompt-closed'; id: string } | { type: 'hosts'; hosts: SshHostView[] }
+/**
+ * A folder on a server that terminals opened or moved to (`cd`), or that the user pinned. Like recent folders per host
+ * in VS Code Remote-SSH and bookmarks in MobaXterm, ranked like zoxide: often and recently used first.
+ */
+export interface RemoteFolder { path: string; uses: number; lastUsedAt: number; pinned: boolean }
+/** One server's folders, and its home folder as its shell reported it (never listed itself). */
+export interface RemoteFolderSet { home: string; folders: RemoteFolder[] }
+/** By saved host ID. */
+export type RemoteFolderIndex = Record<string, RemoteFolderSet>
+
+export type SshEvent = { type: 'status'; status: SshStatus } | { type: 'prompt'; prompt: SshPrompt } | { type: 'prompt-closed'; id: string } | { type: 'hosts'; hosts: SshHostView[] } | { type: 'folders'; folders: RemoteFolderIndex }
 export interface SshAPI {
   hosts: () => Promise<SshHostView[]>
   saveHost: (input: SshHostInput) => Promise<SshHostView>
@@ -117,6 +127,11 @@ export interface SshAPI {
   stopForward: (hostId: string, forwardId: string) => Promise<void>
   stats: (hostId: string) => Promise<RemoteStats>
   pickKey: () => Promise<string | null>
+  /** Remembered folders of every saved server. */
+  folders: () => Promise<RemoteFolderIndex>
+  /** Pins a folder (adding it when it is not remembered yet) or unpins it. */
+  pinFolder: (hostId: string, path: string, pinned: boolean) => Promise<void>
+  forgetFolder: (hostId: string, path: string) => Promise<void>
   onEvent: (listener: (event: SshEvent) => void) => () => void
 }
 
@@ -250,5 +265,69 @@ export function parseSshAddress(text: string): Pick<SshHost, 'host' | 'port' | '
   // Only the URL form writes characters such as @ in a user name as %40.
   try { return { host: sshAddress(match[2]), port: sshPort(match[3] ? Number(match[3]) : port), user: url ? decodeURIComponent(match[1] || '') : match[1] || '' } }
   catch { return undefined }
+}
+/** Unpinned folders kept per server; the least used and oldest go first. Pinned folders are kept up to the same number. */
+export const MAX_REMOTE_FOLDERS = 30
+const HOUR = 3600_000, DAY = 24 * HOUR, WEEK = 7 * DAY
+/** Uses weighted by age, as zoxide does: this hour counts four times, today twice, this week once, older a quarter. */
+export function remoteFolderScore(folder: RemoteFolder, now = Date.now()): number {
+  const age = now - folder.lastUsedAt
+  return folder.uses * (age < HOUR ? 4 : age < DAY ? 2 : age < WEEK ? 1 : 0.25)
+}
+/** Pinned first, then by score, then the most recent. */
+export function rankRemoteFolders(folders: readonly RemoteFolder[], now = Date.now()): RemoteFolder[] {
+  return [...folders].sort((a, b) => Number(b.pinned) - Number(a.pinned) || remoteFolderScore(b, now) - remoteFolderScore(a, now) || b.lastUsedAt - a.lastUsedAt || a.path.localeCompare(b.path))
+}
+/** `~/projects/site` for a folder in the server's home, else the absolute path. */
+export function remoteFolderLabel(path: string, home: string): string {
+  return !home || home === '/' ? path : path === home ? '~' : path.startsWith(home + '/') ? '~' + path.slice(home.length) : path
+}
+const EMPTY_SET: RemoteFolderSet = { home: '', folders: [] }
+const keep = (folders: RemoteFolder[], now: number): RemoteFolder[] => {
+  const ranked = rankRemoteFolders(folders, now)
+  return [...ranked.filter(folder => folder.pinned).slice(0, MAX_REMOTE_FOLDERS), ...ranked.filter(folder => !folder.pinned).slice(0, MAX_REMOTE_FOLDERS)]
+}
+/** A terminal opened or moved to `path`. The root and the home folder are not worth remembering. */
+export function visitRemoteFolder(set: RemoteFolderSet | undefined, value: string, now = Date.now()): RemoteFolderSet {
+  const current = set ?? EMPTY_SET, path = normalizeRemotePath(value)
+  if (path === '/' || path === current.home) return current
+  const existing = current.folders.find(folder => folder.path === path)
+  const folders = existing ? current.folders.map(folder => folder === existing ? { ...folder, uses: Math.min(folder.uses + 1, 100000), lastUsedAt: now } : folder)
+    : [...current.folders, { path, uses: 1, lastUsedAt: now, pinned: false }]
+  return { ...current, folders: keep(folders, now) }
+}
+export function pinRemoteFolder(set: RemoteFolderSet | undefined, value: string, pinned: boolean, now = Date.now()): RemoteFolderSet {
+  const current = set ?? EMPTY_SET, path = normalizeRemotePath(value)
+  const existing = current.folders.find(folder => folder.path === path)
+  if (!existing && !pinned) return current
+  const folders = existing ? current.folders.map(folder => folder === existing ? { ...folder, pinned } : folder) : [...current.folders, { path, uses: 0, lastUsedAt: now, pinned: true }]
+  return { ...current, folders: keep(folders, now) }
+}
+export function forgetRemoteFolder(set: RemoteFolderSet | undefined, value: string): RemoteFolderSet {
+  const current = set ?? EMPTY_SET, path = normalizeRemotePath(value)
+  return { ...current, folders: current.folders.filter(folder => folder.path !== path) }
+}
+/** The server's home folder as its shell reported it; it leaves the list. */
+export function remoteHome(set: RemoteFolderSet | undefined, value: string): RemoteFolderSet {
+  const current = set ?? EMPTY_SET, home = normalizeRemotePath(value)
+  return home === current.home ? current : { home, folders: current.folders.filter(folder => folder.pinned || folder.path !== home) }
+}
+/** Saved folders as read from disk: anything malformed is left out. */
+export function readRemoteFolders(value: unknown): RemoteFolderIndex {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  const index: RemoteFolderIndex = {}
+  for (const [id, raw] of Object.entries(value as Record<string, unknown>).slice(0, MAX_SSH_HOSTS)) {
+    if (!uuid.test(id) || !raw || typeof raw !== 'object') continue
+    const item = raw as { home?: unknown; folders?: unknown }
+    const home = typeof item.home === 'string' && item.home.startsWith('/') && item.home.length <= 4096 ? normalizeRemotePath(item.home) : ''
+    const folders = (Array.isArray(item.folders) ? item.folders : []).flatMap((entry: Partial<RemoteFolder> | null): RemoteFolder[] => {
+      if (!entry || typeof entry.path !== 'string' || !entry.path.startsWith('/') || entry.path.length > 4096 || /[\u0000-\u001f]/.test(entry.path)) return []
+      const uses = Number.isFinite(entry.uses) && entry.uses! >= 0 ? Math.min(Math.floor(entry.uses!), 100000) : 0
+      return [{ path: normalizeRemotePath(entry.path), uses, lastUsedAt: Number.isFinite(entry.lastUsedAt) && entry.lastUsedAt! >= 0 ? entry.lastUsedAt! : 0, pinned: entry.pinned === true }]
+    })
+    const unique = folders.filter((folder, at) => folders.findIndex(other => other.path === folder.path) === at)
+    index[id] = { home, folders: keep(unique, Date.now()) }
+  }
+  return index
 }
 export const sshLabel = (host: Pick<SshHost, 'host' | 'port' | 'user'>) => (host.user ? host.user + '@' : '') + (host.host.includes(':') ? '[' + host.host + ']' : host.host) + (host.port === 22 ? '' : ':' + host.port)

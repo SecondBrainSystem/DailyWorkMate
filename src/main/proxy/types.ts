@@ -69,6 +69,13 @@ export interface ChatMessageContent {
  */
 export const ANTHROPIC_PASSTHROUGH: unique symbol = Symbol('chat2api.anthropicPassthrough')
 
+/**
+ * Set by the Responses route when the client only offered its hosted `web_search` tool (Codex offers it on every turn):
+ * an upstream that cannot search answers without searching instead of refusing the request. Not serialized, like
+ * {@link ANTHROPIC_PASSTHROUGH}.
+ */
+export const SEARCH_OFFERED: unique symbol = Symbol('chat2api.searchOffered')
+
 export interface AnthropicPassthrough {
   /**
    * Original Anthropic Messages body from `/v1/messages`, sent unchanged (model aside) when the
@@ -88,6 +95,8 @@ export interface ChatCompletionRequest extends ModelFeatureInput {
   _timeout?: number
   /** Anthropic native passthrough data, set only by `routes/claude.ts` (see {@link ANTHROPIC_PASSTHROUGH}). */
   [ANTHROPIC_PASSTHROUGH]?: AnthropicPassthrough
+  /** The web search was only offered as a tool (see {@link SEARCH_OFFERED}). */
+  [SEARCH_OFFERED]?: true
   model: string
   /** Original model name before mapping (used for feature detection like web search, thinking mode) */
   originalModel?: string

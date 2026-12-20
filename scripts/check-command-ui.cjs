@@ -1,4 +1,4 @@
-// Remote workspaces and the Command tab: the real storage, handlers, orchestrator, terminal host and a real SSH server on
+// Remote workspaces and commander tabs in Work: the real storage, handlers, orchestrator, terminal host and a real SSH server on
 // loopback; only the agents are scripted. Run with Electron after a build; --out=<folder> picks another build, --zh the language.
 const { app, BrowserWindow, ipcMain } = require('electron')
 const fs = require('node:fs')
@@ -26,6 +26,14 @@ const js = async code => { try { return await window.webContents.executeJavaScri
 const dialog = `document.querySelector('[role=dialog][data-state=open]')`
 const button = (name, within = 'document') => `[...(${within}?.querySelectorAll('button') || [])].find(el => el.textContent.trim() === ${JSON.stringify(name)})`
 const labelled = name => `document.querySelector('[aria-label=${JSON.stringify(name)}]')`
+// A commander's tab: Work → New session → Commander task.
+const workTab = `[...document.querySelectorAll('.companion-tabs [role=tab]')].find(el => el.title === ${JSON.stringify(text('companion.agent'))})`
+async function openCommander() {
+  await click(workTab)
+  await click(labelled(text('companion.newWorkSession')))
+  await click(`[...(${dialog}?.querySelectorAll('[role=radio]') || [])].find(el => el.textContent.includes(${JSON.stringify(text('companion.work.kindCommand'))}))`)
+  await click(button(text('companion.work.openCommand'), dialog))
+}
 const task = title => `[...document.querySelectorAll('.command-task')].find(el => el.textContent.includes(${JSON.stringify(title)}))`
 async function wait(code, label, timeout = 15000) { const end = Date.now() + timeout; while (!(await js(code))) { if (Date.now() > end) throw new Error('Timed out: ' + label); await sleep(60) } }
 async function click(code) { await wait(`!!(${code}) && !(${code}).disabled`, 'clickable: ' + code.slice(0, 160)); await js(`(${code}).click()`); await sleep(60) }
@@ -33,9 +41,34 @@ async function type(code, value) { await wait(`!!(${code})`, 'field: ' + code.sl
 async function screenshot(name) { await sleep(300); fs.writeFileSync(path.join(scratch, name + '.png'), (await window.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG()) }
 const done = message => { checks.push(message); console.log('ok  ' + message) }
 
+// A stand-in for an interactive Codex: it writes a conversation log as Codex does, works until the check lets it go,
+// then stays open and answers what is typed into its terminal. Started through DAILYWORKMATE_CODEX_PATH.
+const FAKE_CODEX = `const fs = require('fs'), path = require('path'), crypto = require('crypto')
+const prompt = process.argv[process.argv.length - 1], cwd = process.cwd(), id = crypto.randomUUID(), now = new Date(), two = v => String(v).padStart(2, '0')
+const day = path.join(process.env.CODEX_HOME, 'sessions', String(now.getFullYear()), two(now.getMonth() + 1), two(now.getDate()))
+fs.mkdirSync(day, { recursive: true })
+const file = path.join(day, 'rollout-' + now.getFullYear() + '-' + two(now.getMonth() + 1) + '-' + two(now.getDate()) + 'T' + two(now.getHours()) + '-' + two(now.getMinutes()) + '-' + two(now.getSeconds()) + '-' + id + '.jsonl')
+const log = item => fs.appendFileSync(file, JSON.stringify({ timestamp: new Date().toISOString(), ...item }) + '\\n')
+const event = payload => log({ type: 'event_msg', payload })
+log({ type: 'session_meta', payload: { id, cwd, source: 'cli' } }); event({ type: 'task_started', turn_id: 't1' }); event({ type: 'user_message', message: prompt })
+process.stdout.write('\\x1b[1mCodex QA\\x1b[0m in ' + path.basename(cwd) + '\\r\\n> ' + prompt.split('\\n').find(line => line.startsWith('Task:'))?.slice(0, 60) + '\\r\\nRunning node --test\\r\\n')
+const timer = setInterval(() => {
+  if (!fs.existsSync(process.env.QA_CODEX_RELEASE)) return
+  clearInterval(timer)
+  fs.writeFileSync(path.join(cwd, 'server.js'), 'const routes = {\\n  "GET /health": health,\\n  "POST /login": login,\\n}\\n'); fs.writeFileSync(path.join(cwd, 'login.test.js'), 'test("login", () => {})\\n')
+  log({ type: 'response_item', payload: { type: 'message', role: 'assistant', phase: 'final_answer', content: [{ type: 'output_text', text: 'Added the endpoint and a test. All tests pass.' }] } }); event({ type: 'task_complete' })
+  process.stdout.write('Added the endpoint and a test. All tests pass.\\r\\n> ')
+}, 100)
+let line = ''
+if (process.stdin.isTTY) process.stdin.setRawMode(true)
+process.stdin.on('data', data => { for (const char of data.toString()) { if (char === '\\r') { process.stdout.write('\\r\\nYou typed: ' + line + '\\r\\n> '); line = '' } else { line += char; process.stdout.write(char) } } })
+`
+fs.writeFileSync(path.join(scratch, 'codex.js'), FAKE_CODEX)
+Object.assign(process.env, { DAILYWORKMATE_CODEX_PATH: path.join(scratch, 'codex.js'), CODEX_HOME: path.join(scratch, 'codex-home'), QA_CODEX_RELEASE: path.join(scratch, 'codex-release') })
+
 // The agents: what each one does is decided by the prompt alone.
 let failures = 0, release
-const hold = new Promise(resolve => { release = resolve })
+const hold = new Promise(resolve => { release = () => { resolve(); fs.writeFileSync(process.env.QA_CODEX_RELEASE, '') } })
 const runner = (kind, play) => class { constructor() { this.kind = kind } async program() { return { kind, available: true, path: kind } } async run(turn) {
   const sessionId = turn.sessionId || kind + '-' + Math.random().toString(16).slice(2)
   turn.onEvent({ type: 'session', id: sessionId })
@@ -81,7 +114,7 @@ globalThis.qaRunners = {
 const web = http.createServer((req, res) => { res.setHeader('Access-Control-Allow-Origin', '*'); res.setHeader('Access-Control-Allow-Headers', '*'); if (req.method === 'OPTIONS') { res.writeHead(204).end(); return } res.setHeader('Content-Type', 'application/json'); res.end(req.url === '/v1/models' ? JSON.stringify({ data: [{ id: 'qa-model' }] }) : '{}') })
 app.whenReady().then(async () => {
   const stubs = { './claudeRunner': 'ClaudeRunner', './codexRunner': 'CodexRunner', './builtinRunner': 'BuiltinRunner', '../inference/bridge': 'internalInferenceBridge', '../inference/modelConnection': 'resolveModelConnection' }
-  await build({ stdin: { contents: "export { TerminalClient } from './src/main/terminal/client.ts'; export { createSshStore, registerSshHandlers } from './src/main/ssh/ipc.ts'; export { CompanionStorage } from './src/main/companion/storage.ts'; export { registerOrchestrationHandlers } from './src/main/agents/ipc.ts'; export { listRemoteWorkspace, readRemoteWorkspace } from './src/main/companion/remoteWorkspaces.ts';", resolveDir: root },
+  await build({ stdin: { contents: "export { TerminalClient } from './src/main/terminal/client.ts'; export { createSshStore, registerSshHandlers } from './src/main/ssh/ipc.ts'; export { CompanionStorage } from './src/main/companion/storage.ts'; export { registerOrchestrationHandlers } from './src/main/agents/ipc.ts'; export { listRemoteWorkspace, readRemoteWorkspace } from './src/main/companion/remoteWorkspaces.ts'; export { AgentTerminals } from './src/main/agents/agentTerminals.ts'; export { terminalSpawner } from './src/main/companion/terminalProcess.ts'; export { registerAgentBoardHandlers } from './src/main/agentBoard/ipc.ts';", resolveDir: root },
     outfile: path.join(scratch, 'main.cjs'), bundle: true, platform: 'node', format: 'cjs', packages: 'external', logLevel: 'error', plugins: [{ name: 'agents', setup(builder) {
       builder.onResolve({ filter: /Runner$|inference\// }, ({ path: request }) => stubs[request] ? { path: request, namespace: 'qa' } : undefined)
       builder.onLoad({ filter: /.*/, namespace: 'qa' }, ({ path: request }) => ({ contents: `module.exports = { ${stubs[request]}: globalThis.qaRunners.${stubs[request]} }` }))
@@ -98,7 +131,7 @@ app.whenReady().then(async () => {
   git('init', '-q'); git('config', 'core.autocrlf', 'false'); git('add', '-A'); git('commit', '-qm', 'start')
 
   window = new BrowserWindow({ show: false, width: 1360, height: 900, webPreferences: { offscreen: true, preload: path.join(root, 'tests/renderer/fixtures/companion-preload.cjs'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false,
-    additionalArguments: ['--unified-terminal', '--terminal-ssh', '--command-ui', '--companion-qa-language=' + language, '--companion-qa-port=' + web.address().port] } })
+    additionalArguments: ['--unified-terminal', '--terminal-ssh', '--command-ui', '--agent-board', '--companion-qa-language=' + language, '--companion-qa-port=' + web.address().port] } })
   window.webContents.on('console-message', (_event, level, message) => { if (level === 3) errors.push(message) })
   const storage = new main.CompanionStorage(), store = main.createSshStore(storage.home)
   manager = new main.TerminalClient({ home: path.join(scratch, 'terminal'), entry: path.join(out, 'main/terminalHost.js'), helper: path.join(root, 'scripts/companion-pty-host.cjs'), ptyModule: path.join(root, 'node_modules/node-pty'),
@@ -107,12 +140,19 @@ app.whenReady().then(async () => {
   ssh = main.registerSshHandlers(window, manager, store)
   for (const [name, operation] of Object.entries(manager.api(async () => null))) ipcMain.handle('qa:terminal:' + name, (_event, ...args) => operation(...args))
   const sshRun = (operation, args, timeout) => manager.ssh(operation, args, timeout)
-  const agents = main.registerOrchestrationHandlers(window, { home: storage.home, workspaces: () => storage.get(), hosts: () => store.list(), ssh: sshRun })
-  cleanups.unshift(() => agents.close())
+  // Codex and Claude Code tasks on local folders run in real terminals; the Codex there is the stand-in above.
+  const terminals = new main.AgentTerminals(() => main.terminalSpawner(path.join(root, 'scripts/companion-pty-host.cjs'), path.join(root, 'node_modules/node-pty')))
+  const agents = main.registerOrchestrationHandlers(window, { home: storage.home, workspaces: () => storage.get(), hosts: () => store.list(), ssh: sshRun, terminals })
+  cleanups.unshift(() => agents.close().then(() => terminals.closeAll()))
+  // The agent board with the runs (no terminals of the Terminal tab here).
+  const board = main.registerAgentBoardHandlers(window, { registry: { list: async () => [], onEvent: () => () => undefined }, runs: agents.runs, home: storage.home, chinese: () => language === 'zh-CN',
+    claudeConfigDir: path.join(scratch, 'no-claude-config'), workspaces: async () => (await storage.get()).workspaces })
+  cleanups.push(async () => board.dispose())
   const part = async () => { const { workspaces, remoteWorkspaces, groups } = await storage.get(); return { workspaces, remoteWorkspaces, groups } }
   const companion = {
     get: part, updateWorkspace: async (id, writable) => { await storage.updateWorkspace(id, writable); return part() }, saveWorkspaceGroup: async input => { await storage.saveWorkspaceGroup(input); return part() },
     addRemoteWorkspace: async input => { const found = await sshRun('describePath', [input.hostId, input.path]); await storage.addRemoteWorkspace(input, found.path); return part() },
+    pollTerminal: async (id, cursor) => terminals.poll(id, cursor), writeTerminal: async (id, data) => terminals.write(id, data), resizeTerminal: async (id, cols, rows) => terminals.resize(id, cols, rows),
     listFiles: async (id, relativePath) => { const remote = await storage.remoteWorkspace(id); return remote ? main.listRemoteWorkspace(remote, relativePath, sshRun) : [] }, readFile: async (id, relativePath) => main.readRemoteWorkspace(await storage.remoteWorkspace(id), relativePath, sshRun),
   }
   for (const [name, operation] of Object.entries(companion)) ipcMain.handle('qa:companion:' + name, (_event, ...args) => operation(...args))
@@ -122,8 +162,10 @@ app.whenReady().then(async () => {
   window.webContents.debugger.attach('1.3')
   await window.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
   await wait(`!!document.querySelector('[data-companion-ready="true"]')`, 'companion', 30000)
-  await click(button(text('command.tab')))
+  await openCommander()
   await wait(`!!document.querySelector('#command-goal')`, 'form for the first run')
+  assert.equal(await js(`document.querySelectorAll('.companion-tabs [role=tab]').length`), 3, 'no separate Command tab')
+  assert.ok(await js(`!!document.querySelector('[data-command-tab] [aria-selected=true]')`), 'the form is a Work tab')
 
   // A folder on a server: add the server, browse, choose the access.
   await click(button(text('command.form.manage'))); await click(button(text('companion.remoteFolder.addButton'), dialog))
@@ -158,10 +200,32 @@ app.whenReady().then(async () => {
   await click(task('Allow the route')); await type(`document.querySelector('.command-order textarea')`, 'Add the route to nginx.conf and keep the rest.'); await click(button(text('common.save'))); await screenshot('5-edit-task'); await click(labelled(text('command.task.back')))
   done('a plan is shown with its tasks, which can be changed before they start')
 
+  // The board lists the commander, whose plan waits; it opens the run again after its tab was closed.
+  await wait(`document.querySelector('[data-agent-board]')?.dataset.agentBoard === '1'`, 'the plan on the board')
+  await click(`document.querySelector('[data-command-tab] .work-session-close')`); await wait(`!document.querySelector('[data-command-tab]')`, 'the tab closed')
+  await click(`document.querySelector('.agent-board .header-popover-button')`); await wait(`!!document.querySelector('.agent-board-panel:not([hidden]) .agent-board-card')`, 'the board')
+  const commander = `document.querySelector('.agent-board-card[data-card^="run:"]')`
+  assert.equal(await js(`${commander}.dataset.status`), 'waiting')
+  assert.match(await js(`${commander}.textContent`), language === 'zh-CN' ? /总指挥/ : /Commander/)
+  assert.match(await js(`${commander}.textContent`), /backend comes first/)
+  await screenshot('4b-board'); await click(button(text('agentBoard.open'), commander))
+  await wait(`document.querySelector('.command-run')?.dataset.runStatus === 'approval' && !!document.querySelector('[data-command-tab] [aria-selected=true]')`, 'the run opened from the board')
+  done('the board shows a plan to approve and opens its run')
+
   await click(button(text('command.run.approveButton')))
   await wait(`!!document.querySelector('.command-task.is-running') && !!document.querySelector('.command-task.is-done')`, 'one works, one is done')
   assert.match(fs.readFileSync(path.join(server.root, 'srv/deploy/nginx.conf'), 'utf8'), /location \/login/)
   assert.ok(await js(`!!(${task('Connect the sign-in')}).closest('li').querySelector('.is-queued')`)); await screenshot('6-working')
+  // The Codex task works in a terminal the user can watch and type into.
+  await click(task('Add the sign-in endpoint'))
+  const terminalTab = `[...document.querySelectorAll('.command-detail-tabs button')].find(el => el.textContent.startsWith(${JSON.stringify(text('command.task.tabs.terminal'))}))`
+  await wait(`${terminalTab}?.getAttribute('aria-selected') === 'true'`, 'the terminal shown first')
+  await wait(`/Running node --test/.test(document.querySelector('.command-task-terminal .xterm-rows')?.textContent || '')`, 'the agent in its terminal')
+  await js(`document.querySelector('.command-task-terminal .xterm-helper-textarea').focus()`); await window.webContents.insertText('ping'); await sleep(100)
+  await window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Return' }); await window.webContents.sendInputEvent({ type: 'char', keyCode: '\r' }); await window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Return' })
+  await wait(`/You typed: ping/.test(document.querySelector('.command-task-terminal .xterm-rows')?.textContent || '')`, 'typing reaches the agent')
+  await screenshot('6b-task-terminal'); await click(labelled(text('command.task.back')))
+  done('a Codex task runs in a visible terminal that takes typing')
   release()
   await wait(`document.querySelector('.command-run').dataset.runStatus === 'done'`, 'finished', 20000); await screenshot('7-done')
   assert.match(fs.readFileSync(path.join(folders.web, 'page.html'), 'utf8'), /8080/); assert.match(fs.readFileSync(path.join(folders.api, 'server.js'), 'utf8'), /POST \/login/)
@@ -181,11 +245,16 @@ app.whenReady().then(async () => {
   await click(`[...(${row}).querySelectorAll('button')].find(el => el.textContent.trim() === ${JSON.stringify(text('companion.remoteFolder.terminal'))})`)
   for (const end = Date.now() + 15000; ;) { const session = (await manager.command('state')).sessions[0]; if (session?.status === 'running') { assert.equal(session.directory, '/srv/deploy'); break } assert.ok(Date.now() < end, 'remote terminal: ' + JSON.stringify(session)); await sleep(80) }
   await wait(`!!document.querySelector('.unified-terminal-tab')`, 'its tab'); await screenshot('12-terminal')
-  await click(button(text('command.tab'))); await wait(`document.querySelector('.command-run')?.dataset.runStatus === 'done'`, 'the run is still there')
+  await click(workTab); await wait(`document.querySelector('.command-run')?.dataset.runStatus === 'done'`, 'the run is still there')
+  // Closing the tab leaves the run; Recent sessions opens it again.
+  await click(`document.querySelector('[data-command-tab] .work-session-close')`); await wait(`!document.querySelector('[data-command-tab]')`, 'the tab closed')
+  await click(labelled(text('companion.recentSessions'))); await click(`${dialog}?.querySelector('[data-recent-run] button')`)
+  await wait(`document.querySelector('.command-run')?.dataset.runStatus === 'done'`, 'the run opened again')
   await click(labelled(text('command.run.remove'))); await wait(`!!${dialog}`, 'confirmation'); await screenshot('13-remove'); await click(button(text('common.confirm'), dialog))
-  await wait(`!!document.querySelector('#command-goal')`, 'back to the form')
+  await wait(`!document.querySelector('[data-command-tab]')`, 'its tab closed with it')
+  await openCommander(); await wait(`!!document.querySelector('#command-goal')`, 'the form for a new run')
   assert.equal(await js(`document.querySelectorAll('.command-worker')[1].querySelector('input').value`), 'Local model', 'the agents of the last run are offered again')
-  done('a terminal opens in the remote folder; a run can be deleted')
+  done('a terminal opens in the remote folder; a run tab closes and reopens, and a run can be deleted')
 
   // The form for a new run must not scroll sideways at any width.
   for (const width of [1360, 1100, 1024, 900, 620, 480]) {

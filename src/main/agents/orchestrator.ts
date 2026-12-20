@@ -15,6 +15,12 @@ export interface ResolvedWorkspace { id: string; name: string; path: string; wri
 export interface OrchestratorOptions {
   home: string
   runners: Record<AgentKind, AgentRunner>
+  /** Runners for tasks on a local folder, when they differ from the commander's (visible terminals, see TerminalRunner). */
+  workers?: Partial<Record<AgentKind, AgentRunner>>
+  /** A run was removed: what belongs to it outside the orchestrator (its task terminals) ends. */
+  onRemove?: (id: string) => Promise<void> | void
+  /** A task's working copy is about to go: its terminal must end first (a program working in a folder keeps it on Windows). */
+  onTaskClosed?: (run: string, task: string) => Promise<void> | void
   /** Throws when the workspace is no longer authorized or its folder is gone. */
   workspace: (id: string) => Promise<ResolvedWorkspace>
   ssh?: SshRun
@@ -195,6 +201,7 @@ export class Orchestrator {
     const state = await this.state(id)
     this.halt(state)
     await this.settled(state.run.id)
+    await Promise.resolve(this.options.onRemove?.(state.run.id)).catch(error => console.error('[Agents] Cannot close the task terminals:', message(error)))
     for (const task of state.run.tasks) if (task.worktree) await this.dropWorktree(state, task).catch(error => console.error('[Agents] Cannot remove a working copy:', message(error)))
     this.runs.delete(state.run.id)
     await this.applies
@@ -301,6 +308,7 @@ export class Orchestrator {
   private async dropWorktree(state: RunState, task: CommandTask) {
     if (!task.worktree) return
     const project = state.run.projects.find(item => item.key === task.project)!
+    await Promise.resolve(this.options.onTaskClosed?.(state.run.id, task.id)).catch(error => console.error('[Agents] Cannot close the task terminal:', message(error)))
     await this.repository(project).removeWorktree(task.worktree, task.branch || '', this.worktrees)
     delete task.worktree
     // Its session belongs to a folder that is gone.
@@ -348,7 +356,7 @@ export class Orchestrator {
       const send = () => this.turn(state, run.id, run, { prompt: this.commanderPrompt(state, texts, told), instructions: commanderInstructions(run, native ? local.map(project => project.key) : []), directory,
         folders: native ? local.slice(1).map(project => project.path) : [], native: native ? 'read' : 'none',
         tools: [...commanderTools(this.commanderActions(state)), ...workspaceTools(native ? readable.filter(project => project.remote) : readable, this.options.ssh)],
-        account: run.commander.account, model: run.commander.model, signal: abort.signal }, run.commander.kind, () => { received = true })
+        account: run.commander.account, model: run.commander.model, environment: run.commander.environment, signal: abort.signal }, run.commander.kind, () => { received = true })
       await send().catch(error => {
         if (!sessionLost(error) || !state.sessions.commander || abort.signal.aborted) throw error
         delete state.sessions.commander
@@ -370,11 +378,15 @@ export class Orchestrator {
     return [...context, tasks.map(task => taskReport(task, told.includes(task.id) ? RESULT_LIMIT : 1500)).join('\n\n'), ...texts].filter(Boolean).join('\n\n---\n\n')
   }
   /** One turn of an agent, with everything it says and does written to `target`. Returns its reply; throws its failure. `received`: the agent has the message. */
-  private async turn(state: RunState, session: string, target: { entries: AgentEntry[]; usage?: AgentUsage }, turn: Omit<AgentTurn, 'sessionId' | 'onEvent'>, kind: AgentKind, received: () => void): Promise<string> {
+  private async turn(state: RunState, session: string, target: { entries: AgentEntry[]; usage?: AgentUsage; terminal?: string }, turn: Omit<AgentTurn, 'sessionId' | 'onEvent'>, kind: AgentKind, received: () => void,
+    runner: AgentRunner = this.options.runners[kind]): Promise<string> {
     const key = session === state.run.id ? 'commander' : session
     let partial: AgentEntry | undefined
     const onEvent = (event: AgentEvent) => {
       if (event.type === 'session') { state.sessions[key] = event.id; received(); return }
+      if (event.type === 'terminal') { if (target.terminal !== event.id) { target.terminal = event.id; this.changed(state) } return }
+      // The user sees the terminal; the board shows that it waits.
+      if (event.type === 'waiting') return
       if (event.type === 'partial') {
         if (!event.text) { if (partial) target.entries = target.entries.filter(entry => entry !== partial); partial = undefined }
         else if (partial) partial.text = shorten(event.text, ENTRY_LIMIT)
@@ -389,7 +401,7 @@ export class Orchestrator {
       this.changed(state, true)
     }
     try {
-      const result = await this.options.runners[kind].run({ ...turn, sessionId: state.sessions[key] || '', onEvent })
+      const result = await runner.run({ ...turn, sessionId: state.sessions[key] || '', onEvent })
       if (result.sessionId) state.sessions[key] = result.sessionId
       target.usage = add(target.usage, result.usage)
       if (result.error) throw new Error(result.error)
@@ -562,8 +574,11 @@ export class Orchestrator {
       const target: ToolProject = { ...project, path: directory, writable: task.access === 'write' }
       const instructions = workerInstructions(run, task, target, native !== 'none'), folder = native === 'none' ? await this.emptyFolder() : directory
       const prompt = () => state.sessions[task.id] ? followUp || 'Continue this task.' : taskPrompt(run, task) + (followUp ? '\n\n' + followUp : '')
+      // On a local folder Claude Code and Codex work in a visible terminal the user can step into.
+      const runner = native !== 'none' ? this.options.workers?.[worker.kind] : undefined
       const send = () => this.turn(state, task.id, task, { prompt: prompt(), instructions, directory: folder, folders: [], native,
-        tools: native === 'none' ? workspaceTools([target], this.options.ssh) : [], account: worker.account, model: worker.model, signal: abort.signal }, worker.kind, () => { if (state.followUps) delete state.followUps[task.id] })
+        tools: native === 'none' ? workspaceTools([target], this.options.ssh) : [], account: worker.account, model: worker.model, environment: worker.environment, signal: abort.signal,
+        task: { run: run.id, task: task.id, title: task.title } }, worker.kind, () => { if (state.followUps) delete state.followUps[task.id] }, runner)
       try {
         task.result = await send().catch(error => {
           if (!sessionLost(error) || !state.sessions[task.id] || abort.signal.aborted) throw error

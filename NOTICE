@@ -18,6 +18,10 @@ file names its origin in a header comment; ref/README.md maps upstream files to 
   Copyright (c) 2026 Ellery Familia
 - agent-of-empires (https://github.com/agent-of-empires/agent-of-empires)
   Copyright (c) 2026 Nathan Brake
+- Fibo (https://github.com/majiayu000/fibo), agent status, board, notification and report-back rules, re-implemented in TypeScript
+  Copyright (c) 2026 Fibo (formerly Mooring) Contributors
+- T3 Code (https://github.com/pingdotgg/t3code), the commander's tool contract and instructions, re-implemented in TypeScript
+  Copyright (c) 2026 T3 Tools Inc.
 - iTerm2-Color-Schemes (https://github.com/mbadolato/iTerm2-Color-Schemes), terminal colour values
   Copyright 2011 to Present Mark Badolato
 - Tabby (https://github.com/Eugeny/tabby), terminal colour values as distributed there

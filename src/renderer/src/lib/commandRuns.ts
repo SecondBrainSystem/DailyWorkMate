@@ -1,5 +1,7 @@
 import type { ActivityState } from './terminalActivity.ts'
-import { taskSettled, type AgentAccount, type AgentChoice, type AgentEntry, type AgentKind, type AgentProgram, type CommandRunSummary, type CommandTask } from '../../../shared/orchestration.ts'
+import { readCommanderRoster as readRoster, type CommanderProfileInput, type CommanderWorkerMode } from '../../../shared/commander.ts'
+import { isOpenCodeFreeModel } from '../../../shared/freeModels.ts'
+import { environmentOf, readAccount, taskSettled, type AgentAccount, type AgentChoice, type AgentEntry, type AgentKind, type AgentProgram, type CommandRunSummary, type CommandTask } from '../../../shared/orchestration.ts'
 
 export const COMMAND_PREFERENCES_KEY = 'dailyworkmate.command.v1'
 export interface WorkerDraft extends AgentChoice { key: string; name: string; note: string }
@@ -15,7 +17,8 @@ export const draftKey = () => 'worker-' + Date.now().toString(36) + '-' + drafts
 function choice(value: unknown): AgentChoice | null {
   const item = value as AgentChoice
   if (!item || typeof item !== 'object' || !['claude', 'codex', 'builtin'].includes(item.kind)) return null
-  return { kind: item.kind, account: item.kind === 'builtin' || item.account === 'app' ? 'app' : 'own', model: typeof item.model === 'string' ? item.model.slice(0, 300) : '' }
+  const account = readAccount(item.kind, item.account)
+  return { kind: item.kind, account, model: account !== 'global' && typeof item.model === 'string' ? item.model.slice(0, 300) : '', ...environmentOf(item.kind, account, item.environment) }
 }
 /** The agents of the previous run. The goal and the projects belong to one run and are not kept. */
 export function readPreferences(storage: Pick<Storage, 'getItem'>): Omit<CommandDraft, 'goal' | 'workspaceIds'> | null {
@@ -34,25 +37,79 @@ export function savePreferences(storage: Pick<Storage, 'setItem'>, { commander, 
   try { storage.setItem(COMMAND_PREFERENCES_KEY, JSON.stringify({ commander, workers: workers.map(({ key: _key, ...worker }) => worker), concurrency, autoStart })) }
   catch { /* The run starts all the same; only the next form opens with its defaults. */ }
 }
-/** A first setup from what is installed: Claude Code commands, Codex and one model of the application work. */
+/** A first setup from what is installed: Claude Code commands; Codex, Claude Code (each on its own account) and one model of the application work. */
 export function defaultAgents(programs: AgentProgram[], models: string[], names: { builtin: string }): Omit<CommandDraft, 'goal' | 'workspaceIds'> {
   const has = (kind: AgentKind) => programs.some(program => program.kind === kind && program.available)
   const own = (kind: AgentKind): AgentChoice => ({ kind, account: 'own', model: '' }), app: AgentChoice = { kind: 'builtin', account: 'app', model: models[0] || '' }
   const commander = has('claude') ? own('claude') : has('codex') ? own('codex') : app
   const workers: WorkerDraft[] = []
   if (has('codex')) workers.push({ ...own('codex'), key: draftKey(), name: AGENT_NAMES.codex, note: '' })
-  else if (has('claude')) workers.push({ ...own('claude'), key: draftKey(), name: AGENT_NAMES.claude, note: '' })
+  if (has('claude')) workers.push({ ...own('claude'), key: draftKey(), name: AGENT_NAMES.claude, note: '' })
   if (models.length || !workers.length) workers.push({ ...app, key: draftKey(), name: names.builtin, note: '' })
   return { commander, workers, concurrency: 2, autoStart: false }
+}
+/** A commander's agent while it is edited. */
+export interface RosterDraft extends WorkerDraft { mode: CommanderWorkerMode }
+export const COMMANDER_ROSTER_KEY = 'dailyworkmate.commander.v1'
+/** The name an agent gets when the user gave none: the built-in agent's model, else the program and its launch environment. */
+export const agentName = (item: AgentChoice & { name: string }, environmentName: (id: string) => string | undefined = () => undefined) => {
+  if (item.name.trim()) return item.name.trim()
+  if (item.kind === 'builtin') return item.model
+  const environment = item.environment && environmentName(item.environment)
+  return AGENT_NAMES[item.kind] + (environment ? ' (' + environment + ')' : '')
+}
+export const toRoster = (drafts: readonly RosterDraft[], environmentName?: (id: string) => string | undefined): CommanderProfileInput[] =>
+  drafts.map(({ key: _key, ...item }) => ({ ...item, name: agentName(item, environmentName), note: item.note.trim() }))
+export const toDrafts = (workers: readonly CommanderProfileInput[]): RosterDraft[] => workers.map(worker => ({ ...worker, key: draftKey() }))
+/** The agents of the last commander, or a first setup from what is installed. */
+export function readRosterPreference(storage: Pick<Storage, 'getItem'>, programs: AgentProgram[], models: string[], names: { builtin: string }): RosterDraft[] {
+  try {
+    const saved = readRoster(JSON.parse(storage.getItem(COMMANDER_ROSTER_KEY) || 'null'))
+    if (saved.length) return toDrafts(saved)
+  } catch { /* the defaults below */ }
+  return defaultAgents(programs, models, names).workers.map(worker => ({ ...worker, mode: worker.kind === 'builtin' ? 'background' : 'terminal' }))
+}
+export function saveRosterPreference(storage: Pick<Storage, 'setItem'>, drafts: readonly RosterDraft[]) {
+  try { storage.setItem(COMMANDER_ROSTER_KEY, JSON.stringify(toRoster(drafts))) }
+  catch { /* The commander opens all the same; only the next one starts with the defaults. */ }
+}
+/** A commander tab's own program: Claude Code or Codex, on its own account, a model of this app or the global routing. */
+export const COMMANDER_LEAD_KEY = 'dailyworkmate.commander.lead.v1'
+/** The last commander's program and sign-in, or Claude Code (else Codex) on its own account. */
+export function readLeadPreference(storage: Pick<Storage, 'getItem'>, programs: AgentProgram[], models: string[]): AgentChoice {
+  const has = (kind: AgentKind) => programs.some(program => program.kind === kind && program.available)
+  try {
+    const saved = choice(JSON.parse(storage.getItem(COMMANDER_LEAD_KEY) || 'null'))
+    if (saved && saved.kind !== 'builtin' && has(saved.kind)) return saved.account === 'app' && !models.includes(saved.model) ? { ...saved, model: models[0] || '' } : saved
+  } catch { /* the default below */ }
+  return { kind: has('claude') || !has('codex') ? 'claude' : 'codex', account: 'own', model: '' }
+}
+export function saveLeadPreference(storage: Pick<Storage, 'setItem'>, lead: AgentChoice) {
+  try { storage.setItem(COMMANDER_LEAD_KEY, JSON.stringify(lead)) }
+  catch { /* The commander opens all the same; only the next one starts with the default. */ }
 }
 /** Why an agent cannot be used as set up, as a translation key. */
 export function choiceProblem(value: AgentChoice, programs: AgentProgram[]): '' | 'missing' | 'model' {
   if (value.kind !== 'builtin' && !programs.some(program => program.kind === value.kind && program.available)) return 'missing'
-  return (value.kind === 'builtin' || value.account === 'app') && !value.model.trim() ? 'model' : ''
+  // The built-in agent is always on a model of this app or the global local model (see readAccount).
+  return value.account === 'app' && !value.model.trim() ? 'model' : ''
 }
+/** Another account for a program: the app's models start with one of them, its own sign-in and the global routing without one. */
+export const switchAccount = (value: AgentChoice, account: AgentAccount, models: string[]): AgentChoice => {
+  const offered = modelsFor(value.kind, models), { environment: _environment, ...rest } = value
+  // A launch environment belongs to the program's own sign-in.
+  return { ...rest, account, model: account === 'app' ? offered.includes(value.model) ? value.model : offered[0] || '' : '', ...(account === 'own' ? environmentOf(value.kind, account, value.environment) : {}) }
+}
+/**
+ * The models of this app a program may use: the built-in agent any of them; Claude Code and Codex not the OpenCode free
+ * pool, which serves only requests shaped like OpenCode's own client.
+ */
+export const modelsFor = (kind: AgentKind, models: readonly string[]): string[] => kind === 'builtin' ? [...models] : models.filter(model => !isOpenCodeFreeModel(model))
+/** Whether agents on the global local model are among these (they need the local API service and a forced model). */
+export const usesGlobalModel = (choices: readonly AgentChoice[]) => choices.some(choice => choice.account === 'global')
 export const switchKind = (value: AgentChoice, kind: AgentKind, models: string[]): AgentChoice => {
-  const account: AgentAccount = kind === 'builtin' ? 'app' : 'own'
-  return { kind, account, model: account === 'app' ? models.includes(value.model) ? value.model : models[0] || '' : '' }
+  const account: AgentAccount = kind === 'builtin' ? 'app' : 'own', offered = modelsFor(kind, models)
+  return { kind, account, model: account === 'app' ? offered.includes(value.model) ? value.model : offered[0] || '' : '' }
 }
 
 /** What the tab shows for all runs together. `seen` are the finished runs the user has looked at. */

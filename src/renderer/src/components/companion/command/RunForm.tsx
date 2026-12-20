@@ -1,30 +1,65 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Folder, FolderCog, LoaderCircle, Plus, Send, Server, Trash2 } from 'lucide-react'
+import { CliEnvironmentDialog } from './CliEnvironmentDialog'
+import { useCliEnvironments } from '@/stores/cliEnvironmentStore'
 import { Button } from '@/components/ui/button'
-import { AGENT_NAMES, choiceProblem, defaultAgents, draftKey, OWN_MODELS, readPreferences, savePreferences, switchKind, type CommandDraft, type WorkerDraft } from '@/lib/commandRuns'
+import { agentName, AGENT_NAMES, choiceProblem, defaultAgents, draftKey, modelsFor, OWN_MODELS, readPreferences, savePreferences, switchAccount, switchKind, usesGlobalModel, type CommandDraft, type WorkerDraft } from '@/lib/commandRuns'
 import { useErrorText } from '@/lib/errors'
 import { useSshStore } from '@/stores/sshStore'
 import type { CompanionSnapshot } from '@shared/companion'
-import { MAX_CONCURRENCY, MAX_RUN_PROJECTS, MAX_WORKERS, type AgentChoice, type AgentKind, type AgentProgram, type CommandRun } from '@shared/orchestration'
+import { MAX_CONCURRENCY, MAX_RUN_PROJECTS, MAX_WORKERS, type AgentAccount, type AgentChoice, type AgentKind, type AgentProgram, type CommandRun } from '@shared/orchestration'
+import { GlobalModelStatus } from './GlobalModelStatus'
+import { ModelOptions } from '../ModelOptions'
 
 const KINDS: AgentKind[] = ['claude', 'codex', 'builtin']
+const MANAGE = '__manage__'
+
+/** The launch environment of Claude Code or Codex on its own sign-in: variables such as CODEX_HOME for another account. */
+function EnvironmentField({ kind, value, disabled, label, onChange }: { kind: 'claude' | 'codex'; value?: string; disabled: boolean; label: string; onChange: (value: string | undefined) => void }) {
+  const { t } = useTranslation()
+  const list = useCliEnvironments(state => state.list)
+  useEffect(() => { if (!list) void useCliEnvironments.getState().load() }, [list])
+  const [editing, setEditing] = useState(false)
+  const mine = (list ?? []).filter(item => item.kind === kind)
+  const missing = !!value && !!list && !mine.some(item => item.id === value)
+  return <>
+    <select aria-label={t('command.environment.label', { name: label })} title={t('command.environment.tooltip')} value={value ?? ''} disabled={disabled}
+      onChange={event => { if (event.target.value === MANAGE) setEditing(true); else onChange(event.target.value || undefined) }}>
+      <option value="">{t('command.environment.default')}</option>
+      {mine.map(item => <option key={item.id} value={item.id}>{t('command.environment.option', { name: item.name })}</option>)}
+      {missing && <option value={value}>{t('command.environment.deleted')}</option>}
+      <option value={MANAGE}>{t(mine.length ? 'command.environment.manage' : 'command.environment.create')}</option>
+    </select>
+    {missing && <p className="command-problem">{t('command.environment.deletedHint')}</p>}
+    {editing && <CliEnvironmentDialog kind={kind} selected={value} onClose={() => setEditing(false)} onPick={onChange} />}
+  </>
+}
 
 /** One agent: the program, whose account it uses and the model. */
-function AgentFields({ value, programs, models, disabled, label, onChange }: { value: AgentChoice; programs: AgentProgram[]; models: string[]; disabled: boolean; label: string; onChange: (value: AgentChoice) => void }) {
+export function AgentFields({ value, programs, models, disabled, label, onChange, kinds = KINDS, hideKind = false }: { value: AgentChoice; programs: AgentProgram[]; models: string[]; disabled: boolean; label: string; onChange: (value: AgentChoice) => void
+  /** The programs offered; a commander tab is Claude Code or Codex. */
+  kinds?: AgentKind[]
+  /** The program is chosen elsewhere (a direct session's engine): only its account and model are shown. */
+  hideKind?: boolean }) {
   const { t } = useTranslation()
   const installed = (kind: AgentKind) => kind === 'builtin' || programs.some(program => program.kind === kind && program.available)
   const name = (kind: AgentKind) => kind === 'builtin' ? t('command.agent.builtin') : AGENT_NAMES[kind]
-  const problem = choiceProblem(value, programs), own = value.account === 'own' && value.kind !== 'builtin'
+  const problem = choiceProblem(value, programs), own = value.account === 'own', global = value.account === 'global'
+  // The built-in agent has no sign-in of its own; Claude Code and Codex cannot use the OpenCode free pool.
+  const offered = useMemo(() => modelsFor(value.kind, models), [value.kind, models])
   return <div className="command-agent-fields">
-    <select aria-label={t('command.agent.kind', { name: label })} value={value.kind} disabled={disabled} onChange={event => onChange(switchKind(value, event.target.value as AgentKind, models))}>
-      {KINDS.map(kind => <option key={kind} value={kind} disabled={!installed(kind) && kind !== value.kind}>{name(kind)}{installed(kind) ? '' : t('companion.work.notInstalled')}</option>)}</select>
-    {value.kind !== 'builtin' && <select aria-label={t('command.agent.account', { name: label })} value={value.account} disabled={disabled} onChange={event => onChange(event.target.value === 'own' ? { ...value, account: 'own', model: '' } : { ...value, account: 'app', model: models[0] || '' })}>
-      <option value="own">{t('command.agent.own')}</option><option value="app">{t('command.agent.app')}</option></select>}
-    {own ? <><input aria-label={t('command.agent.model', { name: label })} list={'command-models-' + value.kind} value={value.model} maxLength={300} spellCheck={false} disabled={disabled} placeholder={t('command.agent.defaultModel')} onChange={event => onChange({ ...value, model: event.target.value })} />
+    {!hideKind && <select aria-label={t('command.agent.kind', { name: label })} value={value.kind} disabled={disabled} onChange={event => onChange(switchKind(value, event.target.value as AgentKind, models))}>
+      {kinds.map(kind => <option key={kind} value={kind} disabled={!installed(kind) && kind !== value.kind}>{name(kind)}{installed(kind) ? '' : t('companion.work.notInstalled')}</option>)}</select>}
+    <select aria-label={t('command.agent.account', { name: label })} value={value.account} disabled={disabled} onChange={event => onChange(switchAccount(value, event.target.value as AgentAccount, models))}>
+      {value.kind !== 'builtin' && <option value="own">{t('command.agent.own')}</option>}<option value="app">{t('command.agent.app')}</option><option value="global">{t('command.agent.global')}</option></select>
+    {global ? <span className="command-agent-global" aria-label={t('command.agent.model', { name: label })}>{t('command.agent.globalModel')}</span>
+      : own ? <><input aria-label={t('command.agent.model', { name: label })} list={'command-models-' + value.kind} value={value.model} maxLength={300} spellCheck={false} disabled={disabled} placeholder={t('command.agent.defaultModel')} onChange={event => onChange({ ...value, model: event.target.value })} />
       <datalist id={'command-models-' + value.kind}>{OWN_MODELS[value.kind].map(model => <option key={model} value={model} />)}</datalist></>
       : <select aria-label={t('command.agent.model', { name: label })} value={value.model} disabled={disabled} onChange={event => onChange({ ...value, model: event.target.value })}>
-        <option value="" disabled>{t('command.agent.chooseModel')}</option>{value.model && !models.includes(value.model) && <option value={value.model}>{value.model}</option>}{models.map(model => <option key={model} value={model}>{model}</option>)}</select>}
+        <option value="" disabled>{t('command.agent.chooseModel')}</option><ModelOptions models={offered} current={value.model} /></select>}
+    {own && value.kind !== 'builtin' && <EnvironmentField kind={value.kind} value={value.environment} disabled={disabled} label={label}
+      onChange={environment => { const { environment: _old, ...rest } = value; onChange(environment ? { ...rest, environment } : rest) }} />}
     {problem && <p className="command-problem">{t(problem === 'model' ? 'command.agent.modelMissing' : 'command.agent.missing', { name: name(value.kind) })}</p>}
   </div>
 }
@@ -34,6 +69,7 @@ export function RunForm({ snapshot, models, programs, onFolders, onCreated }: { 
   const { t } = useTranslation()
   const errorText = useErrorText()
   const hosts = useSshStore(state => state.hosts)
+  const environments = useCliEnvironments(state => state.list)
   useEffect(() => { if (snapshot.remoteWorkspaces?.length) useSshStore.getState().start() }, [snapshot.remoteWorkspaces?.length])
   const [draft, setDraft] = useState<CommandDraft>(() => ({ goal: '', workspaceIds: [], ...(readPreferences(localStorage) || defaultAgents(programs, models, { builtin: t('command.agent.builtin') })) }))
   const [busy, setBusy] = useState(false), [error, setError] = useState('')
@@ -45,13 +81,14 @@ export function RunForm({ snapshot, models, programs, onFolders, onCreated }: { 
   const worker = (key: string, change: Partial<WorkerDraft>) => set({ workers: draft.workers.map(item => item.key === key ? { ...item, ...change } : item) })
   const add = () => set({ workers: [...draft.workers, { ...switchKind(draft.commander, 'builtin', models), key: draftKey(), name: '', note: '' }] })
   const problems = [draft.commander, ...draft.workers].some(item => choiceProblem(item, programs))
-  const ready = !!draft.goal.trim() && !!chosen.length && chosen.length <= MAX_RUN_PROJECTS && !!draft.workers.length && !problems
+  const global = usesGlobalModel([draft.commander, ...draft.workers]), [globalReady, setGlobalReady] = useState(false)
+  const ready = !!draft.goal.trim() && !!chosen.length && chosen.length <= MAX_RUN_PROJECTS && !!draft.workers.length && !problems && (!global || globalReady)
   const start = async () => {
     if (!ready || busy) return
     setBusy(true); setError('')
     try {
       savePreferences(localStorage, draft)
-      onCreated(await window.electronAPI.orchestration.create({ ...draft, goal: draft.goal.trim(), workspaceIds: chosen, workers: draft.workers.map(({ key: _key, ...item }) => ({ ...item, name: item.name.trim() || (item.kind === 'builtin' ? item.model : AGENT_NAMES[item.kind]) })) }))
+      onCreated(await window.electronAPI.orchestration.create({ ...draft, goal: draft.goal.trim(), workspaceIds: chosen, workers: draft.workers.map(({ key: _key, ...item }) => ({ ...item, name: agentName(item, id => environments?.find(entry => entry.id === id)?.name) })) }))
     } catch (reason) { setError(errorText(reason)); setBusy(false) }
   }
   return <form className="command-form" onSubmit={event => { event.preventDefault(); void start() }}>
@@ -73,7 +110,8 @@ export function RunForm({ snapshot, models, programs, onFolders, onCreated }: { 
         <div><input aria-label={t('command.form.workerName')} value={item.name} maxLength={60} disabled={busy} placeholder={t('command.form.workerName')} onChange={event => worker(item.key, { name: event.target.value })} />
           <input aria-label={t('command.form.workerNote')} value={item.note} maxLength={500} disabled={busy} placeholder={t('command.form.workerNote')} onChange={event => worker(item.key, { note: event.target.value })} />
           <button type="button" className="companion-icon-button" aria-label={t('command.form.removeWorker', { name: label })} title={t('command.form.removeWorker', { name: label })} disabled={busy || draft.workers.length === 1} onClick={() => set({ workers: draft.workers.filter(other => other !== item) })}><Trash2 size={15} /></button></div>
-        <AgentFields value={item} programs={programs} models={models} disabled={busy} label={label} onChange={value => worker(item.key, value)} /></div> })}</section>
+        <AgentFields value={item} programs={programs} models={models} disabled={busy} label={label} onChange={value => worker(item.key, value)} /></div> })}
+      {global && <GlobalModelStatus onReady={setGlobalReady} />}</section>
     <section className="command-options">
       <label>{t('command.form.concurrency')}<select value={draft.concurrency} disabled={busy} onChange={event => set({ concurrency: Number(event.target.value) })}>{Array.from({ length: MAX_CONCURRENCY }, (_, index) => <option key={index} value={index + 1}>{index + 1}</option>)}</select></label>
       <label><input type="checkbox" checked={draft.autoStart} disabled={busy} onChange={event => set({ autoStart: event.target.checked })} /><span>{t('command.form.autoStart')}<small>{t('command.form.autoStartHint')}</small></span></label></section>

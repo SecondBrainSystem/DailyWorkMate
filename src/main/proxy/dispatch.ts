@@ -6,7 +6,7 @@ import { storeManager } from '../store/store'
 import { proxyStatusManager } from './status'
 import { resolveOllamaRouting } from '../ollama/routing'
 import { extractTokenCount } from './tokenUsage'
-import { ANTHROPIC_PASSTHROUGH, type ChatCompletionRequest, type ForwardResult, type AccountSelection, type ProxyContext } from './types'
+import { ANTHROPIC_PASSTHROUGH, SEARCH_OFFERED, type ChatCompletionRequest, type ForwardResult, type AccountSelection, type ProxyContext } from './types'
 import type { AppConfig } from '../store/types'
 import { ModelFeatureError, normalizeFeatureRequest } from './modelFeatures'
 import { unconvertibleClaudeContent } from './ollamaProtocol'
@@ -199,7 +199,9 @@ async function dispatchModel(
       const passthrough = request[ANTHROPIC_PASSTHROUGH]
       const unconvertible = passthrough ? unconvertibleClaudeContent(passthrough.body) : undefined
       if (unconvertible) throw new ModelFeatureError(unconvertible, 'messages')
-      const normalized = preprocessChatRequest(normalizeFeatureRequest({ ...request, model: routing.model }, config.modelFeatureDefaults, headers))
+      // The free pools cannot search: a search the client merely offered as a tool (Codex) is left out, a requested one refused.
+      const searchable = request[SEARCH_OFFERED] ? { ...request, web_search: undefined } : request
+      const normalized = preprocessChatRequest(normalizeFeatureRequest({ ...searchable, model: routing.model }, config.modelFeatureDefaults, headers))
       const forwarded = free.id === 'kilo-free'
         ? await forwardKiloCompletion(normalized, signal, config.requestTimeout || 120_000, { headers })
         : await forwardOpenCodeCompletion(normalized, headers, signal, config.requestTimeout || 120_000)

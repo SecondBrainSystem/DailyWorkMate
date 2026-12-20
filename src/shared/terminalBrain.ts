@@ -1,10 +1,13 @@
 import type { ActivityState } from './terminalActivity'
 import type { ScreenProgram, WaitingFor } from './agentScreenRules'
 import type { TerminalKey } from './terminalKeys'
+import type { ConversationRef } from './agentBoard'
 
 export type { WaitingFor }
 export type TerminalProgram = ScreenProgram
-export type TerminalSourceKind = 'shell' | 'opencode' | 'claude'
+export type TerminalSourceKind = 'shell' | 'opencode' | 'claude' | 'codex'
+/** A terminal that works on a task of a command run. */
+export interface TerminalTaskLink { run: string; task: string }
 export interface TerminalCommandRecord { text: string; startedAt: number; endedAt?: number; source: 'user' | 'brain' }
 
 /** What a headless mirror knows about the program in a terminal. */
@@ -22,6 +25,12 @@ export interface TerminalInfo extends TerminalLiveInfo {
   ref: string
   name: string; source: TerminalSourceKind; kind: string; directory: string
   status: 'starting' | 'running' | 'exited' | 'error'
+  /** The Claude Code or Codex conversation running there, when known. */
+  conversation?: ConversationRef
+  /** The Work session a Work tab shows. */
+  workSession?: string
+  /** The command run task this terminal works on. */
+  task?: TerminalTaskLink
 }
 export type TerminalReadMode = 'new' | 'screen' | 'tail'
 export interface TerminalReadResult { text: string; lines: number; truncated: boolean; dropped: boolean }

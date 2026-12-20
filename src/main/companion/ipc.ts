@@ -12,8 +12,13 @@ import { shouldCloseWorkTerminalsForNavigation } from './terminalLifecycle'
 import { TerminalClient } from '../terminal/client'
 import type { TerminalHostEvent } from '../terminal/host'
 import { registerSupervisorHandlers } from '../supervisor/ipc'
-import { createSshStore, registerSshHandlers } from '../ssh/ipc'
+import { submitText, type SubmitTarget } from '../supervisor/submit'
+import { promptState } from '../agents/commanderHub'
+import { createRemoteFolders, createSshStore, registerSshHandlers } from '../ssh/ipc'
 import { registerOrchestrationHandlers } from '../agents/ipc'
+import { AgentTerminals } from '../agents/agentTerminals'
+import { codexTerminalProgram } from '../agents/terminalRunner'
+import { registerAgentBoardHandlers } from '../agentBoard/ipc'
 import type { SshRun } from '../agents/workspaceTools'
 import { listRemoteWorkspace, readRemoteWorkspace } from './remoteWorkspaces'
 import { managedRuntimeExecutable } from './runtimeUpdates'
@@ -67,7 +72,12 @@ export function registerCompanionHandlers(window: BrowserWindow) {
   // Host events reach the terminal supervisor once it exists (it needs the Work tab services created below).
   let hostEvents: (event: TerminalHostEvent) => void = () => {}
   const sshStore = createSshStore(storage.home)
-  terminalManager = new TerminalClient({ home: path.join(storage.home, 'data', 'terminal'), onEvent: event => { if (event.type === 'ssh') ssh.hostEvent(event.event); else hostEvents(event) },
+  const remoteFolders = createRemoteFolders(storage.home, event => { if (!window.isDestroyed()) window.webContents.send(IpcChannels.SSH.event, event) })
+  terminalManager = new TerminalClient({ home: path.join(storage.home, 'data', 'terminal'), onEvent: event => {
+    if (event.type === 'ssh') ssh.hostEvent(event.event)
+    else if (event.type === 'directory') void ssh.terminalFolder(event.hostId, event.directory, event.previous)
+    else hostEvents(event)
+  },
     entry: path.join(app.getAppPath(), 'out', 'main', 'terminalHost.js'),
     helper: app.isPackaged ? path.join(process.resourcesPath, 'companion-terminal', 'companion-pty-host.cjs') : path.join(app.getAppPath(), 'scripts', 'companion-pty-host.cjs'),
     ptyModule: app.isPackaged ? path.join(process.resourcesPath, 'companion-terminal', 'node-pty') : path.join(app.getAppPath(), 'node_modules', 'node-pty'),
@@ -86,9 +96,13 @@ export function registerCompanionHandlers(window: BrowserWindow) {
         modelConnectionErrors: Object.fromEntries(connections.flatMap(result => result.error ? [[result.model, result.error]] : [])) }
     } })
   const manager = terminalManager
-  const ssh = registerSshHandlers(window, manager, sshStore)
+  const ssh = registerSshHandlers(window, manager, sshStore, remoteFolders)
   const sshRun: SshRun = (operation, args, timeout) => manager.ssh(operation, args, timeout)
-  const agents = registerOrchestrationHandlers(window, { home: storage.home, workspaces: () => storage.get(), hosts: () => sshStore.list(), ssh: sshRun })
+  const ptySpawner = () => terminalSpawner(app.isPackaged ? path.join(process.resourcesPath, 'companion-terminal', 'companion-pty-host.cjs') : path.join(app.getAppPath(), 'scripts', 'companion-pty-host.cjs'),
+    app.isPackaged ? path.join(process.resourcesPath, 'companion-terminal', 'node-pty') : 'node-pty')
+  // Claude Code and Codex working on command-run tasks, each in a visible terminal of its own.
+  const agentTerminals = new AgentTerminals(ptySpawner)
+  const agents = registerOrchestrationHandlers(window, { home: storage.home, workspaces: () => storage.get(), hosts: () => sshStore.list(), ssh: sshRun, terminals: agentTerminals })
   const baseTerminalOperations = manager.api(async () => {
     const selected = await withWindowInputFocus(window, () => dialog.showOpenDialog(window, { properties: ['openDirectory'] }))
     return selected.canceled ? null : selected.filePaths[0] || null
@@ -98,7 +112,7 @@ export function registerCompanionHandlers(window: BrowserWindow) {
     if (checked.kind === 'opencode') {
       if (installing) throw new Error('OpenCode is updating; try again shortly')
     }
-    if (checked.kind === 'ssh') void ssh.used(checked.profile)
+    if (checked.kind === 'ssh') { void ssh.used(checked.profile); void ssh.terminalFolder(checked.profile, checked.directory) }
     return baseTerminalOperations.create(checked)
   } }
   for (const [operation, channel] of Object.entries(IpcChannels.TERMINAL)) {
@@ -111,20 +125,51 @@ export function registerCompanionHandlers(window: BrowserWindow) {
     })
   }
   void manager.neededAtStartup().then(needed => needed && !app.isQuitting ? manager.synchronize() : undefined).catch(error => console.error('[Terminal] Startup:', error.message))
-  const ptySpawner = () => terminalSpawner(app.isPackaged ? path.join(process.resourcesPath, 'companion-terminal', 'companion-pty-host.cjs') : path.join(app.getAppPath(), 'scripts', 'companion-pty-host.cjs'),
-    app.isPackaged ? path.join(process.resourcesPath, 'companion-terminal', 'node-pty') : 'node-pty')
   const terminal = new OpenCodeTerminalService(agent, storage.home, ptySpawner)
   const claudeTerminal = new ClaudeCodeTerminalService(storage, () => storeManager.getConfig(), ptySpawner, undefined, model => resolveModelConnection(model, 'claude'))
-  const terminalFor = (id: string) => claudeTerminal.has(id) ? claudeTerminal : terminal
+  const terminalFor = (id: string) => claudeTerminal.has(id) ? claudeTerminal : agentTerminals.has(id) ? agentTerminals : terminal
   const brain = registerSupervisorHandlers(window, { manager, home: storage.home, work: [
     { source: 'opencode', mirrors: terminal.mirrors, write: (id, data, source, command) => terminal.write(id, data, source, command) },
     { source: 'claude', mirrors: claudeTerminal.mirrors, write: (id, data, source, command) => claudeTerminal.write(id, data, source, command) },
+    { source: 'claude', mirrors: agentTerminals.mirrors, write: (id, data, source, command) => agentTerminals.write(id, data, source, command) },
   ] })
   hostEvents = brain.hostEvent
+  const board = registerAgentBoardHandlers(window, { registry: brain.registry, runs: agents.runs, home: storage.home, claudeConfigDir: claudeTerminal.configDir, chinese: () => storeManager.prefersChinese(),
+    workspaces: async () => (await storage.get()).workspaces,
+    // A run or a task stops; a commander's agent stops; any other agent's turn is interrupted, as Esc does in its terminal.
+    stop: async card => {
+      if (card.run) { await agents.stopRun(card.run); return }
+      const commander = card.task?.run.startsWith('commander:') ? card.task.run.slice('commander:'.length) : undefined
+      if (commander && card.task) await agents.commander.stop(commander, card.task.task)
+      else if (card.task) await agents.cancelTask(card.task.run, card.task.task)
+      else await brain.registry.write(card.id, '\x1b')
+    } })
+  claudeTerminal.hookUrl = board.hookUrl
+  // Commander tabs: reports of the agents they started are typed in when the commander is idle and nobody is typing.
+  claudeTerminal.commander = agents.commander
+  // A commander may be Codex, and either program may use its own account or the global routing.
+  claudeTerminal.programs = { locateCodex: () => codexTerminalProgram(), connectClaude: agents.connectClaude, connectCodex: agents.connectCodex,
+    describeRemote: agents.describeRemote, openRemoteTools: agents.openRemoteTools, groupServers: agents.groupServers, openServerTools: agents.openServerTools, environment: agents.environment }
+  const commanderTarget = (id: string): SubmitTarget => ({
+    info: async () => { const info = await brain.registry.get(id); if (!info) throw new Error('The commander terminal was closed'); return info },
+    screen: async () => (await brain.registry.inspect(id, { mode: 'screen', lines: 60 })).text,
+    write: (data, command) => brain.registry.write(id, data, command),
+    sleep: ms => new Promise(resolve => setTimeout(resolve, ms)), now: Date.now, platform: process.platform,
+  })
+  agents.commander.setDelivery({
+    ready: async id => {
+      const info = claudeTerminal.has(id) ? await brain.registry.get(id) : undefined
+      if (!info || info.status !== 'running') return null
+      if (info.activity === 'working' || info.activity === 'waiting' || info.waitingFor || Date.now() - info.lastUserInputAt < 5000) return false
+      return promptState((await brain.registry.inspect(id, { mode: 'screen', lines: 60 })).text) === 'empty'
+    },
+    type: async (id, text) => (await submitText(commanderTarget(id), text, true)).started,
+    screen: async (id, lines) => (await brain.registry.inspect(id, { mode: 'screen', lines })).text,
+  })
   terminalTools = brain.terminalTools
   activateTerminalTurn = brain.activateTurn
   const refreshAccess = async () => { await terminal.refreshAccess(); await claudeTerminal.refreshAccess() }
-  resetCompanionData = async () => { await agents.reset(); await terminal.close(); await claudeTerminal.close(); await claudeAgent.stop(); await agent.dispose(); const state = await manager.synchronize(); for (const session of state.sessions) await manager.command('close', { id: session.id }); await manager.command('preferences', { preferences: { ...state.preferences, restoreOnStartup: false, keepRunningOnExit: false } }); await manager.detach(); await storage.reset(); sshStore.forget() }
+  resetCompanionData = async () => { await agents.reset(); await agentTerminals.closeAll(); await terminal.close(); await claudeTerminal.close(); await claudeAgent.stop(); await agent.dispose(); const state = await manager.synchronize(); for (const session of state.sessions) await manager.command('close', { id: session.id }); await manager.command('preferences', { preferences: { ...state.preferences, restoreOnStartup: false, keepRunningOnExit: false } }); await manager.detach(); await storage.reset(); sshStore.forget(); remoteFolders.stop() }
   window.webContents.on('render-process-gone', () => { void terminal.close(); void claudeTerminal.close() })
   window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
     if (shouldCloseWorkTerminalsForNavigation(isInPlace, isMainFrame)) { void terminal.close(); void claudeTerminal.close() }
@@ -156,15 +201,16 @@ export function registerCompanionHandlers(window: BrowserWindow) {
   const operations: CompanionAPI = {
     openTerminal: async input => {
       if (!input || typeof input !== 'object') throw new Error('Invalid terminal request')
+      // A terminal program checks its own model: its own account and the global routing need none.
+      if (agentEngine(input.engine) === 'claude') return claudeTerminal.open(input)
       boundedText(input.model, 'model', 300, true)
-      if (agentEngine(input.engine) === 'claude') {
-        return claudeTerminal.open(input)
-      }
       if (installing) throw new Error('OpenCode is updating; try again shortly')
       return terminal.open(input)
     },
     pollTerminal: async (id, cursor) => terminalFor(id).poll(id, cursor),
     reconnectTerminal: async (id, cols, rows) => {
+      // A task terminal keeps running without a view; a view attaches to it again.
+      if (agentTerminals.has(id)) { if (agentTerminals.running(id)) agentTerminals.resize(id, cols, rows); return agentTerminals.poll(id, 0) }
       if (claudeTerminal.has(id)) {
         const current = claudeTerminal.poll(id, 0)
         if (current.starting) return current
@@ -176,7 +222,8 @@ export function registerCompanionHandlers(window: BrowserWindow) {
     },
     writeTerminal: async (id, data) => terminalFor(id).write(id, data),
     resizeTerminal: async (id, cols, rows) => terminalFor(id).resize(id, cols, rows),
-    closeTerminal: async id => { await claudeTerminal.close(id); await terminal.close(id) },
+    // A task terminal belongs to its run; a view that goes away does not end it.
+    closeTerminal: async id => { if (agentTerminals.has(id)) return; await claudeTerminal.close(id); await terminal.close(id) },
     labelTerminal: async (id, label) => {
       if (typeof label !== 'string' || label.length > 200) throw new Error('Invalid Work tab name')
       terminalFor(id).label(id, label)
@@ -299,8 +346,8 @@ export function registerCompanionHandlers(window: BrowserWindow) {
   let cleaning: Promise<void> | undefined
   // Runs once the quit is committed (or the window is gone); every step runs even if another fails.
   const cleanup = () => cleaning ||= (async () => {
-    const results = await Promise.allSettled([(async () => stopUpdates())(), (async () => { removeRecognitionHandlers(); speech.dispose() })(), (async () => brain.dispose())(),
-      terminal.close(), claudeTerminal.close(), claudeAgent.stop(), agents.close().then(() => manager.detach()), closeAllTerminalProcesses()])
+    const results = await Promise.allSettled([(async () => stopUpdates())(), (async () => { removeRecognitionHandlers(); speech.dispose() })(), (async () => brain.dispose())(), board.dispose(),
+      remoteFolders.save(), terminal.close(), claudeTerminal.close(), claudeAgent.stop(), agents.close().then(() => Promise.all([manager.detach(), agentTerminals.closeAll()])), closeAllTerminalProcesses()])
     const failures = results.filter(result => result.status === 'rejected')
     if (failures.length) throw new AggregateError(failures.map(result => result.reason), 'Unable to stop all companion processes')
   })().catch(error => { cleaning = undefined; throw error })

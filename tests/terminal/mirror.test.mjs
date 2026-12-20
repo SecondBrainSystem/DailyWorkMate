@@ -123,3 +123,16 @@ test('Claude permission menus and password prompts count as waiting', async () =
   assert.equal(screenWaitingFor('Do you want to proceed?\n❯ 1. Yes', 'shell'), undefined, 'agent rules need an agent')
   mirror.dispose()
 })
+
+test('the tail of an agent screen leaves out its input box and hint rows', async () => {
+  const mirror = new TerminalMirror({ cols: 100, rows: 12 })
+  await mirror.write('● All 12 tests pass.\r\n\r\n' + '─'.repeat(100) + '\r\n> \r\n' + '─'.repeat(100) + '\r\n  ? for shortcuts\r\n')
+  assert.deepEqual(mirror.info().tail, ['● All 12 tests pass.'])
+})
+
+test('a Codex screen: its reply, without the composer, the status row and the hints under it', async () => {
+  // Codex keeps its input box at the bottom of the screen, blank rows above it.
+  const mirror = new TerminalMirror({ cols: 120, rows: 30 })
+  await mirror.write('• Built-in agent a1 started.\r\n\r\n• PAPAYA\r\n' + '\r\n'.repeat(16) + '› Ask Codex to do anything\r\n\r\n  GPT-6.3-Astra medium · ~\\Desktop\\Tools\\vibecoding · Start the agent\r\n  ← for agents · ? for shortcuts\r\n')
+  assert.deepEqual(mirror.info().tail, ['• Built-in agent a1 started.', '• PAPAYA'])
+})

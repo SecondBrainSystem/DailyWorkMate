@@ -5,7 +5,7 @@ import { existsSync, readdirSync } from 'node:fs'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { boundedText, type AgentInput, type AgentSnapshot, type AgentTool, type ClaudeCodeStatus, type TerminalInput, type TerminalSnapshot, type WorkspaceGrant, type WorkspaceGroup } from '../../shared/companion.ts'
+import { boundedText, readTerminalCli, type AgentInput, type AgentSnapshot, type AgentTool, type ClaudeCodeStatus, type TerminalInput, type TerminalSnapshot, type WorkspaceGrant, type WorkspaceGroup } from '../../shared/companion.ts'
 import { proxyConnection, type ProxyConnection } from './opencodeConfig.ts'
 import type { ModelConnection } from '../../shared/modelConnection'
 import { workspaceAccess } from './workspaceGroups.ts'
@@ -14,6 +14,14 @@ import { staleProcessesReaped, trackProcess } from './processRegistry.ts'
 import { WorkTerminalMirrors } from '../terminal/workMirrors.ts'
 import { claudeTranscriptExists } from '../terminal/tasks.ts'
 import { loadLoginPath, withLoginPath } from './loginPath.ts'
+import { TERMINAL_VARIABLE, writeClaudeHooks } from '../agentBoard/claudeHooks.ts'
+import type { CommanderAttach, CommanderLink } from '../agents/commanderHub.ts'
+import { AGENT_MCP_SERVER, AGENT_TOKEN_ENV } from '../agents/toolServer.ts'
+import { validateCommanderSetup } from '../../shared/commander.ts'
+import type { AgentAccount } from '../../shared/orchestration.ts'
+import { withCliEnvironment, type CliEnvironmentApply } from '../agents/cliEnvironments.ts'
+import { ColorQueryAnswerer, DEFAULT_TERMINAL_COLORS, readTerminalColors, withoutTerminalReplies } from '../../shared/terminalReplies.ts'
+import { CODEX_MISSING, codexWorkArgs, MODEL_KEY_ENV, type CodexConnection, type CodexLaunch } from '../agents/codexRunner.ts'
 
 /** How to start Claude Code: a native executable, or npm's script run by this app's own Node runtime. */
 export interface ClaudeCodeLaunch { file: string; prefix: string[]; display: string; env?: Record<string, string> }
@@ -75,7 +83,8 @@ export function claudeCodeEnvironment(base: NodeJS.ProcessEnv, proxy: ProxyConne
     ANTHROPIC_BASE_URL: baseURL.replace(/\/v1\/?$/, ''),
     ...(connection.direct ? { ANTHROPIC_API_KEY: apiKey } : { ANTHROPIC_AUTH_TOKEN: apiKey }),
     ...(headers.length ? { ANTHROPIC_CUSTOM_HEADERS: headers.map(([name, value]) => name + ': ' + value).join('\n') } : {}),
-    ...Object.fromEntries(MODEL_VARIABLES.map(name => [name, connection.model])),
+    // Without a model (the global routing answers) Claude Code keeps its own model names.
+    ...(connection.model ? Object.fromEntries(MODEL_VARIABLES.map(name => [name, connection.model])) : {}),
     CLAUDE_CONFIG_DIR: configDir,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1', DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1',
   }
@@ -83,6 +92,10 @@ export function claudeCodeEnvironment(base: NodeJS.ProcessEnv, proxy: ProxyConne
 
 /** npm's `claude` starts with `#!/usr/bin/env node`, and its commands expect the programs of the user's terminal. */
 const launchEnvironment = (launch: ClaudeCodeLaunch) => withLoginPath(process.env, [path.dirname(launch.file)])
+/** The user's own sign-in and settings, without what marks a program as running inside another Claude Code. */
+export function ownClaudeEnvironment(launch: ClaudeCodeLaunch): Record<string, string> {
+  return { ...Object.fromEntries(Object.entries(launchEnvironment(launch)).filter(([key, value]) => value !== undefined && !/^(CLAUDECODE|CLAUDE_CODE_ENTRYPOINT|CLAUDE_CODE_SSE_PORT|CLAUDE_CODE_SESSION.*|CLAUDE_CODE_CHILD.*|ELECTRON_RUN_AS_NODE)$/i.test(key))) as Record<string, string>, ...launch.env }
+}
 
 /** Claude Code keys its per-folder records by forward-slash paths, e.g. `C:/Users/me/project`. */
 export const claudeProjectKey = (dir: string) => path.resolve(dir).replace(/\\/g, '/')
@@ -123,7 +136,7 @@ export function claudeCodeArgs(options: { model: string; scope: ClaudeCodeScope;
   const denied = [...(scope.writable ? [] : WRITE_TOOLS), ...(scope.commands ? [] : COMMAND_TOOLS)]
   const extra = [...new Set(scope.grants.map(grant => grant.path).filter(dir => path.relative(dir, scope.directory) !== ''))]
   return [
-    '--model', options.model,
+    ...(options.model ? ['--model', options.model] : []),
     '--setting-sources', 'user', '--strict-mcp-config',
     ...(extra.length ? ['--add-dir', ...extra] : []),
     ...(denied.length ? ['--disallowedTools', denied.join(',')] : []),
@@ -137,18 +150,22 @@ export function claudeCodeArgs(options: { model: string; scope: ClaudeCodeScope;
 }
 
 const sessionPrefix = (scope: string) => 'cc:' + createHash('sha256').update(scope).digest('hex').slice(0, 16) + ':'
-/** Public session IDs carry their folder scope, so a session never moves to other folders. */
-export function claudeSessionId(publicId: string, scope: string): string {
+/**
+ * Public session IDs carry their folder scope, so a session never moves to other folders by accident; only when the
+ * user moved its tab (`moved`) does a session of another scope go on in this one.
+ */
+export function claudeSessionId(publicId: string, scope: string, moved = false): string {
   if (!publicId.startsWith('cc:')) return ''
-  const prefix = sessionPrefix(scope)
-  if (!publicId.startsWith(prefix)) throw new Error('此会话的工作范围已变化。请新建会话。 / This session belongs to another workspace scope. Start a new conversation.')
+  const prefix = moved ? /^cc:[0-9a-f]{16}:/.exec(publicId)?.[0] ?? '' : sessionPrefix(scope)
+  if (!prefix || !publicId.startsWith(prefix)) throw new Error(moved ? 'Invalid Claude Code session' : '此会话的工作范围已变化。请新建会话。 / This session belongs to another workspace scope. Start a new conversation.')
   const id = publicId.slice(prefix.length)
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) throw new Error('Invalid Claude Code session')
   return id
 }
 type Storage = { home: string; get: () => Promise<{ workspaces: WorkspaceGrant[]; groups?: WorkspaceGroup[] }> }
 type ScopeInput = Pick<AgentInput, 'workspaceId' | 'groupId' | 'accessScope' | 'relativePath'>
-async function resolveScope(storage: Storage, input: ScopeInput) {
+/** The folders of a Work scope on this computer, with the permissions every program of a Work tab gets. */
+export async function resolveScope(storage: Storage, input: ScopeInput) {
   if (input.workspaceId === '') {
     if (input.groupId || input.relativePath || (input.accessScope && input.accessScope !== 'group')) throw new Error('Select a workspace before specifying a group or folder scope')
     const directory = path.join(storage.home, 'data', 'claude-code', 'chat-workspace')
@@ -322,17 +339,71 @@ export class ClaudeCodeAgent {
 export const CLAUDE_MISSING = '未找到 Claude Code。请先安装（PowerShell：irm https://claude.ai/install.ps1 | iex，或 npm i -g @anthropic-ai/claude-code），然后重新打开助手。 / Claude Code was not found. Install it, then reopen the assistant.'
 
 const OUTPUT_LIMIT = 2 * 1024 * 1024
-interface Entry { pty: TerminalProcess | null; current: TerminalSnapshot; output: string; cursor: number; input: TerminalInput; access: string }
+interface Entry { pty: TerminalProcess | null; current: TerminalSnapshot; output: string; cursor: number; input: TerminalInput; access: string; program: string
+  /** A folder on a server: its tools end with this terminal. */
+  remote?: true; release?: () => void
+  /** The Work session of a commander tab, whose agent tools end with this terminal. */
+  commander?: string }
+/** The commander's tools (see agents/commanderHub). */
+export interface CommanderPort {
+  attach: (input: CommanderAttach) => Promise<CommanderLink>
+  detach: (session: string, terminal: string) => void
+}
+/** Codex, and the sign-ins other than the tab's model of this app (see TerminalCli). */
+export interface TerminalPrograms {
+  /** Codex as a terminal can show it: undefined when it is not installed, null when it cannot be shown here. */
+  locateCodex: () => CodexLaunch | null | undefined
+  /** Claude Code on the global routing: the local API service and no model. */
+  connectClaude: (model: string, account: AgentAccount) => Promise<ModelConnection>
+  connectCodex: (account: AgentAccount) => Promise<CodexConnection>
+  /** The server folder of a Work tab; undefined when its folder is on this computer. */
+  describeRemote?: (input: TerminalInput) => Promise<RemoteWorkScope | undefined>
+  /** The tools on a server folder for one terminal; `release` ends them. */
+  openRemoteTools?: (scope: RemoteWorkScope) => Promise<{ url: string; token: string; release: () => void }>
+  /** The folders of a Work tab's group that are on SSH servers (none for one folder or a folder on a server). */
+  groupServers?: (input: TerminalInput) => Promise<GroupServerFolder[]>
+  /** Reading tools on a group's server folders for one terminal; `release` ends them. */
+  openServerTools?: (folders: GroupServerFolder[]) => Promise<{ url: string; token: string; release: () => void }>
+  /** The user's launch environments, for a program on its own sign-in. */
+  environment?: CliEnvironmentApply
+}
+/** A folder of an SSH server a Work tab opens: Claude Code runs here and reaches it only through the app's tools. */
+export interface RemoteWorkScope { workspaceId: string; name: string; hostId: string; hostName: string; path: string; writable: boolean; commands: boolean }
+/** A server folder of a group: `key` names it as the project of the tools. */
+export type GroupServerFolder = RemoteWorkScope & { key: string }
+/** A group's server folders in a tab on this computer: read through the app's tools (editing needs a tab of its own). */
+function serverFolderInstructions(folders: GroupServerFolder[]) {
+  return '\nThe group also has folders on SSH servers, which your own tools cannot reach: ' + folders.map(folder => folder.key + ' = ' + folder.hostName + ':' + folder.path).join('; ')
+    + '. Read them with the ' + AGENT_MCP_SERVER + ' MCP tools ' + REMOTE_READ_TOOLS.join(', ') + ' (project: the name before "="; paths relative to that folder). To change files there, the user opens that server folder in a Work tab of its own.'
+    + '\nWhen the user speaks of the group or all of its projects, include these folders.'
+}
+/** Tools on a server folder that run without asking; editing and commands are confirmed in the terminal. */
+const REMOTE_READ_TOOLS = ['list_files', 'find_files', 'search_text', 'read_file']
+function remoteInstructions(remote: RemoteWorkScope) {
+  const tools = [...REMOTE_READ_TOOLS, ...(remote.writable ? ['write_file', 'edit_file'] : []), ...(remote.commands ? ['run_command (bash or sh on the server)'] : [])]
+  return 'DailyWorkMate workspace on an SSH server: ' + remote.hostName + ':' + remote.path + ' (' + (remote.writable ? 'read and write' : 'READ ONLY') + ').'
+    + '\nThe current directory is an empty local folder of this application, not the project. Reach the server folder only through the tools of the ' + AGENT_MCP_SERVER + ' MCP server: ' + tools.join(', ') + '. Their paths are relative to the server folder.'
+    + (remote.writable ? '' : '\nThe folder is read only.') + (remote.commands ? '' : '\nCommands cannot be run in this folder.')
+    + '\nInspect files with tools before answering questions about them. Only claim actions confirmed by tool output. Reply in the user\'s language.'
+}
 const MAX_CLAUDE_TERMINALS = 8
 /** Interactive Claude Code in Work tabs. Commands and edits are confirmed inside Claude Code itself. */
 export class ClaudeCodeTerminalService {
   private entries = new Map<string, Entry>()
+  /** By Work session: a terminal of it that is being closed. */
+  private readonly ending = new Map<string, Promise<void>>()
   private readonly storage: Storage
   private readonly getProxyConfig: () => ProxyConnection
   private readonly loadPty: () => TerminalSpawn
   private readonly locate: () => ClaudeCodeLaunch | null
   private readonly resolveConnection?: (model: string) => Promise<ModelConnection>
   readonly mirrors: WorkTerminalMirrors
+  /** The agent board's hook endpoint; Work tabs report their turns there when it is set. */
+  hookUrl: () => string | undefined = () => undefined
+  /** Commander tabs get the tools to start other agents from it. */
+  commander: CommanderPort | undefined
+  /** Codex and the other sign-ins; without it, only Claude Code on the app's models. */
+  programs: TerminalPrograms | undefined
   constructor(storage: Storage, getProxyConfig: () => ProxyConnection, loadPty: () => TerminalSpawn, locate: () => ClaudeCodeLaunch | null = () => findClaudeCode(),
     resolveConnection?: (model: string) => Promise<ModelConnection>, mirrors = new WorkTerminalMirrors()) {
     this.mirrors = mirrors
@@ -349,33 +420,111 @@ export class ClaudeCodeTerminalService {
     if (!/^[a-f0-9-]{32,36}$/.test(id)) throw new Error('Invalid terminal ID')
     if (this.entries.has(id)) throw new Error('This Claude Code terminal is already open')
     if (this.entries.size >= MAX_CLAUDE_TERMINALS) throw new Error(`最多同时打开 ${MAX_CLAUDE_TERMINALS} 个 Claude Code 标签。 / At most ${MAX_CLAUDE_TERMINALS} Claude Code tabs can be open at once.`)
-    const model = boundedText(input.model, 'model', 300, true)
-    if (model.startsWith('opencode-free/')) throw new Error('Claude Code 只能使用已配置模型。 / Claude Code uses configured models only.')
-    if (!input.workspaceId) throw new Error('Select an authorized folder for Claude Code')
-    const entry: Entry = { pty: null, current: { id, sessionId: '', running: false, starting: true, data: '', cursor: 0, error: '', reset: false }, output: '', cursor: 0, input, access: '' }
+    const cli = readTerminalCli(input.cli), program = cli.kind === 'codex' ? 'Codex' : 'Claude Code'
+    // Only a model of this app is required; the program's own account has a default, the global routing decides.
+    const model = cli.account === 'global' ? '' : boundedText(input.model, 'model', 300, cli.account === 'app').trim()
+    if (cli.account === 'app' && model.startsWith('opencode-free/')) throw new Error(program + ' 只能使用已配置模型。 / ' + program + ' uses configured models only.')
+    if ((cli.kind === 'codex' || cli.account !== 'app') && !this.programs) throw new Error('This program is not available yet; try again shortly')
+    if (!input.workspaceId) throw new Error('Select an authorized folder for ' + program)
+    const setup = input.commander === undefined ? undefined : validateCommanderSetup(input.commander)
+    const commanderSession = setup ? boundedText(input.workSession, 'Work session', 80, true) : undefined
+    if (setup && !this.commander) throw new Error('The commander is not available yet; try again shortly')
+    const entry: Entry = { pty: null, current: { id, sessionId: '', running: false, starting: true, data: '', cursor: 0, error: '', reset: false }, output: '', cursor: 0, input, access: '', program }
     this.entries.set(id, entry)
     try {
       await loadLoginPath()
-      const launch = this.locate()
-      if (!launch) throw new Error(CLAUDE_MISSING)
-      const { scope, sessionScope, group } = await resolveScope(this.storage, input)
-      entry.access = JSON.stringify(scope)
-      const saved = input.newSession ? '' : claudeSessionId(boundedText(input.sessionId || '', 'Claude Code session', 140), sessionScope)
+      const launch = cli.kind === 'codex' ? this.programs!.locateCodex() : this.locate() ?? undefined
+      if (launch === undefined) throw new Error(cli.kind === 'codex' ? CODEX_MISSING : CLAUDE_MISSING)
+      if (launch === null) throw new Error('这个程序在这里无法显示在终端中：请安装 Node.js。 / This program cannot be shown in a terminal here: install Node.js.')
+      const remote = this.programs?.describeRemote ? await this.programs.describeRemote(input) : undefined
+      if (remote && cli.kind !== 'claude') throw new Error('服务器上的文件夹只能用 Claude Code 打开。 / A folder on a server opens in Claude Code only.')
+      if (remote && setup) throw new Error('总指挥只在本机文件夹里工作。 / A commander works in folders on this computer only.')
+      const { scope, sessionScope, group } = remote ? await this.remoteScope(remote) : await resolveScope(this.storage, input)
+      // A group's folders on servers are not lost: the commander and the tab's program read them through the app's tools.
+      const servers = !remote && input.groupId && (input.accessScope ?? 'group') === 'group' && this.programs?.groupServers ? await this.programs.groupServers(input) : []
+      entry.access = JSON.stringify(remote ?? scope)
+      if (remote) entry.remote = true
+      const own = cli.account === 'own'
+      // The user's own Claude Code keeps its configuration, conversations and trust questions where they are.
+      const ownEnv = cli.kind === 'claude' && own ? await withCliEnvironment(ownClaudeEnvironment(launch), 'claude', cli.environment, this.programs?.environment) : undefined
+      const configDir = ownEnv ? ownEnv.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude') : this.configDir
+      const saved = cli.kind === 'codex' || input.newSession ? '' : claudeSessionId(boundedText(input.sessionId || '', 'Claude Code session', 140), sessionScope, input.movedSession === true)
       const sessionId = saved || randomUUID()
-      const resume = !!saved && await claudeTranscriptExists(this.configDir, saved)
-      await prepareClaudeConfig(this.configDir, [scope.directory, ...scope.grants.map(grant => grant.path)])
-      const connection = this.resolveConnection ? await this.resolveConnection(model) : this.getProxyConfig()
-      const selectedModel = 'model' in connection ? connection.model : model
+      // A tab moved to other folders restarts: its previous process must be gone before the conversation goes on.
+      const ending = input.workSession ? this.ending.get(input.workSession) : undefined
+      if (ending) await ending
+      const resume = !!saved && await claudeTranscriptExists(configDir, saved)
+      if (cli.kind === 'claude' && !own) {
+        await prepareClaudeConfig(this.configDir, [scope.directory, ...scope.grants.map(grant => grant.path)])
+        // Without hooks the board still reads the conversation log and the screen.
+        await writeClaudeHooks(this.configDir, this.hookUrl()).catch(error => console.error('[Claude Code] Status hooks:', error instanceof Error ? error.message : String(error)))
+      }
       const spawnPty = this.loadPty()
       if (this.entries.get(id) !== entry) throw new Error('Terminal startup cancelled')
-      const args = claudeCodeArgs({ model: selectedModel, scope, sessionId, resume, print: false, systemPrompt: workspaceInstructions(scope, false, group?.name) })
-      const terminal = spawnPty(launch.file, [...launch.prefix, ...args], { name: 'xterm-256color', cols: input.cols, rows: input.rows, cwd: scope.directory, useConptyDll: process.platform === 'win32',
-        env: { ...claudeCodeEnvironment(launchEnvironment(launch), connection, model, this.configDir, launch), TERM: 'xterm-256color', COLORTERM: 'truecolor' } })
+      // A commander gets its agent tools under a token of its own; they end with this terminal.
+      let link: CommanderLink | undefined
+      if (setup && commanderSession && this.commander) {
+        const folders = scope.grants.map(grant => ({ path: grant.path, writable: grant.writable }))
+        if (!folders.some(folder => path.relative(folder.path, scope.directory) === '')) folders.unshift({ path: scope.directory, writable: scope.writable })
+        link = await this.commander.attach({ session: commanderSession, terminal: id, workers: setup.workers, models: setup.models,
+          scope: { directory: scope.directory, folders, commands: scope.commands, servers: servers.map(({ key, hostId, hostName, path: where, writable, commands }) => ({ key, hostId, hostName, path: where, writable, commands })) } })
+        entry.commander = commanderSession
+        if (this.entries.get(id) !== entry) { this.commander.detach(commanderSession, id); throw new Error('Terminal startup cancelled') }
+      }
+      const instructions = (remote ? remoteInstructions(remote) : workspaceInstructions(scope, false, group?.name) + (servers.length && !link ? serverFolderInstructions(servers) : ''))
+        + (link ? '\n\n' + link.instructions : '')
+      // A server folder: no tools of Claude Code's own (they would see the empty local folder), the app's tools instead.
+      const remoteTools = remote ? await this.programs!.openRemoteTools!(remote)
+        : servers.length && !link && this.programs?.openServerTools ? await this.programs.openServerTools(servers) : undefined
+      if (remoteTools) entry.release = remoteTools.release
+      const tools: { url: string; token: string } | undefined = remoteTools ?? link
+      if (this.entries.get(id) !== entry) { entry.release?.(); throw new Error('Terminal startup cancelled') }
+      const terminalEnv = { TERM: 'xterm-256color', COLORTERM: 'truecolor', [TERMINAL_VARIABLE]: id }
+      let args: string[], env: Record<string, string>
+      if (cli.kind === 'claude') {
+        const connection = own ? undefined : cli.account === 'global' ? await this.programs!.connectClaude('', 'global') : this.resolveConnection ? await this.resolveConnection(model) : this.getProxyConfig()
+        const selectedModel = connection && 'model' in connection ? connection.model : model
+        args = [...claudeCodeArgs({ model: selectedModel, scope, sessionId, resume, print: false, systemPrompt: instructions }),
+          // Claude Code's own default may be its auto mode, which approves edits and commands by itself; the folder's
+          // permissions promise that they are asked for (Shift+Tab still changes it for this session).
+          '--permission-mode', 'default',
+          // The token stays out of the command line, which other programs can read.
+          ...(remote ? ['--tools', ''] : []),
+          ...(tools ? ['--mcp-config', JSON.stringify({ mcpServers: { [AGENT_MCP_SERVER]: { type: 'http', url: tools.url, headers: { Authorization: 'Bearer ${' + AGENT_TOKEN_ENV + '}' } } } }),
+            '--allowedTools', link ? 'mcp__' + AGENT_MCP_SERVER : REMOTE_READ_TOOLS.map(name => 'mcp__' + AGENT_MCP_SERVER + '__' + name).join(',')] : [])]
+        env = { ...(ownEnv ?? claudeCodeEnvironment(launchEnvironment(launch), connection!, model, this.configDir, launch)), ...terminalEnv,
+          // wait_agents may block for up to ten minutes.
+          ...(tools ? { [AGENT_TOKEN_ENV]: tools.token, MCP_TIMEOUT: '30000', MCP_TOOL_TIMEOUT: String(15 * 60 * 1000) } : {}) }
+      } else {
+        const start: Record<string, string | undefined> = { ...launchEnvironment(launch), ...launch.env }
+        if (!launch.env?.ELECTRON_RUN_AS_NODE) delete start.ELECTRON_RUN_AS_NODE
+        // On its own sign-in, the launch environment may choose another CODEX_HOME.
+        const base: Record<string, string | undefined> = own ? await withCliEnvironment(start, 'codex', cli.environment, this.programs?.environment) : start
+        let provider: { baseURL: string } | undefined, codexModel = model
+        if (!own) {
+          // The app's own CODEX_HOME, as for the agents it starts: the user's sign-in and settings stay untouched.
+          const connection = await this.programs!.connectCodex(cli.account), root = path.join(this.storage.home, 'data', 'orchestration', 'codex')
+          await mkdir(root, { recursive: true })
+          provider = { baseURL: connection.baseURL }; codexModel = connection.model || model
+          Object.assign(base, { CODEX_HOME: root, [MODEL_KEY_ENV]: connection.apiKey })
+        }
+        const folders = [...new Set(scope.grants.map(grant => grant.path).filter(dir => path.relative(dir, scope.directory) !== ''))]
+        args = codexWorkArgs({ directory: scope.directory, folders, writable: scope.writable, commands: scope.commands, model: codexModel, instructions, provider, toolsUrl: tools?.url })
+        env = { ...Object.fromEntries(Object.entries(base).filter((item): item is [string, string] => item[1] !== undefined)), ...terminalEnv, ...(tools ? { [AGENT_TOKEN_ENV]: tools.token } : {}) }
+      }
+      const terminal = spawnPty(launch.file, [...launch.prefix, ...args], { name: 'xterm-256color', cols: input.cols, rows: input.rows, cwd: scope.directory, useConptyDll: process.platform === 'win32', env })
       entry.pty = terminal
-      entry.current = { ...entry.current, sessionId: sessionPrefix(sessionScope) + sessionId, running: true, starting: false }
-      this.mirrors.open(id, { source: 'claude', directory: scope.directory, label: input.label, cols: input.cols, rows: input.rows })
+      // Answered here with the view's colours: the view's own reply would come too late (see terminalReplies.ts).
+      const colors = new ColorQueryAnswerer(readTerminalColors(input.colors) ?? DEFAULT_TERMINAL_COLORS)
+      entry.current = { ...entry.current, sessionId: cli.kind === 'claude' ? sessionPrefix(sessionScope) + sessionId : '', running: true, starting: false }
+      this.mirrors.open(id, { source: cli.kind, directory: remote ? remote.hostName + ':' + remote.path : scope.directory, label: input.label, cols: input.cols, rows: input.rows, workSession: input.workSession,
+        ...(cli.kind === 'claude' ? { conversation: { agent: 'claude' as const, id: sessionId, home: configDir } } : {}),
+        // The main process answers the program's queries at once (see terminalReplies.ts).
+        reply: data => { if (entry.pty === terminal) terminal.write(data) } })
       terminal.onData(chunk => {
         if (this.entries.get(id) !== entry) return
+        const replies = colors.replies(chunk)
+        if (replies) terminal.write(replies)
         entry.output = (entry.output + chunk).slice(-OUTPUT_LIMIT)
         entry.cursor += chunk.length
         this.mirrors.data(id, chunk)
@@ -384,14 +533,24 @@ export class ClaudeCodeTerminalService {
         if (entry.pty !== terminal) return
         entry.pty = null
         this.mirrors.ended(id)
+        if (entry.commander) this.commander?.detach(entry.commander, id)
+        entry.release?.()
         if (process.platform === 'win32') { try { terminal.kill() } catch { /* already released */ } }
-        entry.current = { ...entry.current, running: false, starting: false, error: exitCode ? 'Claude Code exited (code ' + exitCode + ')' : '' }
+        entry.current = { ...entry.current, running: false, starting: false, error: exitCode ? program + ' exited (code ' + exitCode + ')' : '' }
       })
       return this.poll(id, 0)
     } catch (error) {
       if (this.entries.get(id) === entry) this.entries.delete(id)
+      if (entry.commander) this.commander?.detach(entry.commander, id)
+      entry.release?.()
       throw error
     }
+  }
+  /** An empty folder of this app, one per server folder, where Claude Code runs for it. */
+  private async remoteScope(remote: RemoteWorkScope) {
+    const directory = path.join(this.storage.home, 'data', 'claude-code', 'remote', createHash('sha256').update(remote.workspaceId + '\0' + remote.path).digest('hex').slice(0, 16))
+    await mkdir(directory, { recursive: true })
+    return { scope: { directory, grants: [], writable: false, commands: false } as ClaudeCodeScope, sessionScope: 'remote:' + remote.workspaceId + ':' + remote.path, group: undefined }
   }
   private entry(id: string) {
     boundedText(id, 'terminal ID', 36, true)
@@ -408,6 +567,9 @@ export class ClaudeCodeTerminalService {
   write(id: string, data: string, source: 'user' | 'brain' = 'user', command?: string) {
     const entry = this.entry(id)
     if (typeof data !== 'string' || data.length > 65536) throw new Error('Invalid terminal input')
+    // The view's answers to queries, given already, would reach the program as typed text, and their Esc stops its turn.
+    data = withoutTerminalReplies(data)
+    if (!data) return
     if (!entry.current.running || !entry.pty) throw new Error(entry.current.starting
       ? 'Claude Code 终端仍在启动，请稍候。 / Claude Code terminal is still starting; wait before typing.'
       : 'Claude Code 已退出，无法接回原进程。重新启动会创建新进程，先前任务不会自动继续。 / Claude Code has exited. Starting again creates a new process; the previous task will not resume automatically.')
@@ -426,11 +588,14 @@ export class ClaudeCodeTerminalService {
   async refreshAccess() {
     for (const entry of this.entries.values()) {
       if (!entry.pty) continue
-      const now = await resolveScope(this.storage, entry.input).then(result => JSON.stringify(result.scope), () => '')
+      const now = entry.remote ? await (this.programs?.describeRemote?.(entry.input) ?? Promise.resolve(undefined)).then(value => value ? JSON.stringify(value) : '', () => '')
+        : await resolveScope(this.storage, entry.input).then(result => JSON.stringify(result.scope), () => '')
       if (now === entry.access) continue
       const terminal = entry.pty
       entry.pty = null
       this.mirrors.ended(entry.current.id)
+      if (entry.commander) this.commander?.detach(entry.commander, entry.current.id)
+      entry.release?.()
       entry.current = { ...entry.current, running: false, starting: false, error: '', accessChanged: true }
       try { terminal.kill() } catch (error) { console.error('[Claude Code] End terminal after permission change:', error instanceof Error ? error.message : String(error)) }
     }
@@ -442,9 +607,14 @@ export class ClaudeCodeTerminalService {
       if (!entry) continue
       this.entries.delete(key)
       this.mirrors.close(key)
+      if (entry.commander) this.commander?.detach(entry.commander, key)
+      entry.release?.()
       const terminal = entry.pty
       entry.pty = null
-      await closeTerminalProcess(terminal)
+      const done = closeTerminalProcess(terminal), settled = done.then(() => undefined, () => undefined)
+      const session = entry.input.workSession
+      if (session) this.ending.set(session, settled)
+      try { await done } finally { if (session && this.ending.get(session) === settled) this.ending.delete(session) }
     }
   }
 }

@@ -10,13 +10,13 @@ export interface SecretCipher { available: () => boolean; encrypt: (text: string
 interface Saved { version: 1; hosts: SshHost[] }
 type Vault = Record<string, Partial<Record<SecretKind, string>>>
 
-async function writeJson(file: string, value: unknown) {
+export async function writeJson(file: string, value: unknown) {
   await mkdir(path.dirname(file), { recursive: true })
   const temporary = file + '.' + randomUUID() + '.tmp'
   await writeFile(temporary, JSON.stringify(value, null, 1), { mode: 0o600 })
   await rename(temporary, file)
 }
-async function readJson<T>(file: string, limit: number): Promise<T | undefined> {
+export async function readJson<T>(file: string, limit: number): Promise<T | undefined> {
   let text: string
   try { text = await readFile(file, 'utf8') } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error }
   if (text.length > limit) throw new Error('Saved SSH data exceeds the size limit')

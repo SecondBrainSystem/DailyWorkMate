@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import type { ModelConnection } from '../../shared/modelConnection'
-import type { AgentUsage } from '../../shared/orchestration.ts'
-import { CLAUDE_MISSING, claudeCodeEnvironment, findClaudeCode, prepareClaudeConfig, type ClaudeCodeLaunch } from '../companion/claudeCode.ts'
+import type { AgentAccount, AgentUsage } from '../../shared/orchestration.ts'
+import { CLAUDE_MISSING, claudeCodeEnvironment, findClaudeCode, ownClaudeEnvironment, prepareClaudeConfig, type ClaudeCodeLaunch } from '../companion/claudeCode.ts'
 import { loadLoginPath, withLoginPath } from '../companion/loginPath.ts'
+import { withCliEnvironment, type CliEnvironmentApply } from './cliEnvironments.ts'
 import { describeArguments, runJsonLines, type AgentResult, type AgentRunner, type AgentTurn } from './runner.ts'
 import { AGENT_MCP_SERVER, AGENT_TOKEN_ENV, type AgentToolServer } from './toolServer.ts'
 
@@ -29,10 +30,7 @@ export function claudeRunArgs(turn: Pick<AgentTurn, 'folders' | 'native' | 'inst
 }
 
 /** The user's own sign-in and settings, without what marks a program as running inside another Claude Code. */
-function ownEnvironment(launch: ClaudeCodeLaunch): Record<string, string> {
-  const base = withLoginPath(process.env, [path.dirname(launch.file)])
-  return { ...Object.fromEntries(Object.entries(base).filter(([key, value]) => value !== undefined && !/^(CLAUDECODE|CLAUDE_CODE_ENTRYPOINT|CLAUDE_CODE_SSE_PORT|CLAUDE_CODE_SESSION.*|CLAUDE_CODE_CHILD.*|ELECTRON_RUN_AS_NODE)$/i.test(key))) as Record<string, string>, ...launch.env }
-}
+export const ownEnvironment: (launch: ClaudeCodeLaunch) => Record<string, string> = ownClaudeEnvironment
 
 export function claudeUsage(usage: any): AgentUsage | undefined {
   if (!usage || typeof usage !== 'object') return undefined
@@ -42,7 +40,10 @@ export function claudeUsage(usage: any): AgentUsage | undefined {
 
 export class ClaudeRunner implements AgentRunner {
   readonly kind = 'claude' as const
-  private readonly options: { home: string; server: AgentToolServer; connect: (model: string) => Promise<ModelConnection>; locate?: () => ClaudeCodeLaunch | null }
+  /** `connect`: the connection of an agent on the app's models or the global routing (no model there: Claude Code's default). */
+  private readonly options: { home: string; server: AgentToolServer; connect: (model: string, account: AgentAccount) => Promise<ModelConnection>; locate?: () => ClaudeCodeLaunch | null
+    /** The user's launch environments, for an agent on its own sign-in. */
+    environment?: CliEnvironmentApply }
   constructor(options: ClaudeRunner['options']) { this.options = options }
   private locate() { return (this.options.locate ?? (() => findClaudeCode()))() }
   async program() { await loadLoginPath(); const launch = this.locate(); return { kind: this.kind, available: !!launch, path: launch?.display || '' } }
@@ -52,9 +53,9 @@ export class ClaudeRunner implements AgentRunner {
     const launch = this.locate()
     if (!launch) throw new Error(CLAUDE_MISSING)
     let env: Record<string, string>, model = turn.model
-    if (turn.account === 'own') env = ownEnvironment(launch)
+    if (turn.account === 'own') env = await withCliEnvironment(ownEnvironment(launch), 'claude', turn.environment, this.options.environment)
     else {
-      const configDir = path.join(this.options.home, 'data', 'claude-code', 'config'), connection = await this.options.connect(turn.model)
+      const configDir = path.join(this.options.home, 'data', 'claude-code', 'config'), connection = await this.options.connect(turn.model, turn.account)
       await prepareClaudeConfig(configDir)
       env = claudeCodeEnvironment(withLoginPath(process.env, [path.dirname(launch.file)]), connection, turn.model, configDir, launch)
       model = connection.model

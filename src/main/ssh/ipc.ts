@@ -6,6 +6,7 @@ import { openLocalDirectory } from '../companion/folders'
 import { IpcChannels } from '../ipc/channels'
 import type { TerminalClient } from '../terminal/client'
 import { withWindowInputFocus } from '../window/inputFocus'
+import { RemoteFolderStore } from './folders'
 import { SshService } from './service'
 import { SshHostStore } from './store'
 
@@ -19,8 +20,10 @@ export const createSshStore = (home: string) => new SshHostStore(path.join(home,
   decrypt: value => safeStorage.decryptString(Buffer.from(value, 'base64')),
 })
 
-export function registerSshHandlers(window: BrowserWindow, manager: TerminalClient, store: SshHostStore): SshService {
-  const service = new SshService({ store, run: (operation, args, timeout) => manager.ssh(operation, args, timeout), synchronize: () => manager.synchronizeIfConnected(), connected: () => manager.connected(),
+export const createRemoteFolders = (home: string, emit: (event: SshEvent) => void) => new RemoteFolderStore(path.join(home, 'data', 'ssh'), folders => emit({ type: 'folders', folders }))
+
+export function registerSshHandlers(window: BrowserWindow, manager: TerminalClient, store: SshHostStore, folders?: RemoteFolderStore): SshService {
+  const service = new SshService({ store, folders, run: (operation, args, timeout) => manager.ssh(operation, args, timeout), synchronize: () => manager.synchronizeIfConnected(), connected: () => manager.connected(),
     emit: (event: SshEvent) => { if (!window.isDestroyed()) window.webContents.send(IpcChannels.SSH.event, event) } })
   const pick = async (options: OpenDialogOptions) => { const result = await withWindowInputFocus(window, () => dialog.showOpenDialog(window, options)); return result.canceled ? [] : result.filePaths }
   const operations: Omit<SshAPI, 'onEvent'> = {
@@ -56,6 +59,9 @@ export function registerSshHandlers(window: BrowserWindow, manager: TerminalClie
     stopForward: (id, forward) => manager.ssh('stopForward', [id, forward]),
     stats: id => manager.ssh('stats', [id]),
     pickKey: async () => (await pick({ properties: ['openFile', 'showHiddenFiles'], defaultPath: path.join(os.homedir(), '.ssh') }))[0] || null,
+    folders: async () => folders ? folders.list() : {},
+    pinFolder: async (id, target, pinned) => { await folders?.pin(id, target, pinned) },
+    forgetFolder: async (id, target) => { await folders?.forget(id, target) },
   }
   for (const [name, operation] of Object.entries(operations)) {
     const channel = IpcChannels.SSH[name as keyof typeof operations]

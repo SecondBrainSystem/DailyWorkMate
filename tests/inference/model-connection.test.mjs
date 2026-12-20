@@ -121,3 +121,13 @@ test('Kilo workspace models use the private bridge without selecting an account 
   t.mock.method(kiloFreeModels, 'resolve', async id => ({ id, toolCall: false }))
   await assert.rejects(resolveModelConnection('kilo-free/vendor/model:free', 'opencode'), /tool support/)
 })
+
+test('OpenCode free models and routing groups go through the private bridge without selecting an account', async () => {
+  for (const [model, consumer, protocol] of [['opencode-free/big-pickle', 'opencode', 'openai'], ['group/coding', 'claude', 'anthropic']]) {
+    const calls = state.calls.length, starts = state.bridgeStarts
+    const connection = await resolveModelConnection(' ' + model + ' ', consumer)
+    assert.deepEqual(connection, { baseURL: 'http://127.0.0.1:11435/v1', apiKey: 'internal-only', model, protocol, direct: false })
+    assert.equal(state.calls.length, calls)
+    assert.equal(state.bridgeStarts, starts + 1)
+  }
+})

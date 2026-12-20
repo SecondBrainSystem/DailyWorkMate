@@ -1,5 +1,10 @@
 /* The Command tab: runs on the left, then the talk with the commander beside its tasks. */
-.command-panel{display:grid;grid-template-columns:210px minmax(0,1fr);flex:1;min-height:0;border-top:1px solid var(--glass-border);font-size:13px}
+/* A commander's Work tab: page colours inside the terminal-coloured Work area. */
+.command-panel{display:flex;flex:1;flex-direction:column;min-height:0;background:var(--bg-primary);color:var(--text-primary);font-size:13px}
+.command-panel>.command-main{flex:1}
+.command-panel .work-panel{color:var(--text-secondary)}
+.command-task-terminal{flex:1;min-height:0;height:auto}
+.command-task-terminal .command-note{flex:1;min-width:0;overflow:hidden;color:var(--terminal-muted);text-overflow:ellipsis;white-space:nowrap}
 .command-panel[hidden]{display:none}
 .command-panel :is(button,input,select,textarea,summary,[tabindex]):focus-visible{outline:2px solid var(--companion-accent);outline-offset:1px}
 .command-panel button:disabled{cursor:default;opacity:.5}
@@ -9,15 +14,6 @@
 .command-note{margin:0;font-size:12px;line-height:1.6;color:var(--text-muted)}
 .command-problem{margin:0;font-size:12px;line-height:1.6;color:var(--error);overflow-wrap:anywhere;white-space:pre-wrap}
 
-.command-runs{display:flex;flex-direction:column;gap:8px;min-width:0;min-height:0;padding:12px 10px;border-right:1px solid var(--glass-border);overflow-y:auto}
-.command-runs ul{display:grid;grid-template-columns:minmax(0,1fr);gap:2px;margin:0;padding:0;list-style:none}
-.command-runs button{width:100%;padding:8px 10px;border-radius:10px;text-align:left;color:var(--text-secondary)}
-.command-runs button:hover{background:var(--companion-accent-faint)}
-.command-runs button[aria-current=true]{background:var(--companion-accent-soft);color:var(--text-primary)}
-.command-runs li span{display:flex;align-items:center;gap:6px}
-.command-runs li b{flex:1;min-width:0;overflow:hidden;font-weight:500;text-overflow:ellipsis;white-space:nowrap}
-.command-runs small{display:block;margin-top:2px;font-size:11px;color:var(--text-muted)}
-.command-runs .command-new{display:flex;flex-shrink:0;align-items:center;gap:7px;border:1px dashed var(--glass-border-hover);font-weight:500;color:var(--companion-accent)}
 
 .command-main{display:flex;flex-direction:column;min-width:0;min-height:0;container:command/inline-size}
 .command-run{display:flex;flex:1;flex-direction:column;min-height:0}
@@ -166,6 +162,16 @@
 .command-agent-fields{display:flex;flex-wrap:wrap;gap:7px}
 .command-agent-fields>:is(select,input){flex:1 1 150px;min-width:0}
 .command-agent-fields>p{flex-basis:100%}
+.command-agent-global{display:flex;flex:1 1 150px;align-items:center;min-width:0;padding:7px 10px;border:1px dashed var(--glass-border-hover);border-radius:9px;font-size:12px;color:var(--text-muted)}
+/* Agents on the global local model: the forced model, or the switches that make one. */
+.command-global{display:grid;gap:6px;padding:9px 11px;border:1px solid var(--glass-border);border-radius:11px;background:var(--companion-accent-faint);font-size:12.5px}
+.command-global>p:first-child{display:flex;align-items:center;gap:6px;overflow-wrap:anywhere}
+.command-global>p:first-child>svg{flex-shrink:0;color:var(--companion-accent)}
+.command-global-actions{display:flex;flex-wrap:wrap;align-items:center;gap:7px}
+.command-global-actions>select{flex:1 1 220px;min-width:0;padding:6px 9px;border:1px solid var(--glass-border-hover);border-radius:8px;background:var(--bg-primary);color:var(--text-primary);font-size:12.5px}
+.command-global-actions>button{padding:6px 12px;border:1px solid color-mix(in srgb,var(--companion-accent) 45%,transparent);border-radius:8px;background:var(--companion-accent-soft);color:var(--text-primary);font-size:12px;font-weight:500}
+.command-global-actions>.command-note{flex-basis:100%}
+.command-global-actions>[role=alert]{color:var(--warning)}
 .command-worker{display:grid;gap:7px;padding:11px 12px;border:1px solid var(--glass-border);border-radius:11px}
 .command-worker>div:first-child{display:flex;gap:7px}
 .command-worker>div:first-child>input{min-width:0}
@@ -183,9 +189,19 @@
   .command-run[data-side=talk] :is(.command-tasks,.command-detail),.command-run[data-side=tasks] .command-talk{display:none}
   :is(.command-tasks,.command-detail){border-left:0}
 }
-@media(max-width:760px){
-  .command-panel{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
-  .command-runs{flex-direction:row;align-items:stretch;padding:8px 10px;border-right:0;border-bottom:1px solid var(--glass-border);overflow-x:auto}
-  .command-runs ul{display:flex}
-  .command-runs button{width:auto;max-width:190px;white-space:nowrap}
-}
+/* Launch environments of Claude Code and Codex */
+.cli-env{display:grid;grid-template-columns:minmax(120px,170px) minmax(0,1fr);gap:14px}
+.cli-env-list{display:flex;flex-direction:column;gap:4px}
+.cli-env-list>button{display:flex;align-items:center;gap:6px;min-width:0;padding:7px 10px;border:1px solid transparent;border-radius:8px;text-align:left;font-size:13px;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cli-env-list>button:hover{background:var(--bg-secondary)}
+.cli-env-list>button[aria-pressed=true]{border-color:var(--glass-border-hover);background:var(--bg-secondary);font-weight:600}
+.cli-env-editor{display:grid;gap:10px;min-width:0}
+.cli-env-editor textarea{font-family:Consolas,"Cascadia Mono",Menlo,monospace;font-size:12px;white-space:pre;overflow-x:auto}
+.cli-env-preview{display:grid;gap:3px;padding:8px 10px;border:1px solid var(--glass-border);border-radius:9px;font-size:12px}
+.cli-env-preview>p{margin:0;overflow-wrap:anywhere}
+.cli-env-preview code{margin-left:6px;font-family:Consolas,"Cascadia Mono",Menlo,monospace}
+.cli-env-home{display:flex;gap:6px;align-items:flex-start;margin:0;font-size:12px;overflow-wrap:anywhere}
+.cli-env-home>svg{flex:none;margin-top:2px}
+.cli-env-home[data-state=ok]>svg{color:var(--success,#16a34a)}
+.cli-env-home[data-state=warn]>svg{color:var(--warning,#d97706)}
+@media (max-width:640px){.cli-env{grid-template-columns:minmax(0,1fr)}.cli-env-list{flex-direction:row;flex-wrap:wrap}}

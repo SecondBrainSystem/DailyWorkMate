@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import type { AgentUsage } from '../../shared/orchestration.ts'
+import type { AgentAccount, AgentUsage } from '../../shared/orchestration.ts'
 import { describeArguments, type AgentResult, type AgentRunner, type AgentTurn } from './runner.ts'
 import type { AgentTool } from './workspaceTools.ts'
 
@@ -75,21 +75,26 @@ export async function readCompletion(response: Response, onText: (text: string) 
 const normalizeCalls = (calls: any[]): ToolCall[] => calls.filter(call => call?.function?.name).map(call => ({ id: String(call.id || 'call_' + randomUUID()), type: 'function' as const,
   function: { name: String(call.function.name), arguments: typeof call.function.arguments === 'string' ? call.function.arguments.trim() || '{}' : JSON.stringify(call.function.arguments ?? {}) } }))
 
+/** Where the built-in agent keeps a conversation. */
+export function builtinSessionFile(home: string, sessionId: string) {
+  if (!/^[0-9a-f-]{36}$/.test(sessionId)) throw new Error('Invalid agent session')
+  return path.join(home, 'data', 'orchestration', 'sessions', sessionId + '.json')
+}
+/** A saved conversation of the built-in agent; [] when there is none. */
+export async function readBuiltinSession(home: string, sessionId: string): Promise<ChatMessage[]> {
+  try { const messages = JSON.parse(await readFile(builtinSessionFile(home, sessionId), 'utf8')); return Array.isArray(messages) ? messages : [] }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error }
+}
+
 /** This application's own agent: any configured model that can call tools, also one that runs on this computer. */
 export class BuiltinRunner implements AgentRunner {
   readonly kind = 'builtin' as const
-  private readonly options: { home: string; connect: (model: string) => Promise<{ baseURL: string; apiKey: string; model: string; headers?: Record<string, string> }>; fetch?: typeof fetch }
+  private readonly options: { home: string; connect: (model: string, account: AgentAccount) => Promise<{ baseURL: string; apiKey: string; model: string; headers?: Record<string, string> }>; fetch?: typeof fetch }
   constructor(options: BuiltinRunner['options']) { this.options = options }
   async program() { return { kind: this.kind, available: true, path: '' } }
 
-  private file(sessionId: string) {
-    if (!/^[0-9a-f-]{36}$/.test(sessionId)) throw new Error('Invalid agent session')
-    return path.join(this.options.home, 'data', 'orchestration', 'sessions', sessionId + '.json')
-  }
-  private async load(sessionId: string): Promise<ChatMessage[]> {
-    try { return JSON.parse(await readFile(this.file(sessionId), 'utf8')) as ChatMessage[] }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error }
-  }
+  private file(sessionId: string) { return builtinSessionFile(this.options.home, sessionId) }
+  private load(sessionId: string): Promise<ChatMessage[]> { return readBuiltinSession(this.options.home, sessionId) }
   private async save(sessionId: string, messages: ChatMessage[]) {
     const file = this.file(sessionId), temporary = file + '.' + randomUUID() + '.tmp'
     await mkdir(path.dirname(file), { recursive: true })
@@ -98,7 +103,7 @@ export class BuiltinRunner implements AgentRunner {
   }
 
   private async complete(turn: AgentTurn, messages: ChatMessage[]): Promise<Completion> {
-    const connection = await this.options.connect(turn.model), request = this.options.fetch ?? fetch
+    const connection = await this.options.connect(turn.model, turn.account), request = this.options.fetch ?? fetch
     let limit = HISTORY_LIMIT
     for (let attempt = 0; ; attempt++) {
       turn.signal.throwIfAborted()

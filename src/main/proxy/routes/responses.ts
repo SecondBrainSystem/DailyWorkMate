@@ -17,7 +17,7 @@ import { storeManager } from '../../store/store.ts'
 import { ModelFeatureError, normalizeFeatureRequest } from '../modelFeatures.ts'
 import { clientAbortSignal, relayResponseStream } from '../responseStream.ts'
 import { freeModelSource } from '../../../shared/freeModels.ts'
-import { chatResponseToResponses, randomId, responseObject, responsesCustomToolNames, responsesRequestToChat } from '../protocol/responses.ts'
+import { chatResponseToResponses, randomId, responseObject, responsesCustomToolNames, responsesNamespacedTools, responsesRequestToChat, responsesToolSearch } from '../protocol/responses.ts'
 import { createOpenAISseToResponsesStream } from '../protocol/responsesStream.ts'
 
 const router = new Router({ prefix: '/v1' })
@@ -99,7 +99,7 @@ router.post('/responses', async (ctx: Context) => {
     } }
     return
   }
-  const customTools = responsesCustomToolNames(body)
+  const customTools = responsesCustomToolNames(body), namespaces = responsesNamespacedTools(body), toolSearch = responsesToolSearch(body)
 
   const signal = clientAbortSignal(ctx)
   const dispatched = await dispatchChatCompletion(request, requestId, ctx.ip, ctx.headers, signal)
@@ -151,13 +151,13 @@ router.post('/responses', async (ctx: Context) => {
         errorMessage: error?.message, latency: Date.now() - startTime,
       })
     }, { maxBodyChars: keepBodies ? config.requestLogConfig.maxBodyChars : 0 })
-    const output = encodeResponsesStream(relayed, createOpenAISseToResponsesStream(actualModel, responseId, { customTools }), actualModel, responseId)
+    const output = encodeResponsesStream(relayed, createOpenAISseToResponsesStream(actualModel, responseId, { customTools, namespaces, toolSearch }), actualModel, responseId)
     ctx.body = output
     // The client may have left while its model was still loading.
     if (signal.aborted) output.destroy()
     return
   }
-  ctx.body = chatResponseToResponses(result.body, request.model, responseId, { customTools })
+  ctx.body = chatResponseToResponses(result.body, request.model, responseId, { customTools, namespaces, toolSearch })
 })
 
 export default router
