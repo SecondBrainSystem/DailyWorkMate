@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Conf from 'conf'
@@ -25,6 +25,33 @@ test('rebranding preserves encrypted credentials and original files without over
     assert.equal(migrateDirectory(join(root, 'missing'), join(root, 'absent')), false)
     assert.equal(existsSync(join(root, 'absent')), false)
   } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('the empty profile folder Electron creates by itself does not prevent the migration', t => {
+  const root = mkdtempSync(join(tmpdir(), 'dailyworkmate-migration-test-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const source = join(root, 'old'), target = join(root, 'new')
+  mkdirSync(join(source, 'IndexedDB'), { recursive: true }); mkdirSync(target)
+  writeFileSync(join(source, 'IndexedDB/history'), 'old conversations'); writeFileSync(join(source, 'SingletonLock'), 'old process')
+  assert.equal(migrateDirectory(source, target), true)
+  assert.equal(readFileSync(join(target, 'IndexedDB/history'), 'utf8'), 'old conversations')
+  assert.equal(existsSync(join(target, 'SingletonLock')), false, 'the running instance is not data')
+  assert.deepEqual(readdirSync(root).sort(), ['new', 'old'])
+  // A profile that has been used is never replaced.
+  writeFileSync(join(target, 'IndexedDB/history'), 'new conversations')
+  assert.equal(migrateDirectory(source, target), false)
+  assert.equal(readFileSync(join(target, 'IndexedDB/history'), 'utf8'), 'new conversations')
+})
+
+test('a failed copy leaves neither a partial copy nor a changed original', t => {
+  const root = mkdtempSync(join(tmpdir(), 'dailyworkmate-migration-test-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  writeFileSync(join(root, 'data'), 'original')
+  // A folder cannot be copied into itself.
+  const target = join(root, 'inside', 'new')
+  assert.throws(() => migrateDirectory(root, target))
+  assert.deepEqual(readdirSync(join(root, 'inside')), [])
+  assert.equal(readFileSync(join(root, 'data'), 'utf8'), 'original')
 })
 
 test('legacy environment aliases respect explicit DailyWorkMate overrides', () => {

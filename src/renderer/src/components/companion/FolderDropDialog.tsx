@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useErrorText } from '@/lib/errors'
 import type { CompanionSnapshot, DroppedFolder } from '@shared/companion'
-import type { ShellKind, TerminalState } from '@shared/terminal'
+import { shellChoice, type TerminalChoice } from '@/lib/terminalChoices'
 
 /** `onFiles`, when given, receives a drop that contains only files (no folders); folders still go to `onDrop`. */
 export function useFolderDrop(enabled: boolean, onDrop: (paths: string[]) => void, onError: (message: string) => void, onFiles?: (files: File[]) => void) {
@@ -13,7 +13,8 @@ export function useFolderDrop(enabled: boolean, onDrop: (paths: string[]) => voi
   const [dragging, setDragging] = useState(false)
   const depth = useRef(0)
   useEffect(() => { depth.current = 0; setDragging(false) }, [enabled])
-  const accepts = (event: DragEvent) => enabled && Array.from(event.dataTransfer.types).includes('Files')
+  // A remote folder takes dropped files itself: they are uploaded, not added here.
+  const accepts = (event: DragEvent) => enabled && Array.from(event.dataTransfer.types).includes('Files') && !(event.target as Element).closest?.('[data-own-drop]')
   return { dragging, handlers: {
     onDragEnterCapture: (event: DragEvent) => { if (accepts(event)) { event.preventDefault(); depth.current++; setDragging(true) } },
     onDragOverCapture: (event: DragEvent) => { if (accepts(event)) { event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = 'copy' } },
@@ -48,8 +49,8 @@ export function FolderDropDialog({ paths, target, snapshot, onClose, onImported,
   const [action, setAction] = useState(target)
   const [group, setGroup] = useState('')
   const [groupName, setGroupName] = useState('')
-  const [shells, setShells] = useState<TerminalState['shells']>([])
-  const [shell, setShell] = useState<ShellKind>('powershell')
+  const [shells, setShells] = useState<TerminalChoice[]>([])
+  const [shell, setShell] = useState('')
   const [directory, setDirectory] = useState('')
   const submitting = useRef(false)
   const api = window.electronAPI.companion
@@ -64,8 +65,8 @@ export function FolderDropDialog({ paths, target, snapshot, onClose, onImported,
     let disposed = false
     void window.electronAPI.terminal.get().then(state => {
       if (disposed) return
-      const available = state.shells.filter(item => item.kind !== 'opencode' && item.available)
-      setShells(available); setShell(available[0]?.kind || 'powershell')
+      const available = state.shells.filter(item => item.kind !== 'opencode' && item.available).map(shellChoice)
+      setShells(available); setShell(available[0]?.value || '')
     }).catch(reason => { if (!disposed) setError(errorText(reason)) })
     return () => { disposed = true }
   }, [action])
@@ -78,8 +79,8 @@ export function FolderDropDialog({ paths, target, snapshot, onClose, onImported,
           ...(group === '__new__' ? { newGroupName: groupName.trim() } : group ? { groupId: group } : {}) })
         onImported(next)
       } else {
-        const id = crypto.randomUUID()
-        await window.electronAPI.terminal.create({ id, kind: shell, directory, cols: 100, rows: 30 })
+        const id = crypto.randomUUID(), chosen = shells.find(item => item.value === shell)!
+        await window.electronAPI.terminal.create({ id, kind: chosen.kind, ...(chosen.profile ? { profile: chosen.profile } : {}), directory, cols: 100, rows: 30 })
         onTerminal(id)
       }
       onClose()
@@ -106,7 +107,7 @@ export function FolderDropDialog({ paths, target, snapshot, onClose, onImported,
         {changedAccess && <p role="status" className="text-xs text-warning">{t('folderDrop.reconnectHint')}</p>}
       </> : <>
         <label className="companion-field">{t('folderDrop.directory')}<select aria-label={t('folderDrop.directoryLabel')} disabled={busy} value={directory} onChange={event => setDirectory(event.target.value)}>{folders.map(folder => <option key={folder.path} value={folder.path}>{folder.path}</option>)}</select></label>
-        <label className="companion-field">{t('folderDrop.shell')}<select aria-label={t('folderDrop.shellLabel')} disabled={busy} value={shell} onChange={event => setShell(event.target.value as ShellKind)}>{shells.map(item => <option key={item.kind} value={item.kind}>{item.kind === 'powershell' ? 'PowerShell' : item.kind.toUpperCase()}</option>)}</select></label>
+        <label className="companion-field">{t('folderDrop.shell')}<select aria-label={t('folderDrop.shellLabel')} disabled={busy} value={shell} onChange={event => setShell(event.target.value)}>{shells.map(item => <option key={item.value} value={item.value}>{item.name}</option>)}</select></label>
         <p className="text-xs text-[var(--text-muted)]">{t('folderDrop.shellHint')}</p>
       </>}
     </div>}

@@ -1,9 +1,8 @@
 import { BrowserWindow, screen, Rectangle } from 'electron'
 import path from 'path'
+import { trayWindowPosition } from './position'
 
-const isWindows = process.platform === 'win32'
 const isMac = process.platform === 'darwin'
-const isLinux = process.platform === 'linux'
 
 export class TrayWindow {
   private window: BrowserWindow | null = null
@@ -62,38 +61,7 @@ export class TrayWindow {
 
     this.isShowing = true
 
-    const windowBounds = this.window.getBounds()
-    const primaryDisplay = screen.getPrimaryDisplay()
-    const workArea = primaryDisplay.workAreaSize
-    const displayBounds = primaryDisplay.bounds
-
-    let x = Math.round(trayBounds.x + trayBounds.width / 2 - windowBounds.width / 2)
-
-    let y: number
-    if (isWindows || isLinux) {
-      const taskbarAtBottom = trayBounds.y > displayBounds.height / 2
-      if (taskbarAtBottom) {
-        y = Math.round(trayBounds.y - windowBounds.height - 4)
-      } else {
-        y = Math.round(trayBounds.y + trayBounds.height + 4)
-      }
-    } else {
-      y = Math.round(trayBounds.y + trayBounds.height + 4)
-    }
-
-    if (x + windowBounds.width > workArea.width) {
-      x = workArea.width - windowBounds.width - 10
-    }
-    if (x < 10) {
-      x = 10
-    }
-    if (y < 10) {
-      y = 10
-    }
-    if (y + windowBounds.height > workArea.height) {
-      y = workArea.height - windowBounds.height - 10
-    }
-
+    const { x, y } = trayWindowPosition(trayBounds, this.window.getBounds(), screen.getDisplayMatching(trayBounds))
     this.window.setPosition(x, y, false)
 
     this.window.setOpacity(0)

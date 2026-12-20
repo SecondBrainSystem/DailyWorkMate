@@ -3,16 +3,21 @@ import os from 'node:os'
 import { existsSync } from 'node:fs'
 import { copyFile, mkdir, readFile, writeFile, rename, realpath, stat, unlink } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
-import { execFile } from 'node:child_process'
 import { DEFAULT_TERMINAL_PREFERENCES, MAX_CLOSED_TERMINALS, SCREEN_CHARS, SCREEN_LINES, validateTerminalCreate, validateTerminalPreferences, terminalId } from '../../shared/terminal'
 import type { ClosedTerminal, TerminalCreateInput, TerminalSession, TerminalPreferences, TerminalOutput, TerminalState, ShellKind } from '../../shared/terminal'
+import type { SshEvent, SshHost } from '../../shared/ssh'
 import type { WorkspaceGrant, WorkspaceGroup } from '../../shared/companion'
 import type { ProxyConnection } from '../companion/opencodeConfig'
 import type { ModelConnection } from '../../shared/modelConnection'
 import { closeAllTerminalProcesses, closeTerminalProcess, closeTerminalProcesses, terminalSpawner, type TerminalProcess } from '../companion/terminalProcess'
 import { appendOutput, emptyOutput, readOutput, type OutputBuffer } from './outputBuffer'
-import { findPowerShell } from './shells'
+import { discoverUnixShells, discoverWindowsShells, findPowerShell, type DiscoveredShell } from './shells'
+import { localShellLaunch, wslDistributions } from './launch'
+import { SshManager } from '../ssh/manager'
+import { CONNECTION_LOST } from '../ssh/channelProcess'
 import { TerminalMirror } from './mirror'
+import { ENDED_AFTER, TerminalTasks, type TerminalTask } from './tasks'
+import { isUserInput } from '../../shared/terminalActivity'
 import { READ_CHARS_MAX, READ_LINES_MAX, type TerminalReadMode, type TerminalReadResult, type TerminalLiveInfo } from '../../shared/terminalBrain'
 import { MAX_PANES, normalizeTabs, panesOf, removePane, siblingPane, splitPane, tabOf, validateLayout, type TerminalTab } from '../../shared/terminalTabs'
 import { SCREEN_TO_SCROLLBACK } from '../../shared/terminalRestore.ts'
@@ -23,6 +28,8 @@ export interface TerminalContext {
   proxy?: ProxyConnection
   modelConnections?: Record<string, ModelConnection>
   modelConnectionErrors?: Record<string, string>
+  /** Saved servers, without passwords. */
+  sshHosts?: SshHost[]
 }
 /** The last lines of a terminal as plain text; `command` was still running when they were kept. */
 interface Screen { text: string; savedAt: number; command?: string }
@@ -30,12 +37,14 @@ interface Screen { text: string; savedAt: number; command?: string }
  * `restored`: lines from before (the last exit, or a reopened closed terminal); `banner` is set until they are shown
  * at the top of the terminal's output when its shell starts.
  */
-interface Live { session: TerminalSession; output: OutputBuffer; resume: boolean; pty?: TerminalProcess; cwdPending?: string; mirror?: TerminalMirror; restored?: Screen; banner?: boolean }
+interface Live { session: TerminalSession; output: OutputBuffer; resume: boolean; pty?: TerminalProcess; cwdPending?: string; mirror?: TerminalMirror; restored?: Screen; banner?: boolean; connecting?: AbortController; endedAt?: number }
 /** Pushed to attached clients over their lease (see entry.ts). */
-export type TerminalHostEvent = { type: 'info'; id: string; info: TerminalLiveInfo } | { type: 'input'; id: string; at: number } | { type: 'sessions' }
+/** `directory`: a terminal on a saved server reported a new folder; `previous` is the one it had (`~` or '' before the first report). */
+export type TerminalHostEvent = { type: 'info'; id: string; info: TerminalLiveInfo } | { type: 'input'; id: string; at: number } | { type: 'sessions' } | { type: 'ssh'; event: SshEvent }
+  | { type: 'directory'; id: string; hostId: string; directory: string; previous: string }
 export interface TerminalInspectOptions { mode: TerminalReadMode; lines: number; maxChars?: number; markerKey?: string }
 // `tabs` is optional: files from before split panes load as one pane per tab.
-interface Saved { version: 1; preferences: TerminalPreferences; activeId: string; sessions: Array<{ session: TerminalSession; output: string; resume: boolean }>; tabs?: TerminalTab[] }
+interface Saved { version: 1; preferences: TerminalPreferences; activeId: string; sessions: Array<{ session: TerminalSession; output: string; resume: boolean; task?: TerminalTask }>; tabs?: TerminalTab[] }
 const LIMIT = 1024 * 1024
 interface SavedScreens { version: 1; screens: Array<Screen & { id: string }> }
 /** Written once on exit, read and removed on the next start: 16 terminals of SCREEN_CHARS each, with room for JSON escaping. */
@@ -66,7 +75,9 @@ function readScreen(value: unknown): Screen | undefined {
   return text.trim() ? { text, savedAt: item.savedAt, ...(command ? { command } : {}) } : undefined
 }
 const missingOk = (error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error }
-const label: Record<ShellKind, string> = { powershell: 'PowerShell', cmd: 'CMD', wsl: 'WSL', opencode: 'OpenCode' }
+/** Between two terminals whose tasks continue at startup: each starts a shell profile and an agent. */
+const CONTINUE_EVERY = 500
+const label: Record<ShellKind, string> = { powershell: 'PowerShell', cmd: 'CMD', wsl: 'WSL', opencode: 'OpenCode', shell: 'Shell', ssh: 'SSH' }
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
 
 export class TerminalHost {
@@ -82,32 +93,37 @@ export class TerminalHost {
   private saving: Promise<void> = Promise.resolve()
   private saveTimer?: ReturnType<typeof setTimeout>
   private shells: TerminalState['shells'] = []
+  private installed: DiscoveredShell[] = []
+  /** Every SSH connection of the app lives here, beside the terminals that share it. */
+  readonly ssh: SshManager
+  // A newly found conversation also reaches the agent board through a session update.
+  private readonly tasks = new TerminalTasks(() => { this.scheduleSave(); this.emit({ type: 'sessions' }) }, (id, command) => {
+    try { this.write(id, command + '\r', 'user', command) } catch (error) { console.error('[Terminal host] Could not reopen the last task:', message(error)) }
+  })
   private listeners = new Set<(event: TerminalHostEvent) => void>()
   onEvent(listener: (event: TerminalHostEvent) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
   private emit(event: TerminalHostEvent) {
     for (const listener of this.listeners) { try { listener(event) } catch (error) { console.error('[Terminal host] Event listener failed:', message(error)) } }
   }
-  constructor(readonly home: string, private readonly helper: string, private readonly ptyModule: string) {}
+  constructor(readonly home: string, private readonly helper: string, private readonly ptyModule: string) {
+    this.ssh = new SshManager({ home: path.join(home, 'ssh'), emit: event => this.emit({ type: 'ssh', event }) })
+  }
   private file() { return path.join(this.home, 'sessions.json') }
   private screensFile() { return path.join(this.home, 'screens.json') }
   async initialize() {
     await mkdir(this.home, { recursive: true })
     await this.restoreSaved()
     await this.restoreScreens()
-    const system = process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows'
     const windows = process.platform === 'win32'
-    const wsl = path.join(system, 'System32', 'wsl.exe')
-    let wslAvailable = false
-    if (windows && existsSync(wsl)) {
-      wslAvailable = await new Promise<boolean>(resolve => execFile(wsl, ['--list', '--quiet'], { windowsHide: true, timeout: 8000, encoding: 'buffer' }, (error, output) => {
-        const text = output?.toString('utf16le').replace(/\0/g, '').trim()
-        resolve(!error && !!text)
-      }))
-    }
+    const distributions = windows ? await wslDistributions() : []
+    this.installed = windows ? discoverWindowsShells() : discoverUnixShells()
+    // Entries without a profile come first for each kind; callers that only know kinds use those.
     this.shells = [
       { kind: 'powershell', available: windows && !!findPowerShell(), reason: windows ? 'PowerShell is unavailable' : 'PowerShell requires Windows' },
       { kind: 'cmd', available: windows, reason: 'CMD requires Windows' },
-      { kind: 'wsl', available: wslAvailable, reason: 'Install WSL and a Linux distribution first' },
+      { kind: 'wsl', available: distributions.length > 0, reason: 'Install WSL and a Linux distribution first' },
+      ...(distributions.length > 1 ? distributions.map(name => ({ kind: 'wsl' as const, available: true, reason: '', profile: name, label: name })) : []),
+      ...this.installed.map(shell => ({ kind: 'shell' as const, available: true, reason: '', profile: shell.file, label: shell.label })),
       // Listed so the Terminal panel can route OpenCode to a Work tab; the host itself never starts it.
       { kind: 'opencode', available: false, reason: 'Install OpenCode v2 and authorize a folder first' },
     ]
@@ -145,7 +161,10 @@ export class TerminalHost {
         if (input.kind === 'opencode') { console.info('[Terminal host] Dropped legacy OpenCode tab ' + input.id + '; OpenCode now opens in Work tabs.'); continue }
         // A new host cannot restore a dead PTY's cursor, modes or alternate screen.
         const name = terminalName(item.session.name)
-        sessions.set(input.id, { session: { ...input, title: label[input.kind], ...(name ? { name } : {}), createdAt: item.session.createdAt, status: 'exited', error: '' }, output: emptyOutput(), resume: item.resume })
+        // Reconnecting to a server is the user's decision: it may ask for a password or a code.
+        const resume = item.resume && input.kind !== 'ssh'
+        sessions.set(input.id, { session: { ...input, title: label[input.kind], ...(name ? { name } : {}), createdAt: item.session.createdAt, status: 'exited', error: '' }, output: emptyOutput(), resume })
+        if (resume) this.tasks.load(input.id, input.directory, item.task)
       } catch (error) { console.error('[Terminal host] Skipped saved terminal #' + index + ':', message(error)) }
     }
     const { tabs, problems } = normalizeTabs([...sessions.keys()], saved.tabs)
@@ -176,21 +195,40 @@ export class TerminalHost {
   }
   async sync(context: TerminalContext) {
     if (!context || !Array.isArray(context.workspaces) || typeof context.executable !== 'string') throw new Error('Invalid terminal context')
+    if (context.sshHosts) this.ssh.setHosts(context.sshHosts)
     const openCode = !!context.executable && existsSync(context.executable) && context.workspaces.length > 0
     this.shells = this.shells.map(shell => shell.kind === 'opencode' ? { ...shell, available: openCode } : shell)
     if (!this.ready) {
       this.ready = true
       if (this.preferences.restoreOnStartup) await this.resumeTab(this.activeId)
+      if (this.preferences.resumeTasks) void this.continueTasks()
     }
     return this.state()
   }
+  /** The other tabs' tasks continue one after the other, without waiting for their tab to be opened. */
+  private async continueTasks() {
+    for (const id of this.tasks.waiting()) {
+      if (this.stopping) return
+      if (!this.sessions.get(id)?.resume || this.sessions.get(id)?.pty) continue
+      await this.begin(id)
+      await new Promise(resolve => setTimeout(resolve, CONTINUE_EVERY))
+    }
+  }
   state(): TerminalState {
-    return { defaultDirectory: os.homedir(), preferences: { ...this.preferences }, sessions: [...this.sessions.values()].map(live => ({ ...this.shown(live), ...(live.mirror ? { info: live.mirror.info() } : {}) })), activeId: this.activeId, shells: this.shells.map(shell => ({ ...shell })), tabs: this.tabs,
+    return { defaultDirectory: os.homedir(), preferences: { ...this.preferences }, sessions: [...this.sessions.values()].map(live => {
+      const conversation = this.tasks.conversation(live.session.id)
+      return { ...this.shown(live), ...(live.mirror ? { info: live.mirror.info() } : {}), ...(conversation ? { conversation } : {}) }
+    }), activeId: this.activeId, shells: this.shells.map(shell => ({ ...shell })), tabs: this.tabs,
       closed: this.closed.map(({ screen: _screen, ...item }) => ({ ...item })) }
   }
   /** The session as clients see it: with what it continues from before, which is never saved in sessions.json. */
   private shown(live: Live): TerminalSession {
-    return { ...live.session, ...(live.restored ? { previous: { savedAt: live.restored.savedAt, ...(live.restored.command ? { command: live.restored.command } : {}) } } : {}) }
+    return { ...live.session, title: this.title(live.session), ...(live.restored ? { previous: { savedAt: live.restored.savedAt, ...(live.restored.command ? { command: live.restored.command } : {}) } } : {}) }
+  }
+  private title(session: Pick<TerminalSession, 'kind' | 'profile'>): string {
+    if (session.kind === 'ssh') { try { return this.ssh.host(session.profile).name } catch { return label.ssh } }
+    if (session.kind === 'shell') return this.installed.find(shell => shell.file === session.profile)?.label || path.basename(session.profile || label.shell)
+    return session.kind === 'wsl' && session.profile ? session.profile : label[session.kind]
   }
   private live(id: string) {
     const live = this.sessions.get(terminalId(id))
@@ -202,6 +240,7 @@ export class TerminalHost {
     if (!live) return
     console.error('[Terminal host] Unable to start ' + id + ':', message(error))
     this.sessions.set(id, { ...live, resume: false, session: { ...live.session, status: 'error', error: error instanceof Error ? error.message : 'Unable to start terminal' } })
+    this.emit({ type: 'sessions' })
     this.scheduleSave()
   }
   async create(value: TerminalCreateInput) {
@@ -210,21 +249,24 @@ export class TerminalHost {
     // Reopening takes the closed terminal's shell, folder and name, and shows its last lines again.
     const closed = reopen ? this.closed.find(item => item.id === reopen) : undefined
     if (reopen && !closed) throw new Error('这个终端已无法重新打开。 / This closed terminal can no longer be reopened.')
-    const input = closed ? { ...requested, kind: closed.kind, directory: closed.directory } : requested
+    // The shell, server or distribution of a reopened terminal is its own, not the one the request names.
+    const { profile: _profile, ...unprofiled } = requested
+    const input = closed ? { ...unprofiled, kind: closed.kind, directory: closed.directory, ...(closed.profile ? { profile: closed.profile } : {}) } : requested
     if (input.kind === 'opencode') throw new Error('OpenCode 请在“工作”标签中打开。 / OpenCode opens in a Work tab.')
     if (this.sessions.size >= 16) throw new Error('At most 16 terminals can be open')
     if (this.sessions.has(input.id)) throw new Error('Terminal already exists')
     const target = split && tabOf(this.tabs, split.beside)
     if (split && !target) throw new Error('The pane to split was closed')
     if (target && panesOf(target.layout).length >= MAX_PANES) throw new Error('At most ' + MAX_PANES + ' panes fit in one tab')
-    const session: TerminalSession = { ...input, title: label[input.kind], ...(closed?.name ? { name: closed.name } : {}), status: 'starting', error: '', createdAt: Date.now() }
+    if (input.kind === 'ssh') this.ssh.host(input.profile)
+    const session: TerminalSession = { ...input, title: this.title(input), ...(closed?.name ? { name: closed.name } : {}), status: 'starting', error: '', createdAt: Date.now() }
     this.sessions.set(input.id, { session, output: emptyOutput(), resume: true, ...(closed?.screen ? { restored: closed.screen, banner: true } : {}) })
     if (closed) this.closed = this.closed.filter(item => item !== closed)
     // A new tab is identified by its first session's ID.
     this.tabs = split && target ? this.tabs.map(tab => tab === target ? { ...tab, layout: splitPane(tab.layout, split.beside, input.id, split.direction), focused: input.id } : tab)
       : [...this.tabs, { id: input.id, layout: { pane: input.id }, focused: input.id }]
     this.activeId = input.id
-    await this.start(input.id)
+    await this.begin(input.id)
     await this.save()
     return this.state()
   }
@@ -232,7 +274,12 @@ export class TerminalHost {
   private async resumeTab(id: string) {
     const tab = tabOf(this.tabs, id)
     if (!tab) return
-    await Promise.all(panesOf(tab.layout).filter(pane => this.sessions.get(pane)?.resume).map(pane => this.start(pane)))
+    await Promise.all(panesOf(tab.layout).filter(pane => this.sessions.get(pane)?.resume).map(pane => this.begin(pane)))
+  }
+  /** Signing in to a server can take minutes of the user's time, so callers do not wait for it. */
+  private begin(id: string): Promise<void> {
+    const started = this.start(id)
+    return this.sessions.get(id)?.session.kind === 'ssh' ? Promise.resolve() : started
   }
   private start(id: string): Promise<void> {
     const pending = this.starting.get(id)
@@ -250,6 +297,7 @@ export class TerminalHost {
     if (!current()) return
     const initial = this.live(id)
     if (initial.pty) return
+    if (initial.session.kind === 'ssh') { await this.startRemote(id, current); return }
     if (!this.shells.find(shell => shell.kind === initial.session.kind)?.available) throw new Error(this.shells.find(shell => shell.kind === initial.session.kind)?.reason || 'Terminal is unavailable')
     if (initial.session.kind === 'opencode') throw new Error('OpenCode opens in a Work tab')
     const directory = await realpath(initial.session.directory)
@@ -257,46 +305,46 @@ export class TerminalHost {
     if (!current()) return
     const preparing = this.live(id)
     this.sessions.set(id, { ...preparing, resume: true, session: { ...preparing.session, directory, status: 'starting', error: '' } })
-    const spawn = terminalSpawner(this.helper, this.ptyModule)
-    const system = process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows'
-    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key, value]) => value !== undefined && !key.startsWith('DAILYWORKMATE_TERMINAL_') && key !== 'ELECTRON_RUN_AS_NODE')), TERM: 'xterm-256color', COLORTERM: 'truecolor' } as Record<string, string>
-    let file: string, args: string[]
-    if (initial.session.kind === 'powershell') {
-      const powershell = findPowerShell()
-      if (!powershell) throw new Error('PowerShell is unavailable')
-      file = powershell.file
-      const prompt = "$global:DailyWorkMateOriginalPrompt=$function:prompt; function global:prompt { [Console]::Write([char]27+']133;A'+[char]7); $d=(Get-Location).Path; if($d -match '^[A-Za-z]:'){[Console]::Write([char]27+']7;'+([uri]$d).AbsoluteUri+[char]7)}; if($global:DailyWorkMateOriginalPrompt){& $global:DailyWorkMateOriginalPrompt}else{'PS '+$d+'> '} }"
-      args = ['-NoLogo', '-NoExit', '-EncodedCommand', Buffer.from(prompt, 'utf16le').toString('base64')]
-    } else if (initial.session.kind === 'cmd') {
-      file = path.join(system, 'System32', 'cmd.exe'); args = ['/D', '/Q']
-      env.PROMPT = '$E]133;A$E\\$E]7;file://localhost/$P$E\\$P$G'
-    } else {
-      file = path.join(system, 'System32', 'wsl.exe')
-      const unc = directory.match(/^\\\\wsl(?:\.localhost|\$)\\([^\\]+)(.*)$/i)
-      const distribution = unc ? ['--distribution', unc[1]] : []
-      const startingDirectory = unc ? unc[2].replace(/\\/g, '/') || '/' : directory
-      const rc = path.join(this.home, 'wsl-shell.bashrc')
-      await writeFile(rc, 'if [ -f "$HOME/.bashrc" ]; then . "$HOME/.bashrc"; fi\n_dailyworkmate_cwd() { local d="$PWD"; d=${d//%/%25}; d=${d//#/%23}; d=${d//\\?/%3F}; printf "\\033]133;A\\007\\033]7;file://%s%s\\007" "$WSL_DISTRO_NAME" "$d"; }\nPROMPT_COMMAND="_dailyworkmate_cwd${PROMPT_COMMAND:+; $PROMPT_COMMAND}"\n', { mode: 0o600 })
-      const linuxRc = await new Promise<string>((resolve, reject) => execFile(file, [...distribution, '--exec', 'wslpath', '-a', rc], { windowsHide: true, timeout: 10000 }, (error, stdout) => error ? reject(new Error('Unable to prepare WSL shell: ' + error.message)) : resolve(stdout.trim())))
-      args = [...distribution, '--cd', startingDirectory, '--exec', 'bash', '--rcfile', linuxRc, '-i']
-    }
+    await this.tasks.prepare(id, !!this.preferences.resumeTasks)
+    const launch = await localShellLaunch(initial.session, directory, this.home, this.installed)
     if (!current()) return
     const live = this.live(id)
-    const pty = spawn(file, args, { name: 'xterm-256color', cols: live.session.cols, rows: live.session.rows, cwd: directory, env, useConptyDll: process.platform === 'win32' })
+    this.attach(id, terminalSpawner(this.helper, this.ptyModule)(launch.file, launch.args, { name: 'xterm-256color', cols: live.session.cols, rows: live.session.rows, cwd: directory, env: launch.env, useConptyDll: process.platform === 'win32' }), launch.prompts)
+  }
+  private async startRemote(id: string, current: () => boolean) {
+    const initial = this.live(id), connecting = new AbortController()
+    this.sessions.set(id, { ...initial, resume: true, connecting, session: { ...initial.session, status: 'starting', error: '' } })
+    this.emit({ type: 'sessions' })
+    const { cols, rows, directory, profile } = initial.session
+    const shell = await this.ssh.shell(profile, { cols, rows, directory }, connecting.signal)
+    if (!current()) { await shell.process.close?.(); return }
+    const size = this.live(id).session
+    if (size.cols !== cols || size.rows !== rows) shell.process.resize(size.cols, size.rows)
+    this.attach(id, shell.process, shell.integrated)
+  }
+  private attach(id: string, pty: TerminalProcess, prompts: boolean) {
+    const live = this.live(id), remote = live.session.kind === 'ssh'
     live.mirror?.dispose()
-    const mirror = new TerminalMirror({ cols: live.session.cols, rows: live.session.rows, shellPrompts: true, onChange: info => this.emit({ type: 'info', id, info }) })
+    const mirror = new TerminalMirror({ cols: live.session.cols, rows: live.session.rows, shellPrompts: prompts, onChange: info => {
+      this.emit({ type: 'info', id, info })
+      const current = this.sessions.get(id)
+      // The remote side's agents are out of reach, and signing in again is the user's decision.
+      if (!remote && current?.pty === pty) this.tasks.update(id, current.session.directory, info)
+    } })
+    const { prompts: _previous, ...session } = live.session
     // Restored lines go to the display only, never to the mirror: old prompts and agent screens there are not activity.
     const output = live.banner && live.restored ? appendOutput(live.output, banner(live.restored), LIMIT) : live.output
-    this.sessions.set(id, { ...live, pty, mirror, output, banner: false, session: { ...live.session, status: 'running' } })
+    this.sessions.set(id, { ...live, pty, mirror, output, banner: false, connecting: undefined, endedAt: undefined, session: { ...session, status: 'running', ...(prompts ? {} : { prompts }) } })
     this.emit({ type: 'sessions' })
     pty.onData(data => this.receive(id, pty, data))
     pty.onExit(({ exitCode }) => {
       const current = this.sessions.get(id)
       if (current?.pty !== pty) return
-      this.sessions.set(id, { ...current, pty: undefined, resume: false, session: { ...current.session, status: exitCode ? 'error' : 'exited', error: exitCode ? 'Terminal exited (code ' + exitCode + ')' : '' } })
+      this.sessions.set(id, { ...current, resume: false, endedAt: Date.now(), session: { ...current.session, status: exitCode ? 'error' : 'exited', error: !exitCode ? '' : remote && exitCode === CONNECTION_LOST ? '与服务器的连接已断开。 / The connection to the server was lost.' : 'Terminal exited (code ' + exitCode + ')' } })
       current.mirror?.ended()
+      this.sessions.set(id, { ...this.sessions.get(id)!, pty: undefined })
       this.emit({ type: 'sessions' })
-      this.scheduleSave()
+      this.scheduleSave(); setTimeout(() => this.scheduleSave(), ENDED_AFTER).unref()
     })
     this.scheduleSave()
   }
@@ -316,6 +364,7 @@ export class TerminalHost {
         if (url.protocol === 'file:') {
           const decoded = decodeURIComponent(url.pathname)
           const distribution = match[1].match(/^file:\/\/([^/]+)/)?.[1]
+          if (live.session.kind === 'ssh') { if (decoded.startsWith('/') && !/[\0-\x1f]/.test(decoded)) directory = decoded; continue }
           const candidate = live.session.kind === 'wsl' && distribution ? '\\\\wsl.localhost\\' + distribution + decoded.replace(/\//g, '\\') : decoded.replace(/^\/([A-Za-z]:)/, '$1')
           if (!/[\0-\x1f]/.test(candidate) && path.isAbsolute(candidate)) directory = path.normalize(candidate)
         }
@@ -326,7 +375,10 @@ export class TerminalHost {
     this.sessions.set(id, { ...live, output: appendOutput(live.output, data, LIMIT), cwdPending: pending.slice(-4096), session: moved ? { ...live.session, directory } : live.session })
     // Output is never saved; only a directory change alters sessions.json. It also renames the tab (its folder), which
     // the terminal supervisor shows in the assistant chat.
-    if (moved) { this.scheduleSave(); this.emit({ type: 'sessions' }) }
+    if (moved) {
+      this.scheduleSave(); this.emit({ type: 'sessions' })
+      if (live.session.kind === 'ssh' && live.session.profile) this.emit({ type: 'directory', id, hostId: live.session.profile, directory, previous: live.session.directory })
+    }
   }
   poll(id: string, cursor: number): TerminalOutput {
     const live = this.live(id)
@@ -341,6 +393,7 @@ export class TerminalHost {
     if (source !== 'user' && source !== 'brain') throw new Error('Invalid terminal input source')
     if (command !== undefined && (typeof command !== 'string' || command.length > 65536)) throw new Error('Invalid terminal command')
     if (live.session.status !== 'running') throw new Error('Reconnect this terminal before typing')
+    if (isUserInput(data)) this.tasks.typed(id)
     live.mirror?.input(data, source, command)
     live.pty?.write(data)
     // Any command run here (the offered one included) withdraws the offer to run the old one again.
@@ -398,17 +451,20 @@ export class TerminalHost {
   private async stop(id: string) {
     this.starting.delete(id)
     const live = this.live(id)
-    this.sessions.set(id, { ...live, pty: undefined, session: { ...live.session, status: 'exited' } })
+    live.connecting?.abort()
+    this.sessions.set(id, { ...live, pty: undefined, connecting: undefined, session: { ...live.session, status: 'exited' } })
     try { await closeTerminalProcess(live.pty) }
     catch (error) { this.sessions.set(id, live); throw error }
   }
   /** Stops every shell in parallel; `resume` stays set so the next start can restore these tabs. */
   private async stopAll() {
     this.stopping = true
-    this.starting.clear()
+    this.starting.clear(); this.tasks.dispose()
+    for (const live of this.sessions.values()) live.connecting?.abort()
     const running = [...this.sessions.values()].filter(live => live.pty)
     for (const live of running) this.sessions.set(live.session.id, { ...live, pty: undefined, session: { ...live.session, status: 'exited' } })
     await closeTerminalProcesses(running.map(live => live.pty))
+    await this.ssh.dispose()
   }
   async close(id: string) {
     const closing = this.live(id)
@@ -418,10 +474,10 @@ export class TerminalHost {
     const screen = await this.capture(closing).catch(error => { console.error('[Terminal host] Could not keep the lines of a closed terminal:', message(error)); return undefined })
     await this.stop(id)
     const { session } = closing
-    this.closed = [{ id, kind: session.kind, directory: session.directory, ...(session.name ? { name: session.name } : {}), closedAt: Date.now(),
+    this.closed = [{ id, kind: session.kind, directory: session.directory, ...(session.profile ? { profile: session.profile } : {}), ...(session.name ? { name: session.name } : {}), closedAt: Date.now(),
       ...(screen?.command ? { command: screen.command } : {}), ...(screen ? { screen } : {}) }, ...this.closed.filter(item => item.id !== id)].slice(0, MAX_CLOSED_TERMINALS)
     this.sessions.get(id)?.mirror?.dispose()
-    this.sessions.delete(id)
+    this.sessions.delete(id); this.tasks.forget(id)
     this.emit({ type: 'sessions' })
     // The sibling takes over the closed pane's area and focus; the last pane closes its tab.
     const owner = tabOf(this.tabs, id)
@@ -436,10 +492,11 @@ export class TerminalHost {
   }
   async restart(id: string) {
     await this.stop(id)
+    this.tasks.forget(id)
     const live = this.live(id)
     live.mirror?.dispose()
     this.sessions.set(id, { ...live, output: emptyOutput(), cwdPending: '', resume: true, mirror: undefined, restored: undefined, banner: false })
-    await this.start(id)
+    await this.begin(id)
     await this.save(); return this.state()
   }
   async setPreferences(value: TerminalPreferences) { this.preferences = validateTerminalPreferences(value); await this.save(); return this.state() }
@@ -494,7 +551,11 @@ export class TerminalHost {
   async save() {
     clearTimeout(this.saveTimer); this.saveTimer = undefined
     const saved: Saved = { version: 1, preferences: { ...this.preferences }, activeId: this.activeId,
-      sessions: [...this.sessions.values()].map(live => ({ session: { ...live.session }, output: '', resume: live.resume })), tabs: this.tabs }
+      sessions: [...this.sessions.values()].map(live => {
+        const task = this.tasks.saved(live.session.id)
+        // Shells that ended just now may have been ended by the computer shutting down (see ENDED_AFTER).
+        return { session: { ...live.session }, output: '', resume: live.resume || (live.endedAt !== undefined && live.session.kind !== 'ssh' && Date.now() - live.endedAt < ENDED_AFTER), ...(task ? { task } : {}) }
+      }), tabs: this.tabs }
     const operation = this.saving.then(async () => {
       const temporary = this.file() + '.' + randomUUID() + '.tmp'
       await writeFile(temporary, JSON.stringify(saved), { mode: 0o600 }); await rename(temporary, this.file())

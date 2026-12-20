@@ -15,7 +15,7 @@ let module, upstream
 before(async () => {
   await mkdir(path.dirname(output), { recursive: true })
   await build({
-    stdin: { contents: `export { executeInternalInference } from './src/main/inference/service.ts'; export { kiloFreeModels } from './src/main/inference/kiloModels.ts'; export { proxyStatusManager } from './src/main/proxy/status.ts'; export { setup, state } from './src/main/store/store'`, resolveDir: process.cwd() },
+    stdin: { contents: `export { executeInternalInference } from './src/main/inference/service.ts'; export { kiloFreeModels } from './src/main/inference/kiloModels.ts'; export { proxyStatusManager } from './src/main/proxy/status.ts'; export { modelsDevCatalog } from './src/main/catalog/modelsDev.ts'; export { setup, state } from './src/main/store/store'`, resolveDir: process.cwd() },
     outfile: output, bundle: true, platform: 'node', format: 'esm', packages: 'external',
     plugins: [{ name: 'isolate-storage-only', setup(builder) {
       builder.onResolve({ filter: /(?:^electron$|\/store\/store(?:\.ts)?$)/ }, args => ({ path: args.path === 'electron' ? 'electron' : 'store', namespace: 'qa' }))
@@ -63,6 +63,8 @@ before(async () => {
     throw Object.assign(new Error('listen EACCES: permission denied 127.0.0.1:11434'), {code:'EACCES'})
   }
   module = await import(pathToFileURL(output))
+  // Listing models refreshes the models.dev catalogue in the background; tests stay offline.
+  test.mock.method(module.modelsDevCatalog, 'refresh', async () => ({ updatedAt: Date.now(), stale: false }))
   module.setup(`http://127.0.0.1:${upstream.address().port}`)
 })
 after(async () => {

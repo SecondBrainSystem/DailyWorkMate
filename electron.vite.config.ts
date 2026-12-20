@@ -2,6 +2,22 @@ import { resolve } from 'path'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 
+/**
+ * ssh2 loads two optional native modules inside try/catch. They are not shipped, and the bundler cannot keep
+ * them optional, so their `require` becomes null here: ssh2 then uses Node's own crypto.
+ */
+const ssh2WithoutNativeCode = {
+  name: 'ssh2-without-native-code',
+  enforce: 'pre' as const,
+  transform(code: string, id: string) {
+    const native = /[\\/]ssh2[\\/]lib[\\/]protocol[\\/](constants|crypto)\.js$/.exec(id)
+    if (!native) return undefined
+    const call = native[1] === 'crypto' ? "require('./crypto/build/Release/sshcrypto.node')" : "require('cpu-features')"
+    if (!code.includes(call)) throw new Error('ssh2 no longer loads ' + call + '; update electron.vite.config.ts')
+    return { code: code.replace(call, 'null'), map: null }
+  }
+}
+
 export default defineConfig({
   main: {
     resolve: {
@@ -11,6 +27,7 @@ export default defineConfig({
       }
     },
     plugins: [
+      ssh2WithoutNativeCode,
       externalizeDepsPlugin({
         exclude: [
           'axios',
@@ -21,6 +38,7 @@ export default defineConfig({
           'eventsource-parser',
           'js-sha3',
           'mime-types',
+          'ssh2',
           'zstd-codec',
           'electron-store',
           'unified',

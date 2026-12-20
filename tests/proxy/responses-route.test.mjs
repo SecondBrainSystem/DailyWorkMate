@@ -31,6 +31,9 @@ function upstreamBody(mode) {
       + choice({ tool_calls: [{ index: 1, id: 'call_test', type: 'function', function: { name: 'shell', arguments: '{"command":["npm","test"]}' } }] })
       + choice({}, 'tool_calls') + usage + 'data: [DONE]\n\n'
   }
+  if (mode === 'burst') {
+    return Array.from({ length: 5000 }, (_value, index) => choice({ content: String(index).padStart(20, '0') })).join('') + choice({}, 'stop') + usage + 'data: [DONE]\n\n'
+  }
   if (mode === 'broken') return choice({ role: 'assistant', content: 'partial' }) + frame({ error: { message: 'upstream exploded', code: 'overloaded' } })
   return choice({ role: 'assistant', content: '回答 OK' }) + choice({}, 'stop') + usage + 'data: [DONE]\n\n'
 }
@@ -79,6 +82,14 @@ test('authentication and API key checks match /v1/chat/completions', async () =>
     method: 'POST', headers: { 'X-API-Key': proxy.key, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: model.id, input: 'hi' }),
   })
   assert.equal(viaHeader.status, 200); await viaHeader.text()
+})
+
+test('a long reply delivered in one burst is streamed to its completed event', async () => {
+  mode = 'burst'
+  const list = events(await (await post({ model: model.id, input: 'hi', stream: true })).text())
+  assert.equal(list.at(-1).type, 'response.completed')
+  assert.equal(list.filter(event => event.type === 'response.output_text.delta').map(event => event.delta).join('').length, 100_000)
+  assert.deepEqual([list.at(-1).response.usage.input_tokens, list.at(-1).response.usage.output_tokens], [11, 4])
 })
 
 test('a WebSocket upgrade is answered 426 so the client falls back to HTTP', async () => {

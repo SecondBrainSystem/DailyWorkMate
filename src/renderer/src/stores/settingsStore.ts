@@ -46,32 +46,68 @@ interface SettingsState {
 
 export const SETTINGS_STORAGE_KEY = 'dailyworkmate-settings'
 const THEMES: readonly Theme[] = ['light', 'dark', 'system']
+const LANGUAGES: readonly Language[] = ['zh-CN', 'en-US']
 
-/** Reads the theme from a persisted settings snapshot; anything malformed is ignored. */
-export function themeFromPersistedSettings(raw: string | null): Theme | undefined {
-  if (!raw) return undefined
+/** Reads the theme and language from a persisted settings snapshot; anything malformed is ignored. */
+function displayFromPersistedSettings(raw: string | null): { theme?: Theme; language?: Language } {
+  if (!raw) return {}
   try {
-    const theme = (JSON.parse(raw) as { state?: { theme?: unknown } } | null)?.state?.theme
-    return THEMES.includes(theme as Theme) ? theme as Theme : undefined
+    const state = (JSON.parse(raw) as { state?: { theme?: unknown; language?: unknown } } | null)?.state
+    return {
+      theme: THEMES.includes(state?.theme as Theme) ? state?.theme as Theme : undefined,
+      language: LANGUAGES.includes(state?.language as Language) ? state?.language as Language : undefined,
+    }
   } catch (error) {
     console.warn('[Settings] Ignoring unreadable settings from another window:', error instanceof Error ? error.name : 'invalid data')
-    return undefined
+    return {}
   }
 }
 
+export function themeFromPersistedSettings(raw: string | null): Theme | undefined {
+  return displayFromPersistedSettings(raw).theme
+}
+
 /**
- * The tray and main windows share localStorage but each holds its own store, so a theme picked
- * in one window must be adopted by the other when its storage event arrives. Only the theme is
- * taken: a full rehydrate would reset the in-memory config.
+ * The tray and main windows share localStorage but each holds its own store, so a theme or
+ * language picked in one window must be adopted by the other when its storage event arrives.
+ * Nothing else is taken: a full rehydrate would reset the in-memory config.
  */
 export function syncThemeAcrossWindows(target: Pick<Window, 'addEventListener' | 'removeEventListener'> = window): () => void {
   const changed = (event: StorageEvent) => {
-    if (event.key !== SETTINGS_STORAGE_KEY) return
-    const theme = themeFromPersistedSettings(event.newValue)
-    if (theme && theme !== useSettingsStore.getState().theme) useSettingsStore.setState({ theme })
+    if (event.key !== SETTINGS_STORAGE_KEY || !event.newValue) return
+    const { theme, language } = displayFromPersistedSettings(event.newValue)
+    const current = useSettingsStore.getState()
+    const newTheme = theme && theme !== current.theme ? { theme } : {}
+    const newLanguage = language && language !== current.language ? { language } : {}
+    const updates = { ...newTheme, ...newLanguage }
+    if (Object.keys(updates).length === 0) return
+    useSettingsStore.setState(updates)
+    // setState also stored this window's older sidebar and font settings; put back what the other window wrote.
+    event.storageArea?.setItem(SETTINGS_STORAGE_KEY, event.newValue)
+    if (newLanguage.language) void i18n.changeLanguage(newLanguage.language)
   }
   target.addEventListener('storage', changed)
   return () => target.removeEventListener('storage', changed)
+}
+
+/**
+ * The theme lives in localStorage; main keeps a copy for title bars, native dialogs and the first
+ * window colour. Queued behind other config writes and read when its turn comes, so quick
+ * toggles end on the last choice. Never rejects: the page itself does not depend on it.
+ */
+export function syncThemeToMain(): Promise<void> {
+  const result = configWrites.then(async () => {
+    const api = window.electronAPI?.config
+    if (!api?.get || !api.update) return
+    try {
+      const { theme } = useSettingsStore.getState()
+      if ((await api.get()).theme !== theme) await api.update({ theme })
+    } catch (error) {
+      console.warn('[Settings] Could not pass the theme to the main process:', error instanceof Error ? error.message : String(error))
+    }
+  })
+  configWrites = result
+  return result
 }
 
 export const useSettingsStore = create<SettingsState>()(
@@ -125,6 +161,8 @@ export const useSettingsStore = create<SettingsState>()(
               throw new Error(i18n.t('common.saveFailed'))
             }
             get().setConfig(await window.electronAPI.config.get())
+            // An imported backup carries a theme; the one shown here is the authority, so take it over.
+            if (updates.theme) set({ theme: updates.theme })
             return true
           } catch (error) {
             console.error('Failed to update config:', error)

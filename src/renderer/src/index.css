@@ -5,7 +5,7 @@
 @tailwind utilities;
 
 .section-layout { display: flex; flex-direction: column; gap: 1.25rem; min-width: 0; }
-.section-navigation { display: flex; gap: 0.25rem; overflow-x: auto; padding: 0.25rem; border-bottom: 1px solid var(--glass-border); scrollbar-width: thin; }
+.section-navigation { display: flex; gap: 0.25rem; overflow-x: auto; padding: 0.25rem; border-bottom: 1px solid var(--glass-border); }
 .section-navigation-link { display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem; flex-shrink: 0; padding: 0.6rem 0.9rem; border-radius: 8px; color: var(--text-muted); font-size: 0.8rem; transition: background 150ms, color 150ms; }
 .section-navigation-link svg { width: 1rem; height: 1rem; }
 .section-navigation-link:hover { color: var(--text-primary); background: var(--bg-tertiary); }
@@ -76,16 +76,16 @@ html[data-theme="light"] {
   --text-primary: #15161d;
   --text-secondary: #3a3d4a;
   --text-muted: #5f6373;
-  --text-dim: #9599a8;
+  --text-dim: #696d7d;
 
-  /* Status */
-  --success: #11a26c;
-  --error: #e5484d;
-  --warning: #d1870a;
+  /* Status: at least 4.5:1 as small text on white, on grey badges and on their own 10% tint. */
+  --success: #0a7a50;
+  --error: #c62f36;
+  --warning: #8f5a00;
   /* Space-separated channels: Tailwind emits rgb(var(--x-rgb) / alpha), which rejects commas. */
-  --success-rgb: 17 162 108;
-  --warning-rgb: 209 135 10;
-  --error-rgb: 229 72 77;
+  --success-rgb: 10 122 80;
+  --warning-rgb: 143 90 0;
+  --error-rgb: 198 47 54;
   --accent-success: var(--success);
   --accent-error: var(--error);
 
@@ -117,7 +117,7 @@ html[data-theme="light"] {
   --muted-foreground: 229 8% 41%;
   --accent: 244 80% 96.5%;
   --accent-foreground: 244 55% 42%;
-  --destructive: 358 75% 59%;
+  --destructive: 358 64% 48%;
   --destructive-foreground: 0 0% 100%;
   --border: 228 14% 89.5%;
   --input: 228 13% 86%;
@@ -153,7 +153,7 @@ html[data-theme="dark"] {
   --text-primary: #ececf1;
   --text-secondary: #c5c7d1;
   --text-muted: #9c9fad;
-  --text-dim: #646776;
+  --text-dim: #868a9c;
 
   --success: #3ecf8e;
   --error: #f2555a;
@@ -178,7 +178,7 @@ html[data-theme="dark"] {
   --card-foreground: 240 12% 93%;
   --popover: 231 13% 10.5%;
   --popover-foreground: 240 12% 93%;
-  --primary: 246 85% 67%;
+  --primary: 246 80% 65%;
   --primary-foreground: 0 0% 100%;
   --secondary: 231 12% 15%;
   --secondary-foreground: 240 12% 93%;
@@ -186,7 +186,7 @@ html[data-theme="dark"] {
   --muted-foreground: 232 8% 65%;
   --accent: 246 40% 17%;
   --accent-foreground: 246 100% 86%;
-  --destructive: 358 72% 56%;
+  --destructive: 358 66% 52%;
   --destructive-foreground: 0 0% 100%;
   --border: 231 11% 17%;
   --input: 231 11% 21%;
@@ -198,6 +198,15 @@ html[data-theme="dark"] {
   * {
     @apply border-border;
   }
+}
+
+/* In dark mode the fill behind white text is too dark to be read as text itself, so text takes the lighter shade. */
+html[data-theme="dark"] .text-primary {
+  color: var(--accent-primary);
+}
+
+html[data-theme="dark"] :is(.text-destructive, .hover\:text-destructive:hover, .focus\:text-destructive:focus) {
+  color: var(--error);
 }
 
 html {
@@ -350,7 +359,6 @@ body {
   overflow-x: hidden;
   overflow-y: auto;
   padding: 0.25rem 0.625rem 0.75rem;
-  scrollbar-width: thin;
 }
 
 .sidebar-section + .sidebar-section {
@@ -783,7 +791,7 @@ body {
 /* Page header                                                         */
 /* ------------------------------------------------------------------ */
 
-/* One compact row: small icon, title, muted one-line description, actions on the right. */
+/* One compact row: small icon and title, actions on the right; the actions wrap only when they really do not fit. */
 .page-header {
   display: flex;
   flex-wrap: wrap;
@@ -795,7 +803,7 @@ body {
 
 .page-header-main {
   display: flex;
-  flex: 1 1 18rem;
+  flex: 1 1 auto;
   align-items: center;
   gap: 0.625rem;
   min-width: 0;
@@ -933,7 +941,7 @@ body {
 }
 
 /* Radix states: tailwindcss-animate is not installed, so give overlays a gentle entrance here. */
-[data-state="open"].animate-in {
+.animate-in:is([data-state="open"], [data-state="delayed-open"]) {
   animation: ui-fade-in 0.16s ease-out;
 }
 
@@ -957,7 +965,7 @@ body {
 
 @media (prefers-reduced-motion: reduce) {
   .app-page,
-  [data-state="open"].animate-in,
+  .animate-in:is([data-state="open"], [data-state="delayed-open"]),
   [role="menu"][data-state="open"],
   [role="listbox"][data-state="open"],
   .proxy-toggle-active .proxy-pill-dot::after {

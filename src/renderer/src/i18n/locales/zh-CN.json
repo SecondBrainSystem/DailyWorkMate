@@ -56,7 +56,11 @@
     "peak": "期间最高消耗",
     "logsFailed": "近期请求暂时无法刷新。",
     "viewLogs": "查看请求日志",
-    "dataNote": "仅包含本应用记录的用量，按请求中的模型名称归类。部分上游不返回 Token 数据；这里的统计不代表账户额度或账单金额。"
+    "dataNote": "仅包含本应用记录的用量，按请求中的模型名称归类。部分上游不返回 Token 数据；这里的统计不代表账户额度或账单金额。",
+    "tokenMonitor": "Token 用量",
+    "tokenUnit": "Token",
+    "failed_one": "{{count}} 次失败",
+    "active_one": "活跃 {{count}} 天"
   },
   "freeModels": {
     "configured": "已配置模型",
@@ -69,7 +73,11 @@
     "pinned": "把今天放在眼前",
     "refresh": "刷新每日待办",
     "progress": "已完成 {{done}} / {{total}}",
-    "status": { "todo": "待办", "doing": "进行中", "done": "已完成" },
+    "status": {
+      "todo": "待办",
+      "doing": "进行中",
+      "done": "已完成"
+    },
     "taskStatus": "任务状态：{{task}}",
     "statusSummary": "任务状态统计",
     "source": "便签来源",
@@ -137,7 +145,12 @@
   "shortcuts": {
     "title": "快捷键",
     "description": "在 macOS 上 Ctrl 换成 ⌘、Alt 换成 ⌥。终端里 Ctrl+N 和 Ctrl+H 留给终端使用。",
-    "group": { "global": "全局", "assistant": "助手", "chat": "对话（助手聊天与 AI 对话）", "terminal": "终端" },
+    "group": {
+      "global": "全局",
+      "assistant": "助手",
+      "chat": "对话（助手聊天与 AI 对话）",
+      "terminal": "终端"
+    },
     "action": {
       "help": "打开快捷键列表",
       "settings": "打开设置",
@@ -314,7 +327,13 @@
     "collapseTasks": "收起任务栏",
     "showTasks": "展开任务栏",
     "translationTarget": "翻译目标语言",
-    "translationAuto": "自动（中文 ↔ 英文）"
+    "translationAuto": "自动（中文 ↔ 英文）",
+    "editResendConfirm": "编辑这条消息并重发？",
+    "editResendEffect": "它后面的 {{count}} 条消息会从对话中移除，无法恢复。",
+    "editResendEffect_one": "它后面的 {{count}} 条消息会从对话中移除，无法恢复。",
+    "replyRunningTitle": "回复还没写完",
+    "replyRunningEffect": "离开会停止生成，已写出的部分会保留在对话里。",
+    "stopAndLeave": "停止并离开"
   },
   "modelFeatures": {
     "vision": "Vision 图片理解",
@@ -375,7 +394,8 @@
     "hoursAgo": "{{count}}小时前",
     "daysAgo": "{{count}}天前",
     "todayVsYesterday": "今日较昨日",
-    "allTime": "累计统计（全部时间）"
+    "allTime": "累计统计（全部时间）",
+    "tokenModelCount_one": "{{count}} 个模型有 Token 记录"
   },
   "providers": {
     "health": {
@@ -672,8 +692,13 @@
         "chatAddress": "Chat 地址",
         "chatAddressHint": "要换 Chat 地址，请用新地址重新添加。",
         "saved": "已保存 {{name}} 的设置"
-      }
-    }
+      },
+      "modelCount_one": "可用 {{count}} 个模型。"
+    },
+    "deleteProviderConfirm": "删除供应商“{{name}}”？",
+    "deleteProviderEffect": "它的 {{count}} 个账户及保存的登录信息或密钥会一并删除，无法恢复。",
+    "deleteProviderEffect_one": "它的 {{count}} 个账户及保存的登录信息或密钥会一并删除，无法恢复。",
+    "deleteProviderEffect_zero": "此操作无法撤销。"
   },
   "loginGuide": {
     "getToken": "获取 {{provider}} 凭证",
@@ -1059,7 +1084,8 @@
     "keyDeleted": "API Key 已删除",
     "hideKey": "隐藏密钥",
     "showKey": "显示密钥",
-    "neverUsed": "尚未使用"
+    "neverUsed": "尚未使用",
+    "totalKeys_one": "共 {{count}} 个 API Key"
   },
   "logs": {
     "searchPlaceholder": "搜索模型、账户、错误或请求 ID",
@@ -1330,7 +1356,9 @@
     "gpuCompositing": "GPU 加速合成",
     "gpuCompositingHelp": "默认开启，让 GPU 承担界面合成，减少 CPU 负担。仅在显卡驱动导致黑屏或显示异常时尝试关闭，重启应用后生效。",
     "restartToApply": "重启后生效。",
-    "restartNow": "立即重启"
+    "restartNow": "立即重启",
+    "importConfirm": "用“{{name}}”里的设置替换当前设置？",
+    "importConfirmEffect": "文件中包含的界面、代理服务、路由、模型映射和日志等设置会覆盖现有设置，无法撤销；如需保留，请先导出当前配置。账户、密钥和聊天记录不受影响。"
   },
   "common": {
     "export": "导出",
@@ -1347,6 +1375,7 @@
     "loading": "加载中...",
     "noData": "暂无数据",
     "search": "搜索",
+    "other": "其他",
     "filter": "筛选",
     "refresh": "刷新",
     "copy": "复制",
@@ -1463,7 +1492,8 @@
     "copySuccess": "复制成功",
     "copySuccessDesc": "已复制 {{count}} 个模型名称到剪贴板",
     "pageInfo": "第 {{current}} / {{total}} 页",
-    "loading": "加载中..."
+    "loading": "加载中...",
+    "totalModels_one": "共 {{count}} 个模型"
   },
   "routingGroups": {
     "pendingTitle": "加入路由组：",
@@ -1812,7 +1842,8 @@
       "title": "这个节点不是真实的模型服务。",
       "body": "它模仿 Ollama 接口并返回固定话术（例如“I can't make that tool call…”），所以任何客户端都无法用它调用工具或得到真实回答。你的提问内容也会被发给这个未知服务器，建议停用并删除。",
       "disable": "停用此节点"
-    }
+    },
+    "modelCount_one": "{{count}} 个模型"
   },
   "session": {
     "title": "会话管理",
@@ -1997,7 +2028,7 @@
     "folderAccessHint": "授权助手可以读取或编辑的文件夹。工作会话打开时选择其中一个，权限修改会立即用到对应会话。",
     "newWorkSession": "新会话",
     "newWorkSessionTitle": "新建工作会话",
-    "newWorkSessionHint": "会话固定在所选文件夹中运行；要换文件夹，请再开一个会话。",
+    "newWorkSessionHint": "会话在所选文件夹中运行。Claude Code、Codex 和总指挥会话之后可以更换文件夹；OpenCode 和内置代理要换文件夹，请再开一个会话。",
     "closeWorkSession": "关闭会话",
     "workSessionLimit": "最多同时打开 8 个工作会话，请先关闭一个。",
     "openFolders": "设置文件夹权限",
@@ -2143,7 +2174,50 @@
         "resume": "继续会话",
         "lastUsed": "上次使用：{{time}}",
         "tab": "未连接，打开后点“继续会话”"
-      }
+      },
+      "closeCommanderConfirm": "关闭总指挥会话会结束总指挥和它启动的所有代理，包括代理的终端和进程。继续？",
+      "commandTab": "计划任务：总指挥规划工作，把任务派给其他智能体",
+      "closeCommandTab": "关闭标签；指挥任务继续运行，可在“最近会话”里再打开",
+      "closeTab": "关闭标签",
+      "runs": "指挥任务",
+      "openRun": "打开",
+      "kind": "会话类型",
+      "kindDirect": "直接对话",
+      "kindDirectNote": "你和一个智能体在一个文件夹里工作。",
+      "kindCommand": "计划任务",
+      "kindCommandNote": "一个目标：总指挥规划，你批准，智能体执行。",
+      "kindCommandHint": "在新标签里填写目标、项目和智能体。",
+      "kindCommandBody": "总指挥把目标拆成多个项目的任务，等你批准。之后 Claude Code 和 Codex 在本地文件夹的终端里工作，你可以看着、也可以直接在终端里回答或插手；每一轮结束后自动向总指挥汇报。关闭标签不会停止指挥任务。",
+      "openCommand": "打开计划任务",
+      "kindCommander": "总指挥",
+      "kindCommanderNote": "在 Claude Code 或 Codex 里调用其他代理和模型。",
+      "kindCommanderHint": "总指挥（Claude Code 或 Codex）在这个文件夹里打开。它可以在对话里启动下面的执行代理（后台或可见终端），代理的报告会自动交回给它。",
+      "commanderEngine": "用它自己的账号时，使用它自己的登录和设置，模型留空即用它的默认模型；也可以用本软件的模型（包括免费模型），或全局本地模型。",
+      "commanderModel": "总指挥模型",
+      "commanderLead": "总指挥",
+      "serverFolders": "服务器上的文件夹",
+      "serverFolderNote": "服务器上的文件夹用 Claude Code 或内置代理打开：它们在本机运行，通过本应用的工具经 SSH 读写这个文件夹、运行命令。读取不需确认；修改文件和运行命令会先问你。",
+      "serverCommander": "总指挥只在本机文件夹里工作；服务器上的文件夹请用“直接对话”或“计划任务”。",
+      "commanderAgents": "可调用的执行代理",
+      "commanderAgentsHint": "总指挥用工具读取这份名单；不清楚该让谁做时会先问你。执行代理只能在本会话的文件夹里工作，只有本会话能运行命令的地方才能改文件。",
+      "openCommander": "打开总指挥",
+      "appModels": "本软件的模型",
+      "programAccount": "账号与模型",
+      "builtinNote": "内置代理在本应用里运行，用本应用的文件工具读写这个文件夹；可以用本软件的任何模型（包括 OpenCode 和 Kilo 免费模型），或全局本地模型。每条命令都先问你。",
+      "agentStop": "停止",
+      "agentEmpty": "给内置代理发一条消息，开始工作。",
+      "agentApproval": "内置代理想运行这条命令",
+      "agentAllow": "允许运行",
+      "agentDeny": "拒绝",
+      "agentMessage": "给内置代理发消息（Enter 发送，Shift+Enter 换行）",
+      "agentBusy": "内置代理正在工作，等这一轮结束后再发……",
+      "move": "更换",
+      "moveTitle": "更换工作文件夹",
+      "moveHint": "{{name}}会在新的文件夹里重新启动，并接着原来的对话。",
+      "moveHintCodex": "{{name}}会在新的文件夹里重新启动，开始新的对话（Codex 的对话带不过去）。",
+      "moveHintAgents": "正在运行的执行代理会在原来的文件夹里做完这一轮；之后总指挥只能在新的文件夹里派活。",
+      "moveApply": "更换并重启",
+      "moveBusy": "{{name}}正在工作，更换文件夹会中断它这一轮。继续？"
     },
     "hints": {
       "freeModelGuidance": "免费模型使用提示",
@@ -2258,6 +2332,20 @@
         "exit": "退出专注",
         "enter": "专注模式"
       }
+    },
+    "remoteFolder": {
+      "title": "添加服务器上的文件夹",
+      "hint": "通过 SSH 访问。可以浏览文件、打开终端，也可以在“指挥”里交给代理处理。",
+      "noHosts": "还没有保存的服务器，先添加一台。",
+      "noFolders": "这里没有子文件夹。",
+      "connecting": "正在连接 {{name}}…",
+      "name": "显示名称（可选）",
+      "access": "权限",
+      "add": "添加此文件夹",
+      "addButton": "添加服务器文件夹",
+      "badge": "服务器上的文件夹",
+      "serverGone": "服务器已删除",
+      "terminal": "SSH 终端"
     }
   },
   "folderDrop": {
@@ -2313,7 +2401,7 @@
     "reject": "拒绝"
   },
   "terminal": {
-    "copyHint": "选中文字后按 Ctrl+C / ⌘C，或右键复制，也支持 Ctrl+Shift+C。程序接管鼠标时，按住 Shift 拖动选择。没有选区时 Ctrl+C 仍用于中断。",
+    "copyHint": "选中文字后按 Ctrl+C / ⌘C，或右键复制，也支持 Ctrl+Shift+C。程序接管鼠标时，按住 Shift 拖动选择。没有选区时 Ctrl+C 仍用于中断。按住 Ctrl 单击可打开链接。",
     "work": {
       "label": "{{engine}} 工作终端",
       "accessChanged": "文件夹权限已改变，原终端已停止。重新启动可使用新权限，先前任务不会自动继续。",
@@ -2380,6 +2468,7 @@
       "resizeColumn": "调整上下窗格高度"
     },
     "split": {
+      "serverGone": "这台服务器已从列表中删除",
       "none": "没有可拆分的终端",
       "tooMany": "最多同时打开 16 个终端",
       "maxPanes": "每个标签最多 {{max}} 个窗格",
@@ -2402,7 +2491,9 @@
       "scrollbackLines_one": "{{value}} 行",
       "scrollbackLines_other": "{{value}} 行",
       "scrollbackHint": "行数越多越占内存。Claude Code、Codex 等程序接管鼠标时，按住 Shift 滚动查看历史。",
-      "quitHint": "退出软件会停止普通终端和工作任务；检测到 psmux 会话时会询问是否关闭。"
+      "quitHint": "退出软件会停止普通终端和工作任务；检测到 psmux 会话时会询问是否关闭。",
+      "resume": "启动时直接继续上次的任务",
+      "resumeHint": "退出时还开着的 Claude Code、Codex 会重新打开原来的对话，psmux 会重新接入。不会自动发送消息，普通命令也不会重跑。"
     },
     "tabs": {
       "label": "终端标签",
@@ -2417,6 +2508,7 @@
       "reconnect": "重新连接"
     },
     "create": {
+      "remoteDirectory": "远程文件夹",
       "shell": "终端类型",
       "authorizedFolder": "授权工作目录",
       "authorizedFolderLabel": "终端授权目录",
@@ -2431,6 +2523,71 @@
       "selectModel": "在上方选择模型后打开 OpenCode。",
       "wslMissing": "请先安装 WSL 和 Linux 发行版。",
       "opencodeMissing": "请先安装 OpenCode v2 并添加授权文件夹。"
+    },
+    "openRemoteFolder": "在侧栏浏览当前远程文件夹",
+    "tools": {
+      "search": "在输出中查找",
+      "save": "保存输出为文件",
+      "clear": "清空屏幕和历史"
+    },
+    "search": {
+      "label": "查找",
+      "none": "无结果",
+      "invalid": "表达式有误",
+      "case": "区分大小写",
+      "word": "全字匹配",
+      "regex": "正则表达式",
+      "previous": "上一个（回车）",
+      "next": "下一个（Shift+回车）",
+      "close": "关闭查找"
+    },
+    "quick": {
+      "label": "快速打开",
+      "title": "快速打开：终端、服务器、片段（Ctrl+Shift+P）",
+      "search": "输入名称筛选",
+      "nothing": "没有匹配项",
+      "shells": "本机终端",
+      "servers": "服务器",
+      "snippets": "命令片段",
+      "actions": "当前终端",
+      "needsTerminal": "先打开一个终端"
+    },
+    "broadcast": {
+      "label": "同步输入",
+      "start": "同步输入：在一个窗格输入，所有窗格都收到",
+      "stop": "停止同步输入",
+      "on": "同步输入中",
+      "needsPanes": "需要先拆分出多个窗格"
+    },
+    "paste": {
+      "confirm_one": "粘贴 {{count}} 行？每行都会立即执行。",
+      "confirm_other": "粘贴 {{count}} 行？每行都会立即执行。"
+    },
+    "look": {
+      "title": "外观与操作",
+      "reset": "恢复默认",
+      "scheme": "配色",
+      "fontSize": "字号",
+      "fontSizeHint": "也可按住 Ctrl 滚动",
+      "smaller": "减小字号",
+      "larger": "增大字号",
+      "font": "字体",
+      "cursor": "光标",
+      "cursors": {
+        "bar": "竖线",
+        "block": "方块",
+        "underline": "下划线"
+      },
+      "cursorBlink": "光标闪烁",
+      "cursorBlinkHint": "关闭后光标保持常亮",
+      "confirmPaste": "粘贴多行前确认",
+      "confirmPasteHint": "只在每行会被立即执行时询问",
+      "copyOnSelect": "选中即复制",
+      "copyOnSelectHint": "用鼠标选中文字后自动复制",
+      "highlight": "标出关键词",
+      "highlightHint": "为没有颜色的输出标出错误、警告和地址",
+      "gpu": "GPU 加速",
+      "gpuHint": "大量输出时更流畅；显示异常时请关闭"
     }
   },
   "errorText": {
@@ -2537,5 +2694,485 @@
     "rename": "重命名",
     "renamePrompt": "终端名称（留空恢复默认）",
     "brainInput": "总脑刚刚在此输入"
+  },
+  "agentBoard": {
+    "title": "Agent 看板",
+    "buttonNeeds_one": "{{count}} 个 Agent 在等你",
+    "buttonNeeds_other": "{{count}} 个 Agent 在等你",
+    "shortcut": "跳到下一个等你的：",
+    "empty": "现在没有编程 Agent 在运行。终端和工作区里的 Claude Code、Codex、OpenCode 会显示在这里。",
+    "column": {
+      "needs": "等你处理",
+      "running": "在跑",
+      "done": "今天做完",
+      "idle": "空闲"
+    },
+    "status": {
+      "waiting": "等你回答",
+      "error": "出错了",
+      "running": "在跑",
+      "review": "等你验收",
+      "paused": "停了",
+      "done": "做完了",
+      "idle": "空闲"
+    },
+    "closed": "已关闭",
+    "open": "打开",
+    "openBusy": "先等当前回复或录音结束（或停止它），再打开这个 Agent。",
+    "gone": "那个标签页已经关了。",
+    "markDone": "标记完成",
+    "markDoneHint": "确认这一轮做完了。再给它发新请求会自动重新打开。",
+    "reopen": "重新打开",
+    "stop": "停止",
+    "cancel": "取消",
+    "stopHint": "打断它这一轮的工作（相当于在它的终端里按 Esc）；在等你批准时则是拒绝。终端保持打开，可以继续对话。",
+    "stopTaskHint": "停止这个代理的任务。",
+    "stopRunHint": "停止这次计划任务和它正在进行的任务。",
+    "quietHidden_one": "安静文件夹里还有 {{count}} 个 Agent，未显示。",
+    "quietHidden_other": "安静文件夹里还有 {{count}} 个 Agent，未显示。",
+    "settings": "提醒与安静文件夹",
+    "notifications": "桌面通知",
+    "sound": "提问和出错时响铃",
+    "notificationsHint": "只在本窗口不在前台时提醒：Agent 问你问题、出错，或一轮做完。",
+    "quiet": "安静文件夹（不提醒，也不在看板上显示）",
+    "justNow": "刚刚",
+    "minutes": "{{count}} 分钟",
+    "hours": "{{count}} 小时"
+  },
+  "remote": {
+    "prompt": {
+      "newTitle": "首次连接此服务器",
+      "newHint": "还没有保存过这台服务器的身份。如果条件允许，请与管理员提供的指纹核对，一致再信任。信任后会保存，下次不再询问。",
+      "changedTitle": "服务器身份已改变",
+      "changedHint": "服务器发来的密钥与保存的不一致。可能是服务器重装过系统，也可能有人在冒充它窃取密码。请先向管理员确认，再替换密钥。",
+      "savedKey": "保存的指纹",
+      "receivedKey": "收到的指纹",
+      "fingerprint": "指纹",
+      "understood": "我已确认这台服务器的密钥确实更换过",
+      "replace": "替换密钥并连接",
+      "trust": "信任并连接",
+      "passwordTitle": "输入密码",
+      "passphraseTitle": "输入密钥密码",
+      "interactiveTitle": "服务器需要验证",
+      "password": "密码",
+      "passphrase": "密钥密码",
+      "wrongPassword": "密码不正确，请重试。",
+      "wrongPassphrase": "密钥密码不正确，请重试。",
+      "wrongAnswer": "服务器没有接受上次的回答，请重试。",
+      "serverSays": "服务器说：",
+      "remember": "记住，下次自动登录（加密保存在本机）",
+      "noStorage": "此系统没有可用的加密存储，密码不会保存。",
+      "continue": "继续"
+    },
+    "host": {
+      "add": "添加服务器",
+      "edit": "编辑服务器",
+      "hint": "密码和密钥密码加密保存在本机，不会写入服务器列表。",
+      "address": "地址",
+      "port": "端口",
+      "user": "用户名",
+      "userPlaceholder": "留空使用本机用户名",
+      "name": "显示名称",
+      "group": "分组",
+      "auth": "登录方式",
+      "auths": {
+        "auto": "自动（密钥代理、常用密钥、密码）",
+        "password": "密码",
+        "key": "密钥文件",
+        "agent": "SSH 密钥代理"
+      },
+      "keyFile": "私钥文件",
+      "keyFileOptional": "私钥文件（可选）",
+      "pickKey": "选择私钥文件",
+      "password": "密码（可选）",
+      "passphrase": "密钥密码（可选）",
+      "savedPlaceholder": "已保存，留空则不变",
+      "askPlaceholder": "留空则连接时询问",
+      "forget": "忘记已保存的密码",
+      "more": "高级选项",
+      "directory": "默认文件夹",
+      "keepAlive": "保活间隔（秒）",
+      "startup": "打开终端后执行",
+      "jump": "跳板机",
+      "noJump": "不使用",
+      "proxy": "代理",
+      "noProxy": "不使用",
+      "proxyHost": "代理地址",
+      "color": "颜色标记",
+      "noColor": "无颜色",
+      "colorLabel": "颜色 {{n}}"
+    },
+    "servers": {
+      "search": "搜索，或输入 用户@地址 连接",
+      "badAddress": "没有匹配的服务器。输入 用户@地址:端口 可直接连接。",
+      "enterConnects": "没有匹配的服务器。按回车连接到输入的地址。",
+      "empty": "还没有服务器。添加一台，或从 ~/.ssh/config 导入。",
+      "import": "从 ~/.ssh/config 导入",
+      "importHint": "选择要导入的服务器：",
+      "importVia": "经由 {{jump}}",
+      "importNeedsJump": "已导入，但这些服务器的跳板机还没有保存，请编辑服务器并选择跳板机：{{list}}",
+      "importNone": "~/.ssh/config 中没有新的服务器。",
+      "importButton_one": "导入 {{count}} 台",
+      "importButton_other": "导入 {{count}} 台",
+      "ungrouped": "未分组",
+      "open": "打开 {{name}} 的终端",
+      "connecting": "连接中",
+      "connected": "已连接",
+      "disconnect": "断开 {{name}}",
+      "disconnectConfirm_one": "断开会结束这台服务器上的 {{count}} 个终端，继续？",
+      "disconnectConfirm_other": "断开会结束这台服务器上的 {{count}} 个终端，继续？",
+      "files": "{{name}} 的文件",
+      "edit": "编辑 {{name}}",
+      "remove": "删除 {{name}}",
+      "removeConfirm": "删除服务器“{{name}}”？",
+      "removeHint": "它的保存密码和端口转发也会删除。服务器本身不受影响。"
+    },
+    "side": {
+      "label": "服务器与命令",
+      "toggle": "服务器、文件与片段",
+      "close": "收起侧栏",
+      "servers": "服务器",
+      "files": "远程文件",
+      "forwards": "端口转发",
+      "monitor": "服务器状态",
+      "snippets": "命令片段",
+      "history": "命令历史",
+      "server": "服务器",
+      "choose": "选择服务器",
+      "chooseHint": "在上方选择一台服务器。",
+      "local": "本机"
+    },
+    "files": {
+      "path": "远程路径",
+      "parent": "上级文件夹",
+      "refresh": "刷新",
+      "follow": "转到终端所在文件夹",
+      "upload": "上传文件",
+      "uploadFolder": "上传文件夹",
+      "newFolder": "新建文件夹",
+      "download": "下载所选",
+      "rename": "重命名",
+      "mode": "权限",
+      "remove": "删除所选",
+      "clearSelection": "取消选择",
+      "selected_one": "已选 {{count}} 项",
+      "selected_other": "已选 {{count}} 项",
+      "select": "选择 {{name}}",
+      "loading": "正在读取…",
+      "empty": "空文件夹。可以把文件拖到这里上传。",
+      "truncated": "文件太多，只显示了一部分。",
+      "tooLarge": "{{name}} 太大，无法在这里打开，请下载后查看。",
+      "badName": "名称不能包含 /。",
+      "badMode": "权限是 3–4 位八进制数字，例如 644 或 755。",
+      "overwrite": "服务器上已有同名文件，覆盖？（{{names}}）",
+      "removeConfirm_one": "从服务器删除“{{name}}”等 {{count}} 项？",
+      "removeConfirm_other": "从服务器删除“{{name}}”等 {{count}} 项？",
+      "removeHint": "文件夹会连同其中的内容一起删除，无法恢复。",
+      "drop": "松开即上传到 {{path}}"
+    },
+    "editor": {
+      "discard": "放弃未保存的修改？",
+      "saved": "已保存",
+      "reload": "重新读取"
+    },
+    "transfers": {
+      "title": "传输",
+      "clear": "清除已结束",
+      "done": "完成",
+      "error": "失败",
+      "cancelled": "已取消",
+      "cancel": "取消传输 {{name}}",
+      "reveal": "打开文件夹",
+      "files": "{{done}}/{{total}} 个文件"
+    },
+    "forwards": {
+      "hint": "本机端口只对本机开放。",
+      "add": "添加转发",
+      "empty": "还没有端口转发。",
+      "type": "类型",
+      "types": {
+        "local": "本机 → 服务器",
+        "remote": "服务器 → 本机",
+        "dynamic": "SOCKS5 代理"
+      },
+      "explain": {
+        "local": "在本机访问服务器能访问的地址，例如服务器上的数据库或网页。",
+        "remote": "让服务器访问本机能访问的地址，例如正在开发的网页。",
+        "dynamic": "经由服务器上网：把浏览器的 SOCKS5 代理设为这个端口。"
+      },
+      "localPort": "本机端口",
+      "remotePort": "服务器端口",
+      "targetHost": "目标地址",
+      "targetPort": "目标端口",
+      "label": "名称（可选）",
+      "auto": "打开此服务器的终端时自动启动",
+      "start": "启动转发",
+      "stop": "停止转发",
+      "remove": "删除转发",
+      "connections_one": "{{count}} 个连接",
+      "connections_other": "{{count}} 个连接"
+    },
+    "monitor": {
+      "loading": "正在读取服务器状态…",
+      "retry": "重试",
+      "uptime": "已运行",
+      "days_one": "{{count}} 天",
+      "days_other": "{{count}} 天",
+      "cores_one": "{{count}} 核",
+      "cores_other": "{{count}} 核",
+      "memory": "内存",
+      "swap": "交换空间",
+      "network": "网络",
+      "disks": "磁盘",
+      "processes": "占用最高的进程",
+      "command": "命令",
+      "chart": "最近五分钟的 CPU 与内存"
+    },
+    "snippets": {
+      "search": "搜索片段",
+      "add": "新建片段",
+      "empty": "保存常用命令，点一下就填入当前终端。",
+      "command": "命令",
+      "name": "名称（可选）",
+      "group": "分组（可选）",
+      "run": "填入后直接运行",
+      "edit": "编辑 {{name}}",
+      "remove": "删除 {{name}}",
+      "removeConfirm": "删除片段“{{name}}”？"
+    },
+    "history": {
+      "search": "搜索历史命令",
+      "everywhere": "显示所有位置（否则只显示：{{name}}）",
+      "enabled": "记录命令",
+      "empty": "还没有记录。在终端里运行过的命令会出现在这里。",
+      "off": "记录已关闭。",
+      "keep": "保存为片段",
+      "forget": "从历史中删除",
+      "clear": "清空此处历史",
+      "clearAll": "清空全部历史",
+      "clearConfirm": "清空命令历史？",
+      "privacy": "只保存在本机。含密码、令牌等内容的命令，以及以空格开头的命令不会记录。"
+    },
+    "folders": {
+      "open": "在 {{name}} 的 {{path}} 打开终端",
+      "uses": "用过 {{count}} 次",
+      "pinned": "已固定",
+      "pin": "固定 {{path}}",
+      "unpin": "取消固定 {{path}}",
+      "files": "在文件中打开 {{path}}",
+      "forget": "忘记 {{path}}",
+      "more": "还有 {{count}} 个文件夹",
+      "fewer": "收起",
+      "quick": "远程文件夹",
+      "pinHere": "固定这个文件夹（在服务器下和快速菜单里显示）",
+      "unpinHere": "取消固定这个文件夹"
+    }
+  },
+  "command": {
+    "tab": "指挥",
+    "runs": "指挥记录",
+    "new": "新建指挥",
+    "status": {
+      "planning": "规划中",
+      "approval": "等待批准计划",
+      "working": "执行中",
+      "waiting": "等待你的回复",
+      "done": "已完成",
+      "stopped": "已停止"
+    },
+    "taskStatus": {
+      "planned": "待批准",
+      "queued": "排队中",
+      "running": "进行中",
+      "done": "完成",
+      "failed": "失败",
+      "cancelled": "已取消"
+    },
+    "agent": {
+      "builtin": "内置代理",
+      "kind": "{{name}}：程序",
+      "account": "{{name}}：账号",
+      "model": "{{name}}：模型",
+      "own": "用它自己的账号",
+      "app": "用本软件的模型",
+      "global": "全局本地模型",
+      "globalModel": "由全局模型路由决定",
+      "defaultModel": "默认模型",
+      "chooseModel": "选择模型",
+      "missing": "没有找到 {{name}}，请先安装，或换一个程序。",
+      "modelMissing": "请选择一个模型。"
+    },
+    "global": {
+      "loading": "正在读取全局模型路由…",
+      "forced": "全局本地模型：{{model}}",
+      "off": "全局模型路由还没有强制模型。选一个模型并开启后，这些代理才能开始。",
+      "hint": "这些代理把请求发给本地 API 服务，各用自己的默认模型名，实际由这个模型回答。可在 模型接入 → Ollama 节点 → 全局模型路由 中更换。",
+      "model": "全局路由使用的模型",
+      "noModels": "没有可用的免费模型",
+      "enable": "开启全局路由",
+      "effect": "开启后，所有连接本地 API 服务的程序都会使用这个模型。",
+      "stopped": "本地 API 服务未启动。",
+      "start": "启动服务"
+    },
+    "form": {
+      "title": "指挥多个代理完成一件事",
+      "hint": "总指挥先阅读项目并拆分任务，你批准后，任务会交给执行代理，结果再汇总给总指挥。",
+      "goal": "目标",
+      "goalPlaceholder": "例如：给后端加上登录接口，网页端接上登录页，并补齐测试。",
+      "projects": "项目",
+      "manage": "管理文件夹",
+      "noProjects": "还没有授权的项目。先点“管理文件夹”，添加本机或服务器上的文件夹。",
+      "tooMany": "一次最多选择 {{max}} 个项目。",
+      "commander": "总指挥",
+      "commanderHint": "只读项目、制定计划、分派和检查任务，自己不修改文件。",
+      "workers": "执行代理",
+      "workersHint": "在说明里写清各自擅长什么，总指挥会据此分派。",
+      "worker": "执行代理 {{n}}",
+      "addWorker": "添加",
+      "workerName": "名称",
+      "workerNote": "擅长什么（可选）",
+      "removeWorker": "移除 {{name}}",
+      "concurrency": "同时进行的任务",
+      "autoStart": "计划无需批准，直接执行",
+      "autoStartHint": "关闭时，任务会等你看过计划再开始。",
+      "risk": "执行代理会在标为“可编辑”的项目里直接修改文件并运行命令。重要项目请先提交到 Git。",
+      "start": "开始规划"
+    },
+    "run": {
+      "talk": "总指挥",
+      "tasks": "任务",
+      "show": "显示",
+      "stop": "全部停止",
+      "resume": "继续剩余任务",
+      "remove": "删除这条记录",
+      "removeConfirm": "删除“{{name}}”？",
+      "removeHint": "项目里的文件不受影响。",
+      "gone": "这个指挥任务已不存在。",
+      "removeCopies_one": "还有 {{count}} 个任务的更改没有应用，会一起删除。",
+      "removeCopies_other": "还有 {{count}} 个任务的更改没有应用，会一起删除。",
+      "usage": "输入 {{input}} · 输出 {{output}}",
+      "usageHint": "全部代理用掉的 Token",
+      "noTalk": "还没有内容。",
+      "message": "给总指挥发消息",
+      "later": "给总指挥发消息（这一轮结束后送达）",
+      "change": "想怎么改？发送后总指挥会重新规划",
+      "approve": "计划已就绪",
+      "approveHint": "可以点开任务修改说明、执行代理或权限，再批准。",
+      "approveButton": "批准并执行",
+      "reject": "不采用",
+      "report": "总结",
+      "plan": "计划",
+      "planning": "总指挥正在阅读项目并制定计划…",
+      "noTasks": "还没有任务。"
+    },
+    "task": {
+      "back": "返回任务列表",
+      "stop": "停止",
+      "retry": "重试",
+      "start": "开始",
+      "tabs": {
+        "log": "过程",
+        "result": "结果",
+        "changes": "更改",
+        "terminal": "终端",
+        "order": "说明"
+      },
+      "noLog": "还没有输出。",
+      "terminal": "任务终端",
+      "terminalHint": "智能体在这里工作。直接输入即可回答它或插手；这一轮结束后，它的回复会交给总指挥。",
+      "terminalEnded": "已结束",
+      "noChanges": "没有更改文件。",
+      "worker": "执行代理",
+      "access": "权限",
+      "isolation": "位置",
+      "shared": "直接在项目中",
+      "worktree": "独立副本（之后应用）",
+      "copy": "独立副本",
+      "instructions": "任务说明",
+      "attempt": "第 {{n}} 次执行",
+      "after": "在 {{names}} 之后",
+      "notApplied": "更改在独立副本里，还没有进入项目。",
+      "applied": "更改已应用到项目",
+      "apply": "应用到项目",
+      "discard": "删除副本",
+      "discardConfirm": "删除这个任务的独立副本？",
+      "discardHint": "没有应用的更改会丢失。",
+      "message": "继续给这个代理下指令"
+    },
+    "log": {
+      "label": "{{name}} 的过程",
+      "tools_one": "{{count}} 个操作",
+      "tools_other": "{{count}} 个操作",
+      "failed_one": "{{count}} 个失败",
+      "failed_other": "{{count}} 个失败",
+      "report": "任务报告已交给总指挥",
+      "working": "{{name}} 正在工作…"
+    },
+    "patch": {
+      "added": "新增",
+      "deleted": "删除",
+      "renamed": "重命名",
+      "binary": "二进制文件，不显示内容。",
+      "more_one": "还有 {{count}} 行未显示。",
+      "more_other": "还有 {{count}} 行未显示。"
+    },
+    "environment": {
+      "label": "{{name}} 的启动环境",
+      "tooltip": "启动前设置的环境变量，例如用 CODEX_HOME 选择另一个账号",
+      "default": "默认环境",
+      "option": "环境：{{name}}",
+      "deleted": "已删除的环境",
+      "deletedHint": "这个启动环境已删除，请另选一个。",
+      "manage": "管理启动环境…",
+      "create": "新建启动环境…",
+      "title": "{{program}} 的启动环境",
+      "hint": "启动 {{program}} 前先设置这些环境变量，就像先在终端里运行它们一样。把 {{name}} 指向另一个文件夹，就能使用另一个账号。只在使用程序自己的账号时生效。",
+      "list": "启动环境",
+      "add": "新建",
+      "name": "名称",
+      "namePlaceholder": "例如：工作账号",
+      "variables": "环境变量",
+      "syntax": "每行一个。可以直接粘贴 PowerShell（$env:名称 = \"值\"）、cmd（set 名称=值）或 bash（export 名称=值）的设置行；值里可以引用 $env:USERPROFILE、%USERPROFILE% 或 $HOME；值留空表示去掉这个变量。",
+      "preview": "生效后的值",
+      "unset": "（去掉）",
+      "missing": "{{name}} 指向的文件夹不存在：{{path}}",
+      "signedIn": "{{path}} 里有登录信息。",
+      "signedOut": "{{path}} 里还没有登录信息：先在终端里设置这个变量，再运行 {{command}} 登录。",
+      "keychain": "{{path}}：登录信息可能保存在系统钥匙串里，这里无法确认。",
+      "defaultHome": "（没有设置 {{name}}，使用默认文件夹）",
+      "remove": "删除",
+      "confirmRemove": "确认删除",
+      "save": "保存并使用"
+    }
+  },
+  "commander": {
+    "self": "总指挥",
+    "views": "总指挥与执行代理",
+    "agents": "执行代理 · {{count}}",
+    "agentsTitle": "总指挥可调用的执行代理",
+    "agentsHint": "修改立即生效：总指挥用 list_agents 就能看到。不清楚该让谁做时，它会先问你。",
+    "reports_one": "{{count}} 份报告待送达",
+    "reports_other": "{{count}} 份报告待送达",
+    "reportsHint": "总指挥空闲、输入行为空时，报告会自动输入它的对话。",
+    "mode": "{{name}} 的运行方式",
+    "modeTerminal": "可见终端",
+    "modeBackground": "后台",
+    "noAgents": "还没有设置执行代理：总指挥会问你用哪个程序和模型。",
+    "noEntries": "还没有内容。",
+    "status": {
+      "running": "运行中",
+      "done": "完成",
+      "failed": "失败",
+      "stopped": "已停止"
+    },
+    "stop": "停止",
+    "closeTerminal": "关闭终端",
+    "closeTerminalHint": "只关闭它的终端和里面的进程，保留记录；总指挥还能让它继续（会开新终端）。",
+    "closeAgent": "关闭代理",
+    "closeAgentHint": "结束这个代理：关闭它的终端和里面的进程，并从列表移除。",
+    "closeRunningConfirm": "{{id}} 还在运行。停止它、关闭它的终端和进程，并从列表移除？",
+    "viewTerminal": "终端",
+    "viewLog": "记录",
+    "waiting": "正在终端里等你回答：{{question}}"
   }
 }

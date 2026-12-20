@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import os from 'node:os'
 import path from 'node:path'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { ClaudeCodeTerminalService, ClaudeStreamState, claudeCodeArgs, claudeCodeEnvironment, claudeProjectKey, claudeSessionId, findClaudeCode, prepareClaudeConfig } from '../../src/main/companion/claudeCode.ts'
 
 const proxy = { proxyHost: '0.0.0.0', proxyPort: 11434, enableApiKey: true, apiKeys: [{ key: 'local-key', enabled: true }] }
@@ -18,6 +18,20 @@ test('Claude Code is found as a native install or through the npm package, never
   assert.deepEqual([viaNpm?.file, viaNpm?.prefix, viaNpm?.env], [process.execPath, [script], { ELECTRON_RUN_AS_NODE: '1' }])
   assert.equal(findClaudeCode({ USERPROFILE: home, PATH: 'C:\\npm' }, 'win32', file => file === shim), null, 'a bare batch shim is not executed')
   assert.equal(findClaudeCode({ HOME: '/home/qa', PATH: '' }, 'linux', () => false), null)
+})
+
+test('Claude Code is found on macOS and Linux although the application was opened without the terminal PATH', () => {
+  const find = (file: string, platform: NodeJS.Platform = 'darwin', env: NodeJS.ProcessEnv = {}) => findClaudeCode({ HOME: '/Users/qa', PATH: '/usr/bin:/bin:/usr/sbin:/sbin', ...env }, platform,
+    candidate => candidate === file, directory => directory.endsWith('/versions/node') ? ['v9.11.2', 'v22.3.0', 'v20.11.1', 'system'] : [])
+  for (const file of ['/opt/homebrew/bin/claude', '/usr/local/bin/claude', '/Users/qa/.local/bin/claude', '/Users/qa/.claude/local/claude', '/Users/qa/.npm-global/bin/claude',
+    '/Users/qa/.volta/bin/claude', '/Users/qa/.bun/bin/claude', '/Users/qa/.nvm/versions/node/v20.11.1/bin/claude']) assert.deepEqual(find(file), { file, prefix: [], display: file })
+  assert.equal(find('/home/linuxbrew/.linuxbrew/bin/claude', 'linux')?.file, '/home/linuxbrew/.linuxbrew/bin/claude')
+  assert.equal(find('/srv/nvm/versions/node/v9.11.2/bin/claude', 'linux', { NVM_DIR: '/srv/nvm' })?.file, '/srv/nvm/versions/node/v9.11.2/bin/claude')
+  assert.equal(find('/srv/npm/bin/claude', 'linux', { NPM_CONFIG_PREFIX: '/srv/npm' })?.file, '/srv/npm/bin/claude')
+  // PATH decides first, then the newest Node version.
+  const everywhere = (env: NodeJS.ProcessEnv) => findClaudeCode({ HOME: '/Users/qa', ...env }, 'darwin', file => file.includes('/.nvm/') || file === '/custom/claude', () => ['v9.11.2', 'v22.3.0', 'v20.11.1'])?.file
+  assert.equal(everywhere({ PATH: '/usr/bin:/custom' }), '/custom/claude')
+  assert.equal(everywhere({ PATH: '/usr/bin' }), '/Users/qa/.nvm/versions/node/v22.3.0/bin/claude')
 })
 
 test('Claude Code talks only to the local proxy with the chosen model and an isolated config folder', () => {
@@ -42,6 +56,10 @@ test('Claude Code uses native Messages credentials and mapped model without inhe
   assert.equal(env.ANTHROPIC_AUTH_TOKEN, undefined)
   assert.equal(env.ANTHROPIC_MODEL, 'actual-claude')
   assert.equal(env.ANTHROPIC_CUSTOM_HEADERS, 'X-Project: team')
+  // On the global local model no model is given: Claude Code asks for its own and the forced route answers.
+  const global = claudeCodeEnvironment({ ANTHROPIC_MODEL: 'stale' }, { ...connection, model: '', direct: false }, '', 'C:/test/config')
+  assert.ok(!Object.keys(global).some(name => /MODEL/.test(name)), 'no model variable')
+  assert.equal(global.ANTHROPIC_AUTH_TOKEN, 'upstream-key')
   assert.throws(() => claudeCodeEnvironment({}, { ...connection, protocol: 'openai' }, 'alias', 'config'), /Anthropic-compatible/)
   assert.throws(() => claudeCodeEnvironment({}, { ...connection, headers: { 'X-Project': 'team\r\nInjected: yes' } }, 'alias', 'config'), /Invalid Claude Code model headers/)
 })
@@ -77,6 +95,10 @@ test('Claude Code session IDs stay in their folder scope', () => {
   env.sessionId = state.sessionId
   assert.equal(env.sessionId, '11111111-2222-4333-8444-555555555555')
   assert.throws(() => claudeSessionId('cc:0000000000000000:' + env.sessionId, 'scope'), /another workspace scope/)
+  // Only a tab the user moved to other folders takes its conversation along.
+  assert.equal(claudeSessionId('cc:0000000000000000:' + env.sessionId, 'scope', true), env.sessionId)
+  assert.throws(() => claudeSessionId('cc:zz:' + env.sessionId, 'scope', true), /Invalid Claude Code session/)
+  assert.throws(() => claudeSessionId('cc:0000000000000000:not-a-uuid', 'scope', true), /Invalid Claude Code session/)
 })
 
 test('authorized folders are recorded as trusted without losing Claude Code state', async () => {
@@ -148,6 +170,42 @@ test('Claude terminal reports pending startup and clears it only after the origi
     release()
     await service.close()
     assert.equal(path.dirname(dir), path.resolve(os.tmpdir()))
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('a tab moved to other folders restarts there with the same conversation, once its old process has ended', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'claude-move-'))
+  const first = path.join(dir, 'first'), second = path.join(dir, 'second')
+  await mkdir(first); await mkdir(second)
+  const events: string[] = [], launched: string[][] = []
+  const service = new ClaudeCodeTerminalService({ home: dir, get: async () => ({ workspaces: [{ id: 'one', name: 'one', path: first, writable: false }, { id: 'two', name: 'two', path: second, writable: false }] }) },
+    () => { throw new Error('External proxy must not be read') },
+    () => (_file, args) => {
+      events.push('spawn'); launched.push(args)
+      return { write() {}, resize() {}, kill() {}, onData: () => ({ dispose() {} }), onExit: () => ({ dispose() {} }),
+        close: () => new Promise<void>(resolve => setTimeout(() => { events.push('ended'); resolve() }, 80)) }
+    }, () => ({ file: 'claude.exe', prefix: [], display: 'Claude fixture' }),
+    async () => ({ baseURL: 'https://messages.example.test/v1', apiKey: 'synthetic-key', model: 'm', protocol: 'anthropic' as const, direct: true }))
+  const [one, two, three] = ['aaaaaaaa-bbbb-4ccc-8ddd-000000000001', 'aaaaaaaa-bbbb-4ccc-8ddd-000000000002', 'aaaaaaaa-bbbb-4ccc-8ddd-000000000003']
+  try {
+    const opened = await service.open({ terminalId: one, workspaceId: 'one', model: 'm', workSession: 'w1', cols: 100, rows: 30 })
+    const conversation = opened.sessionId.split(':').pop()!
+    // Claude Code wrote its conversation; it can be resumed.
+    await mkdir(path.join(dir, 'data', 'claude-code', 'config', 'projects', 'first'), { recursive: true })
+    await writeFile(path.join(dir, 'data', 'claude-code', 'config', 'projects', 'first', conversation + '.jsonl'), '{}\n')
+    await assert.rejects(service.open({ terminalId: two, workspaceId: 'two', model: 'm', sessionId: opened.sessionId, workSession: 'w2', cols: 100, rows: 30 }), /another workspace scope/)
+    const closing = service.close(one)
+    const moved = await service.open({ terminalId: three, workspaceId: 'two', model: 'm', sessionId: opened.sessionId, movedSession: true, workSession: 'w1', cols: 100, rows: 30 })
+    await closing
+    assert.deepEqual(events, ['spawn', 'ended', 'spawn'], 'the new process starts after the old one ended')
+    const args = launched[1]
+    assert.equal(args[args.indexOf('--resume') + 1], conversation)
+    assert.equal(moved.sessionId.split(':').pop(), conversation)
+    assert.notEqual(moved.sessionId, opened.sessionId, 'the session now belongs to the new folders')
+    assert.equal(claudeSessionId(moved.sessionId, JSON.stringify(['', 'two', 'group', second])), conversation)
+  } finally {
+    await service.close()
     await rm(dir, { recursive: true, force: true })
   }
 })

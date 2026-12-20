@@ -1,9 +1,10 @@
-import { BrowserWindow, app, shell, nativeTheme, dialog } from 'electron'
+import { BrowserWindow, app, shell, nativeTheme, dialog, screen } from 'electron'
 import { join } from 'path'
 import { storeManager } from '../store/store'
 import { registerCopyContextMenu } from './copyContextMenu'
 import { TrayManager } from '../tray/TrayManager'
 import { registerWindowInputFocus, restoreWindowInputFocus, withWindowInputFocus } from './inputFocus'
+import { readWindowState, trackWindowState, visibleBounds } from './state'
 
 let mainWindow: BrowserWindow | null = null
 
@@ -26,9 +27,13 @@ export function createWindow(options: WindowOptions = {}): BrowserWindow {
     show = false,
   } = options
 
+  const saved = readWindowState()
+  const bounds = saved && visibleBounds(saved, { width: minWidth, height: minHeight }, screen.getDisplayMatching(saved).workArea)
+
   mainWindow = new BrowserWindow({
     width,
     height,
+    ...bounds,
     minWidth,
     minHeight,
     webPreferences: {
@@ -46,8 +51,11 @@ export function createWindow(options: WindowOptions = {}): BrowserWindow {
     icon: app.isPackaged ? join(process.resourcesPath, 'build/icon.png') : join(app.getAppPath(), 'build/icon.png'),
   })
 
+  // The constructor sizes the window with the primary display's scale, which is wrong on a display with another one.
+  if (bounds) mainWindow.setBounds(bounds)
+
   registerWindowInputFocus(mainWindow)
-  registerCopyContextMenu(mainWindow, () => (storeManager.getConfig().language || app.getLocale()).startsWith('zh'))
+  registerCopyContextMenu(mainWindow, () => storeManager.prefersChinese())
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
     return { action: 'deny' }
@@ -75,14 +83,17 @@ export function createWindow(options: WindowOptions = {}): BrowserWindow {
     // A committed quit already asked about unsaved changes before stopping any service.
     if (app.isQuitting) { event.preventDefault(); return }
     const chinese = app.getLocale().startsWith('zh')
-    const discard = dialog.showMessageBoxSync(mainWindow!, { type: 'question', message: chinese ? '有未保存的修改，是否放弃并离开？' : 'Discard unsaved changes and leave?', buttons: chinese ? ['继续编辑', '放弃修改'] : ['Keep editing', 'Discard'], defaultId: 0, cancelId: 0 }) === 1
+    const discard = dialog.showMessageBoxSync(mainWindow!, { type: 'question', message: chinese ? '有未保存的修改，或回复还没写完。仍要离开吗？' : 'There are unsaved changes, or a reply is still being written. Leave anyway?', buttons: chinese ? ['留在这里', '放弃并离开'] : ['Stay', 'Discard and leave'], defaultId: 0, cancelId: 0 }) === 1
     if (discard) event.preventDefault()
     else restoreWindowInputFocus(mainWindow!)
   })
 
   mainWindow.once('ready-to-show', () => {
+    if (saved?.maximized) mainWindow?.maximize()
     mainWindow?.show()
     mainWindow?.focus()
+    // Only from here on do changes come from the user rather than from restoring the saved place.
+    if (mainWindow) trackWindowState(mainWindow)
   })
 
   mainWindow.on('close', (event) => {
@@ -135,8 +146,8 @@ export async function confirmDiscardUnsavedChanges(timeout = 3000): Promise<bool
   } finally { clearTimeout(timer) }
   if (unsaved !== true || window.isDestroyed()) return true
   const chinese = app.getLocale().startsWith('zh')
-  const { response } = await withWindowInputFocus(window, () => dialog.showMessageBox(window, { type: 'question', message: chinese ? '有未保存的修改，是否放弃并退出？' : 'Discard unsaved changes and quit?',
-    buttons: chinese ? ['继续编辑', '放弃修改并退出'] : ['Keep editing', 'Discard and quit'], defaultId: 0, cancelId: 0, noLink: true }))
+  const { response } = await withWindowInputFocus(window, () => dialog.showMessageBox(window, { type: 'question', message: chinese ? '有未保存的修改，或回复还没写完。仍要退出吗？' : 'There are unsaved changes, or a reply is still being written. Quit anyway?',
+    buttons: chinese ? ['留在这里', '放弃并退出'] : ['Stay', 'Discard and quit'], defaultId: 0, cancelId: 0, noLink: true }))
   return response === 1
 }
 

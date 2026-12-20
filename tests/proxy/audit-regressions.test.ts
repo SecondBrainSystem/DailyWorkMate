@@ -123,6 +123,13 @@ test('console and structured application logs redact secrets recursively', () =>
   assert.equal(payload.authorization, 'secret')
 })
 
+test('credentials inside log text are redacted whole, whatever their name', () => {
+  const credentials = JSON.stringify({ token: 'tok-1', service_token: 'svc,2', ph_token: 'ph-3', cookies: 'sid=c4; theme="d5"', ticket: 't6', tongyi_sso_ticket: 't7', client_secret: 's8' }, null, 2)
+  const result = String(redactSecrets(`Account credentials: ${credentials}\ntoken=tok-9&page=2`))
+  for (const secret of ['tok-1', 'svc', ',2', 'ph-3', 'c4', 'd5', 't6', 't7', 's8', 'tok-9']) assert.ok(!result.includes(secret), secret)
+  assert.equal(redactSecrets('{"max_tokens":5,"total_tokens":9}'), '{"max_tokens":5,"total_tokens":9}')
+})
+
 test('log completion keeps inputs, supports pagination, and persists retention pruning', async t => {
   const root = mkdtempSync(join(tmpdir(), 'audit-log-')); t.after(() => rmSync(root, { recursive: true, force: true }))
   const manager = new RequestLogManager({ storageDir: root, config: { enabled: true, maxEntries: 50, includeBodies: true, maxBodyChars: 8000 } })

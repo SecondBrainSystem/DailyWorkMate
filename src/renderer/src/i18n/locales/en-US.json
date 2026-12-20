@@ -56,7 +56,11 @@
     "peak": "Period peak",
     "logsFailed": "Recent requests could not be refreshed.",
     "viewLogs": "View request logs",
-    "dataNote": "Includes only usage recorded by this app, grouped by the model name in each request. Some services do not report tokens. These figures do not represent account quotas or billed costs."
+    "dataNote": "Includes only usage recorded by this app, grouped by the model name in each request. Some services do not report tokens. These figures do not represent account quotas or billed costs.",
+    "tokenMonitor": "TOKEN MONITOR",
+    "tokenUnit": "tokens",
+    "failed_one": "{{count}} failed request",
+    "active_one": "{{count}} active day"
   },
   "freeModels": {
     "configured": "Configured models",
@@ -69,7 +73,11 @@
     "pinned": "KEEP IN SIGHT",
     "refresh": "Refresh daily notes",
     "progress": "{{done}} / {{total}} done",
-    "status": { "todo": "To do", "doing": "Doing", "done": "Done" },
+    "status": {
+      "todo": "To do",
+      "doing": "Doing",
+      "done": "Done"
+    },
     "taskStatus": "Task status: {{task}}",
     "statusSummary": "Task status counts",
     "source": "Note source",
@@ -137,7 +145,12 @@
   "shortcuts": {
     "title": "Keyboard shortcuts",
     "description": "On macOS use ⌘ for Ctrl and ⌥ for Alt. Inside a terminal, Ctrl+N and Ctrl+H stay with the terminal.",
-    "group": { "global": "Everywhere", "assistant": "Assistant", "chat": "Chats (Assistant chat and AI Chat)", "terminal": "Terminal" },
+    "group": {
+      "global": "Everywhere",
+      "assistant": "Assistant",
+      "chat": "Chats (Assistant chat and AI Chat)",
+      "terminal": "Terminal"
+    },
     "action": {
       "help": "Open the shortcut list",
       "settings": "Open Settings",
@@ -315,7 +328,13 @@
     "collapseTasks": "Collapse tasks",
     "showTasks": "Show tasks",
     "translationTarget": "Translation target language",
-    "translationAuto": "Auto (Chinese ↔ English)"
+    "translationAuto": "Auto (Chinese ↔ English)",
+    "editResendConfirm": "Edit and resend this message?",
+    "editResendEffect": "The {{count}} messages after it will be removed from this chat. This cannot be undone.",
+    "editResendEffect_one": "The message after it will be removed from this chat. This cannot be undone.",
+    "replyRunningTitle": "A reply is still being written",
+    "replyRunningEffect": "Leaving stops it. What has been written so far stays in the chat.",
+    "stopAndLeave": "Stop and Leave"
   },
   "modelFeatures": {
     "vision": "Vision",
@@ -376,7 +395,8 @@
     "hoursAgo": "{{count}}h ago",
     "daysAgo": "{{count}}d ago",
     "todayVsYesterday": "Today vs yesterday",
-    "allTime": "Lifetime statistics"
+    "allTime": "Lifetime statistics",
+    "tokenModelCount_one": "{{count}} model with token usage"
   },
   "providers": {
     "health": {
@@ -673,8 +693,13 @@
         "chatAddress": "Chat address",
         "chatAddressHint": "To use another chat address, add the provider again with that address.",
         "saved": "Saved {{name}} settings"
-      }
-    }
+      },
+      "modelCount_one": "{{count}} model available."
+    },
+    "deleteProviderConfirm": "Delete provider “{{name}}”?",
+    "deleteProviderEffect": "Its {{count}} accounts, with their saved sign-ins or keys, are deleted as well. This cannot be undone.",
+    "deleteProviderEffect_one": "Its account, with the saved sign-in or key, is deleted as well. This cannot be undone.",
+    "deleteProviderEffect_zero": "This cannot be undone."
   },
   "loginGuide": {
     "getToken": "Get {{provider}} Credentials",
@@ -1060,7 +1085,8 @@
     "keyDeleted": "API Key has been deleted",
     "hideKey": "Hide key",
     "showKey": "Show key",
-    "neverUsed": "Never used"
+    "neverUsed": "Never used",
+    "totalKeys_one": "{{count}} API Key"
   },
   "logs": {
     "searchPlaceholder": "Search model, account, error or request ID",
@@ -1331,7 +1357,9 @@
     "gpuCompositing": "GPU-accelerated compositing",
     "gpuCompositingHelp": "Enabled by default to let the GPU composite the interface and reduce CPU load. Try turning it off only for driver-related black screens or display problems. Requires a restart.",
     "restartToApply": "Takes effect after a restart.",
-    "restartNow": "Restart now"
+    "restartNow": "Restart now",
+    "importConfirm": "Replace the current settings with those in “{{name}}”?",
+    "importConfirmEffect": "The appearance, proxy service, routing, model mapping and log settings in the file overwrite the current ones. This cannot be undone; export the current settings first if you may need them. Accounts, keys and chats are not affected."
   },
   "common": {
     "export": "Export",
@@ -1348,6 +1376,7 @@
     "loading": "Loading...",
     "noData": "No data",
     "search": "Search",
+    "other": "Other",
     "filter": "Filter",
     "refresh": "Refresh",
     "copy": "Copy",
@@ -1464,7 +1493,8 @@
     "copySuccess": "Copied",
     "copySuccessDesc": "{{count}} model names copied to clipboard",
     "pageInfo": "Page {{current}} / {{total}}",
-    "loading": "Loading..."
+    "loading": "Loading...",
+    "totalModels_one": "{{count}} model total"
   },
   "routingGroups": {
     "pendingTitle": "Add to a routing group:",
@@ -1813,7 +1843,8 @@
       "title": "This node is not a real model server.",
       "body": "It imitates the Ollama API and returns canned replies (such as \"I can't make that tool call…\"), so no client can use it for tools or real answers. Your prompts are also sent to this unknown server; disable and delete it.",
       "disable": "Disable node"
-    }
+    },
+    "modelCount_one": "{{count}} model"
   },
   "session": {
     "title": "Session Management",
@@ -1998,7 +2029,7 @@
     "folderAccessHint": "Folders the assistant may read or edit. Each work session picks one when it opens, and permission changes apply to it right away.",
     "newWorkSession": "New session",
     "newWorkSessionTitle": "New work session",
-    "newWorkSessionHint": "A session stays in the folder you pick. To work somewhere else, open another session.",
+    "newWorkSessionHint": "A session runs in the folder you pick. Claude Code, Codex and commander sessions can change folders later; for OpenCode and the built-in agent, open another session.",
     "closeWorkSession": "Close session",
     "workSessionLimit": "Up to 8 work sessions can be open. Close one first.",
     "openFolders": "Set up folder access",
@@ -2144,7 +2175,50 @@
         "resume": "Resume session",
         "lastUsed": "Last used {{time}}",
         "tab": "Not connected; open it and choose Resume session"
-      }
+      },
+      "closeCommanderConfirm": "Closing this commander session ends the commander and every agent it started, with their terminals and processes. Continue?",
+      "commandTab": "Planned run: a commander plans the work and hands its tasks to other agents",
+      "closeCommandTab": "Close the tab; the run goes on and stays under Recent sessions",
+      "closeTab": "Close tab",
+      "runs": "Commander runs",
+      "openRun": "Open",
+      "kind": "Kind of session",
+      "kindDirect": "Direct session",
+      "kindDirectNote": "You talk to one agent in one folder.",
+      "kindCommand": "Planned run",
+      "kindCommandNote": "One goal: the commander plans, you approve, agents carry it out.",
+      "kindCommandHint": "Set the goal, the projects and the agents in the new tab.",
+      "kindCommandBody": "A commander splits the goal into tasks for several projects and waits for your approval. Claude Code and Codex then work on local folders in terminals you can watch and type into; each reports back to the commander when its turn ends. The run goes on when its tab is closed.",
+      "openCommand": "Open planned run",
+      "kindCommander": "Commander",
+      "kindCommanderNote": "Claude Code or Codex that starts other agents and models for you.",
+      "kindCommanderHint": "The commander (Claude Code or Codex) opens in this folder. In its conversation it can start the agents below, in the background or in visible terminals, and their reports come back to it.",
+      "commanderEngine": "On its own account it uses its own sign-in and settings, and its default model when the model is empty. It can also use a model of this app (free ones included) or the global local model.",
+      "commanderModel": "Commander model",
+      "commanderLead": "Commander",
+      "serverFolders": "Folders on servers",
+      "serverFolderNote": "A folder on a server opens in Claude Code or the built-in agent: they run on this computer and read, edit and run commands in the folder through this app's tools over SSH. Reading needs no confirmation; edits and commands ask first.",
+      "serverCommander": "A commander works in folders on this computer only; open a folder on a server as a direct session or a planned run.",
+      "commanderAgents": "Agents it may start",
+      "commanderAgentsHint": "The commander lists these with its tools and asks you when it is unclear which one should do a task. Agents work only in this session's folders, and change files only where this session may run commands.",
+      "openCommander": "Open commander",
+      "appModels": "Models of this app",
+      "programAccount": "Account and model",
+      "builtinNote": "The built-in agent runs inside this app and works in the folder with the app's file tools. It can use any model of this app (OpenCode and Kilo free models included) or the global local model. Every command asks you first.",
+      "agentStop": "Stop",
+      "agentEmpty": "Send the built-in agent a message to start.",
+      "agentApproval": "The built-in agent wants to run this command",
+      "agentAllow": "Run it",
+      "agentDeny": "Decline",
+      "agentMessage": "Message the built-in agent (Enter sends, Shift+Enter for a new line)",
+      "agentBusy": "The built-in agent is working; send once this turn ends…",
+      "move": "Change",
+      "moveTitle": "Change the working folders",
+      "moveHint": "{{name}} restarts in the new folders and goes on with the same conversation.",
+      "moveHintCodex": "{{name}} restarts in the new folders with a new conversation (a Codex conversation cannot be carried over).",
+      "moveHintAgents": "Running agents finish their turn in the old folders; after that the commander can assign work only in the new folders.",
+      "moveApply": "Change and restart",
+      "moveBusy": "{{name}} is working; changing the folders interrupts its turn. Continue?"
     },
     "hints": {
       "freeModelGuidance": "Free model guidance",
@@ -2259,6 +2333,20 @@
         "exit": "Exit focus",
         "enter": "Focus mode"
       }
+    },
+    "remoteFolder": {
+      "title": "Add a folder on a server",
+      "hint": "Reached over SSH. Browse its files, open terminals there, or let agents work on it from the Command tab.",
+      "noHosts": "No saved servers yet. Add one first.",
+      "noFolders": "No folders in here.",
+      "connecting": "Connecting to {{name}}…",
+      "name": "Display name (optional)",
+      "access": "Access",
+      "add": "Add this folder",
+      "addButton": "Add server folder",
+      "badge": "Folder on a server",
+      "serverGone": "server deleted",
+      "terminal": "SSH terminal"
     }
   },
   "folderDrop": {
@@ -2314,7 +2402,7 @@
     "reject": "Reject"
   },
   "terminal": {
-    "copyHint": "Select text, then Ctrl+C / ⌘C or right-click to copy. Ctrl+Shift+C also copies. Hold Shift while dragging if the program captures the mouse. Without a selection, Ctrl+C interrupts.",
+    "copyHint": "Select text, then Ctrl+C / ⌘C or right-click to copy. Ctrl+Shift+C also copies. Hold Shift while dragging if the program captures the mouse. Without a selection, Ctrl+C interrupts. Hold Ctrl and click to open a link.",
     "work": {
       "label": "{{engine}} work terminal",
       "accessChanged": "Folder permissions changed and the original terminal stopped. Start it again to use the new permissions; the previous task will not resume automatically.",
@@ -2381,6 +2469,7 @@
       "resizeColumn": "Resize stacked panes"
     },
     "split": {
+      "serverGone": "This server was deleted from the list",
       "none": "No terminal to split",
       "tooMany": "At most 16 terminals can be open",
       "maxPanes": "A tab holds at most {{max}} panes",
@@ -2403,7 +2492,9 @@
       "scrollbackLines_one": "{{value}} line",
       "scrollbackLines_other": "{{value}} lines",
       "scrollbackHint": "More history uses more memory. Hold Shift while scrolling to view history when Claude Code, Codex or another program takes over the mouse.",
-      "quitHint": "Quitting stops terminals and work tasks. If psmux sessions are detected, you will be asked whether to close them."
+      "quitHint": "Quitting stops terminals and work tasks. If psmux sessions are detected, you will be asked whether to close them.",
+      "resume": "Continue the last tasks on startup",
+      "resumeHint": "Claude Code and Codex reopen the conversations that were open when you quit, and psmux attaches again. No message is sent and ordinary commands are not repeated."
     },
     "tabs": {
       "label": "Terminal tabs",
@@ -2418,6 +2509,7 @@
       "reconnect": "Reconnect"
     },
     "create": {
+      "remoteDirectory": "Remote folder",
       "shell": "Shell",
       "authorizedFolder": "Authorized folder",
       "authorizedFolderLabel": "Terminal authorized folder",
@@ -2432,6 +2524,71 @@
       "selectModel": "Select a model above to open OpenCode.",
       "wslMissing": "",
       "opencodeMissing": ""
+    },
+    "openRemoteFolder": "Browse this remote folder in the side panel",
+    "tools": {
+      "search": "Search output",
+      "save": "Save output to a file",
+      "clear": "Clear screen and scrollback"
+    },
+    "search": {
+      "label": "Find",
+      "none": "No results",
+      "invalid": "Invalid pattern",
+      "case": "Match case",
+      "word": "Whole word",
+      "regex": "Regular expression",
+      "previous": "Previous (Enter)",
+      "next": "Next (Shift+Enter)",
+      "close": "Close search"
+    },
+    "quick": {
+      "label": "Quick open",
+      "title": "Quick open: shells, servers, snippets (Ctrl+Shift+P)",
+      "search": "Type to filter",
+      "nothing": "Nothing matches",
+      "shells": "Shells on this computer",
+      "servers": "Servers",
+      "snippets": "Snippets",
+      "actions": "This terminal",
+      "needsTerminal": "Open a terminal first"
+    },
+    "broadcast": {
+      "label": "Broadcast input",
+      "start": "Broadcast input: type in one pane, every pane receives it",
+      "stop": "Stop broadcasting input",
+      "on": "Broadcasting",
+      "needsPanes": "Split the tab into panes first"
+    },
+    "paste": {
+      "confirm_one": "Paste {{count}} line? It runs at once.",
+      "confirm_other": "Paste {{count}} lines? Each one runs at once."
+    },
+    "look": {
+      "title": "Appearance and behaviour",
+      "reset": "Reset",
+      "scheme": "Colours",
+      "fontSize": "Font size",
+      "fontSizeHint": "Or hold Ctrl and scroll",
+      "smaller": "Smaller text",
+      "larger": "Larger text",
+      "font": "Font",
+      "cursor": "Cursor",
+      "cursors": {
+        "bar": "Bar",
+        "block": "Block",
+        "underline": "Underline"
+      },
+      "cursorBlink": "Blinking cursor",
+      "cursorBlinkHint": "Off: the cursor stays lit",
+      "confirmPaste": "Confirm before pasting several lines",
+      "confirmPasteHint": "Asks only when each line would run at once",
+      "copyOnSelect": "Copy on select",
+      "copyOnSelectHint": "Text selected with the mouse is copied automatically",
+      "highlight": "Highlight keywords",
+      "highlightHint": "Colours errors, warnings and addresses in plain output",
+      "gpu": "GPU rendering",
+      "gpuHint": "Smoother with heavy output; turn it off if the display looks wrong"
     }
   },
   "errorText": {
@@ -2538,5 +2695,485 @@
     "rename": "Rename",
     "renamePrompt": "Terminal name (empty restores the default)",
     "brainInput": "The assistant just typed here"
+  },
+  "agentBoard": {
+    "title": "Agents",
+    "buttonNeeds_one": "{{count}} agent needs you",
+    "buttonNeeds_other": "{{count}} agents need you",
+    "shortcut": "Next one that needs you:",
+    "empty": "No coding agent is running. Claude Code, Codex and OpenCode in Terminal and Work tabs show up here.",
+    "column": {
+      "needs": "Needs you",
+      "running": "Working",
+      "done": "Done today",
+      "idle": "Idle"
+    },
+    "status": {
+      "waiting": "Waiting for you",
+      "error": "Failed",
+      "running": "Working",
+      "review": "Ready for review",
+      "paused": "Stopped",
+      "done": "Done",
+      "idle": "Idle"
+    },
+    "closed": "closed",
+    "open": "Open",
+    "openBusy": "Finish or stop the current reply or recording first, then open the agent.",
+    "gone": "That tab is closed.",
+    "markDone": "Mark done",
+    "markDoneHint": "Accept this turn. A new request to the agent reopens it.",
+    "reopen": "Reopen",
+    "stop": "Stop",
+    "cancel": "Cancel",
+    "stopHint": "Interrupt its current turn (as Esc does in its terminal); while it waits for approval, this declines. The terminal stays open for the conversation.",
+    "stopTaskHint": "Stop this agent's task.",
+    "stopRunHint": "Stop this planned run and its running tasks.",
+    "quietHidden_one": "{{count}} agent in a quiet folder is not shown.",
+    "quietHidden_other": "{{count}} agents in quiet folders are not shown.",
+    "settings": "Notifications and quiet folders",
+    "notifications": "Desktop notifications",
+    "sound": "Sound for questions and failures",
+    "notificationsHint": "Only while this window is not in front: when an agent asks you something, fails, or finishes a turn.",
+    "quiet": "Quiet folders (no notifications, hidden from the board)",
+    "justNow": "now",
+    "minutes": "{{count}} min",
+    "hours": "{{count}} h"
+  },
+  "remote": {
+    "prompt": {
+      "newTitle": "First connection to this server",
+      "newHint": "This server’s identity is not saved yet. If you can, compare the fingerprint with the one from its administrator before trusting it. It is saved, so you are asked only once.",
+      "changedTitle": "The server’s identity has changed",
+      "changedHint": "The server sent a different key than the saved one. It may have been reinstalled, or someone may be impersonating it to capture your password. Check with its administrator before replacing the key.",
+      "savedKey": "Saved fingerprint",
+      "receivedKey": "Received fingerprint",
+      "fingerprint": "Fingerprint",
+      "understood": "I have confirmed that this server’s key really changed",
+      "replace": "Replace key and connect",
+      "trust": "Trust and connect",
+      "passwordTitle": "Enter password",
+      "passphraseTitle": "Enter key passphrase",
+      "interactiveTitle": "The server asks for verification",
+      "password": "Password",
+      "passphrase": "Passphrase",
+      "wrongPassword": "That password was not accepted. Try again.",
+      "wrongPassphrase": "That passphrase does not open the key. Try again.",
+      "wrongAnswer": "The server did not accept the last answer. Try again.",
+      "serverSays": "The server says:",
+      "remember": "Remember it and sign in automatically (encrypted on this computer)",
+      "noStorage": "This system has no encrypted storage, so the password is not saved.",
+      "continue": "Continue"
+    },
+    "host": {
+      "add": "Add server",
+      "edit": "Edit server",
+      "hint": "Passwords and passphrases are encrypted on this computer, never stored in the server list.",
+      "address": "Address",
+      "port": "Port",
+      "user": "User name",
+      "userPlaceholder": "Empty: your name on this computer",
+      "name": "Display name",
+      "group": "Group",
+      "auth": "Sign-in method",
+      "auths": {
+        "auto": "Automatic (agent, usual keys, password)",
+        "password": "Password",
+        "key": "Key file",
+        "agent": "SSH agent"
+      },
+      "keyFile": "Private key file",
+      "keyFileOptional": "Private key file (optional)",
+      "pickKey": "Choose a private key file",
+      "password": "Password (optional)",
+      "passphrase": "Key passphrase (optional)",
+      "savedPlaceholder": "Saved; leave empty to keep it",
+      "askPlaceholder": "Empty: ask when connecting",
+      "forget": "Forget the saved one",
+      "more": "Advanced options",
+      "directory": "Default folder",
+      "keepAlive": "Keep-alive (seconds)",
+      "startup": "Run after opening a terminal",
+      "jump": "Jump host",
+      "noJump": "None",
+      "proxy": "Proxy",
+      "noProxy": "None",
+      "proxyHost": "Proxy address",
+      "color": "Colour",
+      "noColor": "No colour",
+      "colorLabel": "Colour {{n}}"
+    },
+    "servers": {
+      "search": "Search, or type user@address",
+      "badAddress": "No saved server matches. Type user@address:port to connect directly.",
+      "enterConnects": "No saved server matches. Press Enter to connect to this address.",
+      "empty": "No servers yet. Add one, or import them from ~/.ssh/config.",
+      "import": "Import from ~/.ssh/config",
+      "importHint": "Choose the servers to import:",
+      "importVia": "through {{jump}}",
+      "importNeedsJump": "Imported. The jump hosts of these servers are not saved yet; edit the server and choose one: {{list}}",
+      "importNone": "~/.ssh/config has no servers that are not saved yet.",
+      "importButton_one": "Import {{count}} server",
+      "importButton_other": "Import {{count}} servers",
+      "ungrouped": "No group",
+      "open": "Open a terminal on {{name}}",
+      "connecting": "connecting",
+      "connected": "connected",
+      "disconnect": "Disconnect {{name}}",
+      "disconnectConfirm_one": "Disconnecting ends {{count}} terminal on this server. Continue?",
+      "disconnectConfirm_other": "Disconnecting ends {{count}} terminals on this server. Continue?",
+      "files": "Files on {{name}}",
+      "edit": "Edit {{name}}",
+      "remove": "Delete {{name}}",
+      "removeConfirm": "Delete the server “{{name}}”?",
+      "removeHint": "Its saved password and port forwards are deleted too. The server itself is not affected."
+    },
+    "side": {
+      "label": "Servers and commands",
+      "toggle": "Servers, files and snippets",
+      "close": "Close side panel",
+      "servers": "Servers",
+      "files": "Remote files",
+      "forwards": "Port forwards",
+      "monitor": "Server status",
+      "snippets": "Snippets",
+      "history": "Command history",
+      "server": "Server",
+      "choose": "Choose a server",
+      "chooseHint": "Choose a server above.",
+      "local": "this computer"
+    },
+    "files": {
+      "path": "Remote path",
+      "parent": "Parent folder",
+      "refresh": "Refresh",
+      "follow": "Go to the terminal’s folder",
+      "upload": "Upload files",
+      "uploadFolder": "Upload a folder",
+      "newFolder": "New folder",
+      "download": "Download selection",
+      "rename": "Rename",
+      "mode": "Permissions",
+      "remove": "Delete selection",
+      "clearSelection": "Clear selection",
+      "selected_one": "{{count}} selected",
+      "selected_other": "{{count}} selected",
+      "select": "Select {{name}}",
+      "loading": "Loading…",
+      "empty": "Empty folder. Drop files here to upload them.",
+      "truncated": "Too many files; only some are shown.",
+      "tooLarge": "{{name}} is too large to open here. Download it instead.",
+      "badName": "A name cannot contain /.",
+      "badMode": "Permissions are 3–4 octal digits, such as 644 or 755.",
+      "overwrite": "These names already exist on the server. Overwrite them? ({{names}})",
+      "removeConfirm_one": "Delete “{{name}}” from the server?",
+      "removeConfirm_other": "Delete “{{name}}” and others ({{count}} items) from the server?",
+      "removeHint": "Folders are deleted with everything in them. This cannot be undone.",
+      "drop": "Drop to upload to {{path}}"
+    },
+    "editor": {
+      "discard": "Discard unsaved changes?",
+      "saved": "Saved",
+      "reload": "Reload"
+    },
+    "transfers": {
+      "title": "Transfers",
+      "clear": "Clear finished",
+      "done": "Done",
+      "error": "Failed",
+      "cancelled": "Cancelled",
+      "cancel": "Cancel {{name}}",
+      "reveal": "Show in folder",
+      "files": "{{done}}/{{total}} files"
+    },
+    "forwards": {
+      "hint": "Ports on this computer are open to this computer only.",
+      "add": "Add forward",
+      "empty": "No port forwards yet.",
+      "type": "Type",
+      "types": {
+        "local": "Local → server",
+        "remote": "Server → local",
+        "dynamic": "SOCKS5 proxy"
+      },
+      "explain": {
+        "local": "Reach something the server can reach from this computer, such as its database or a web page.",
+        "remote": "Let the server reach something this computer can reach, such as a page you are developing.",
+        "dynamic": "Browse through the server: set this port as the SOCKS5 proxy of a browser."
+      },
+      "localPort": "Port on this computer",
+      "remotePort": "Port on the server",
+      "targetHost": "Target address",
+      "targetPort": "Target port",
+      "label": "Name (optional)",
+      "auto": "Start whenever a terminal opens on this server",
+      "start": "Start forward",
+      "stop": "Stop forward",
+      "remove": "Delete forward",
+      "connections_one": "{{count}} connection",
+      "connections_other": "{{count}} connections"
+    },
+    "monitor": {
+      "loading": "Reading the server’s status…",
+      "retry": "Try again",
+      "uptime": "up",
+      "days_one": "{{count}} day",
+      "days_other": "{{count}} days",
+      "cores_one": "{{count}} core",
+      "cores_other": "{{count}} cores",
+      "memory": "Memory",
+      "swap": "Swap",
+      "network": "Network",
+      "disks": "Disks",
+      "processes": "Busiest processes",
+      "command": "Command",
+      "chart": "CPU and memory over the last five minutes"
+    },
+    "snippets": {
+      "search": "Search snippets",
+      "add": "New snippet",
+      "empty": "Save commands you use often and type them with one click.",
+      "command": "Command",
+      "name": "Name (optional)",
+      "group": "Group (optional)",
+      "run": "Run it right away",
+      "edit": "Edit {{name}}",
+      "remove": "Delete {{name}}",
+      "removeConfirm": "Delete the snippet “{{name}}”?"
+    },
+    "history": {
+      "search": "Search past commands",
+      "everywhere": "Show every place (otherwise only {{name}})",
+      "enabled": "Record commands",
+      "empty": "Nothing yet. Commands you run in a terminal appear here.",
+      "off": "Recording is off.",
+      "keep": "Save as snippet",
+      "forget": "Remove from history",
+      "clear": "Clear history here",
+      "clearAll": "Clear all history",
+      "clearConfirm": "Clear the command history?",
+      "privacy": "Kept on this computer only. Commands that contain passwords or tokens, and commands that begin with a space, are not recorded."
+    },
+    "folders": {
+      "open": "Open a terminal in {{path}} on {{name}}",
+      "uses": "Used {{count}} times",
+      "pinned": "Pinned",
+      "pin": "Pin {{path}}",
+      "unpin": "Unpin {{path}}",
+      "files": "Show {{path}} in Files",
+      "forget": "Forget {{path}}",
+      "more": "{{count}} more folders",
+      "fewer": "Show fewer",
+      "quick": "Remote folders",
+      "pinHere": "Pin this folder (listed under the server and in the quick menu)",
+      "unpinHere": "Unpin this folder"
+    }
+  },
+  "command": {
+    "tab": "Command",
+    "runs": "Runs",
+    "new": "New run",
+    "status": {
+      "planning": "Planning",
+      "approval": "Plan needs approval",
+      "working": "Working",
+      "waiting": "Waiting for you",
+      "done": "Finished",
+      "stopped": "Stopped"
+    },
+    "taskStatus": {
+      "planned": "Planned",
+      "queued": "Queued",
+      "running": "Running",
+      "done": "Done",
+      "failed": "Failed",
+      "cancelled": "Cancelled"
+    },
+    "agent": {
+      "builtin": "Built-in agent",
+      "kind": "{{name}}: program",
+      "account": "{{name}}: account",
+      "model": "{{name}}: model",
+      "own": "Its own account",
+      "app": "A model of this app",
+      "global": "Global local model",
+      "globalModel": "Set by the global model routing",
+      "defaultModel": "Default model",
+      "chooseModel": "Choose a model",
+      "missing": "{{name}} was not found. Install it or choose another program.",
+      "modelMissing": "Choose a model."
+    },
+    "global": {
+      "loading": "Reading the global model routing…",
+      "forced": "Global local model: {{model}}",
+      "off": "The global model routing forces no model yet. Choose one and turn it on before these agents can start.",
+      "hint": "These agents send their requests to the local API service under their own default model names, and this model answers. Change it in Model connections → Ollama Nodes → Global Model Routing.",
+      "model": "Model for the global routing",
+      "noModels": "No free models available",
+      "enable": "Turn on global routing",
+      "effect": "Once on, every program connected to the local API service uses this model.",
+      "stopped": "The local API service is not running.",
+      "start": "Start service"
+    },
+    "form": {
+      "title": "Let several agents work on one goal",
+      "hint": "The commander reads the projects and splits up the work. Once you approve the plan, its tasks go to the workers and their results come back to the commander.",
+      "goal": "Goal",
+      "goalPlaceholder": "For example: add a sign-in endpoint to the backend, connect the web sign-in page to it and cover both with tests.",
+      "projects": "Projects",
+      "manage": "Manage folders",
+      "noProjects": "No authorized projects yet. Choose Manage folders to add one from this computer or a server.",
+      "tooMany": "Choose at most {{max}} projects.",
+      "commander": "Commander",
+      "commanderHint": "Reads the projects, plans, hands out tasks and checks them. It does not change files itself.",
+      "workers": "Workers",
+      "workersHint": "Describe what each one is good at; the commander chooses by that.",
+      "worker": "Worker {{n}}",
+      "addWorker": "Add",
+      "workerName": "Name",
+      "workerNote": "Good at (optional)",
+      "removeWorker": "Remove {{name}}",
+      "concurrency": "Tasks at the same time",
+      "autoStart": "Start without approval",
+      "autoStartHint": "Off: the tasks wait until you have read the plan.",
+      "risk": "Workers change files and run commands directly in projects marked “Can edit”. Commit important projects to Git first.",
+      "start": "Start planning"
+    },
+    "run": {
+      "talk": "Commander",
+      "tasks": "Tasks",
+      "show": "Show",
+      "stop": "Stop all",
+      "resume": "Continue remaining tasks",
+      "remove": "Delete this run",
+      "removeConfirm": "Delete “{{name}}”?",
+      "removeHint": "Files in the projects stay as they are.",
+      "gone": "This run no longer exists.",
+      "removeCopies_one": "The changes of {{count}} task were not applied yet and are deleted too.",
+      "removeCopies_other": "The changes of {{count}} tasks were not applied yet and are deleted too.",
+      "usage": "{{input}} in · {{output}} out",
+      "usageHint": "Tokens used by all agents",
+      "noTalk": "Nothing yet.",
+      "message": "Message the commander",
+      "later": "Message the commander (delivered after this turn)",
+      "change": "What should change? The commander plans again",
+      "approve": "The plan is ready",
+      "approveHint": "Open a task to change its instructions, worker or access before you approve.",
+      "approveButton": "Approve and start",
+      "reject": "Reject",
+      "report": "Summary",
+      "plan": "Plan",
+      "planning": "The commander is reading the projects and making a plan…",
+      "noTasks": "No tasks yet."
+    },
+    "task": {
+      "back": "Back to the tasks",
+      "stop": "Stop",
+      "retry": "Retry",
+      "start": "Start",
+      "tabs": {
+        "log": "Activity",
+        "result": "Result",
+        "changes": "Changes",
+        "terminal": "Terminal",
+        "order": "Instructions"
+      },
+      "noLog": "No output yet.",
+      "terminal": "Task terminal",
+      "terminalHint": "The agent works here. Type to answer it or step in; the commander gets its reply when the turn ends.",
+      "terminalEnded": "Ended",
+      "noChanges": "No files were changed.",
+      "worker": "Worker",
+      "access": "Access",
+      "isolation": "Where",
+      "shared": "In the project itself",
+      "worktree": "Separate copy (apply later)",
+      "copy": "Separate copy",
+      "instructions": "Instructions",
+      "attempt": "Attempt {{n}}",
+      "after": "after {{names}}",
+      "notApplied": "The changes are in a separate copy, not in the project yet.",
+      "applied": "The changes are in the project",
+      "apply": "Apply to the project",
+      "discard": "Delete the copy",
+      "discardConfirm": "Delete the separate copy of this task?",
+      "discardHint": "Changes that were not applied are lost.",
+      "message": "Give this agent a follow-up"
+    },
+    "log": {
+      "label": "Activity of {{name}}",
+      "tools_one": "{{count}} action",
+      "tools_other": "{{count}} actions",
+      "failed_one": "{{count}} failed",
+      "failed_other": "{{count}} failed",
+      "report": "Task reports for the commander",
+      "working": "{{name}} is working…"
+    },
+    "patch": {
+      "added": "added",
+      "deleted": "deleted",
+      "renamed": "renamed",
+      "binary": "Binary file; its content is not shown.",
+      "more_one": "{{count}} more line is not shown.",
+      "more_other": "{{count}} more lines are not shown."
+    },
+    "environment": {
+      "label": "Launch environment of {{name}}",
+      "tooltip": "Variables set before the program starts, such as CODEX_HOME for another account",
+      "default": "Default environment",
+      "option": "Environment: {{name}}",
+      "deleted": "Deleted environment",
+      "deletedHint": "This launch environment was deleted; choose another one.",
+      "manage": "Manage launch environments…",
+      "create": "New launch environment…",
+      "title": "Launch environments for {{program}}",
+      "hint": "These variables are set before {{program}} starts, as if you ran them in a terminal first. Point {{name}} to another folder to use another account. They apply when the program uses its own sign-in.",
+      "list": "Launch environments",
+      "add": "New",
+      "name": "Name",
+      "namePlaceholder": "For example: work account",
+      "variables": "Variables",
+      "syntax": "One per line. Paste PowerShell ($env:NAME = \"value\"), cmd (set NAME=value) or bash (export NAME=value) lines as they are; values may use $env:USERPROFILE, %USERPROFILE% or $HOME; an empty value removes the variable.",
+      "preview": "Resulting values",
+      "unset": "(removed)",
+      "missing": "The folder {{name}} points to does not exist: {{path}}",
+      "signedIn": "{{path}} holds a sign-in.",
+      "signedOut": "No sign-in in {{path}} yet: set this variable in a terminal and run {{command}} first.",
+      "keychain": "{{path}}: the sign-in may be in the system keychain and cannot be checked here.",
+      "defaultHome": "({{name}} is not set: the default folder)",
+      "remove": "Delete",
+      "confirmRemove": "Confirm delete",
+      "save": "Save and use"
+    }
+  },
+  "commander": {
+    "self": "Commander",
+    "views": "Commander and its agents",
+    "agents": "Agents · {{count}}",
+    "agentsTitle": "Agents the commander may start",
+    "agentsHint": "Changes apply at once: the commander sees them with list_agents. It asks you when it is unclear which agent should do a task.",
+    "reports_one": "{{count}} report waiting",
+    "reports_other": "{{count}} reports waiting",
+    "reportsHint": "Reports are typed into the commander's conversation when it is idle and its input line is empty.",
+    "mode": "How {{name}} runs",
+    "modeTerminal": "Visible terminal",
+    "modeBackground": "Background",
+    "noAgents": "No agents set up: the commander will ask you which program and model to use.",
+    "noEntries": "Nothing yet.",
+    "status": {
+      "running": "Running",
+      "done": "Done",
+      "failed": "Failed",
+      "stopped": "Stopped"
+    },
+    "stop": "Stop",
+    "closeTerminal": "Close terminal",
+    "closeTerminalHint": "Close only its terminal and the processes in it; its log stays and the commander can still continue it (in a new terminal).",
+    "closeAgent": "Close agent",
+    "closeAgentHint": "End this agent: its terminal and the processes in it close, and it leaves the list.",
+    "closeRunningConfirm": "{{id}} is still running. Stop it, close its terminal and processes, and remove it from the list?",
+    "viewTerminal": "Terminal",
+    "viewLog": "Log",
+    "waiting": "Waits for your answer in its terminal: {{question}}"
   }
 }

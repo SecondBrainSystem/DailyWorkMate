@@ -402,8 +402,8 @@ export function OllamaNodes() {
         <Card className="min-w-0">
           <CardHeading icon={Sparkles} title={t('ollama.routing.title')} description={t('ollama.routing.nodeDescription')} />
           <CardContent className="space-y-5">
-            <div className="grid gap-4 md:grid-cols-2">
-              <div className="space-y-3 rounded-xl border bg-muted/25 p-4">
+            <div className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr))]">
+              <div className="min-w-0 space-y-3 rounded-xl border bg-muted/25 p-4">
                 <div className="space-y-1.5 rounded-lg border border-dashed bg-background/60 p-3" data-forced-model-pointer={forced?.id || ''}>
                   <Label>{t('ollama.routing.forceModel')}</Label>
                   <p className="text-xs text-muted-foreground">
@@ -413,18 +413,18 @@ export function OllamaNodes() {
                   {forced && !forcedOllama ? <p className="text-xs text-muted-foreground">{t('ollama.routing.forcedNotOllama')}</p> : null}
                 </div>
                 <div className="flex items-center justify-between gap-4">
-                  <div><Label>{t('ollama.routing.originalModel')}</Label><p className="mt-1 text-xs text-muted-foreground">{t('ollama.routing.originalModelHint')}</p></div>
-                  <Switch aria-label={t('ollama.routing.originalModel')} disabled={loading || !config || routingBusy} checked={Boolean(routing.routeOriginalModel)} onCheckedChange={enabled => void toggleOriginalModel(enabled)} />
+                  <div className="min-w-0"><Label>{t('ollama.routing.originalModel')}</Label><p className="mt-1 text-xs text-muted-foreground">{t('ollama.routing.originalModelHint')}</p></div>
+                  <Switch className="shrink-0" aria-label={t('ollama.routing.originalModel')} disabled={loading || !config || routingBusy} checked={Boolean(routing.routeOriginalModel)} onCheckedChange={enabled => void toggleOriginalModel(enabled)} />
                 </div>
               </div>
-              <div className="space-y-3 rounded-xl border bg-muted/25 p-4">
+              <div className="min-w-0 space-y-3 rounded-xl border bg-muted/25 p-4">
                 {forced && !forcedOllama ? <div className="space-y-2">
                   <Label>{t('ollama.routing.selectNode')}</Label>
                   <p className="text-xs text-muted-foreground">{t('ollama.routing.nodesUnused')}</p>
                 </div> : <>
                 <div className="flex items-center justify-between gap-4">
-                  <div><Label>{t('ollama.routing.autoUrl')}</Label><p className="mt-1 text-xs text-muted-foreground">{t('ollama.routing.autoUrlHint')}</p></div>
-                  <Switch aria-label={t('ollama.routing.autoUrl')} disabled={loading || !config || routingBusy || !routingActive} checked={routing.autoSelectUrl} onCheckedChange={autoSelectUrl => void saveRouting({ autoSelectUrl })} />
+                  <div className="min-w-0"><Label>{t('ollama.routing.autoUrl')}</Label><p className="mt-1 text-xs text-muted-foreground">{t('ollama.routing.autoUrlHint')}</p></div>
+                  <Switch className="shrink-0" aria-label={t('ollama.routing.autoUrl')} disabled={loading || !config || routingBusy || !routingActive} checked={routing.autoSelectUrl} onCheckedChange={autoSelectUrl => void saveRouting({ autoSelectUrl })} />
                 </div>
                 <Select value={routing.providerId} onValueChange={providerId => void saveRouting({ providerId })} disabled={loading || !config || routingBusy || routing.autoSelectUrl || !routingActive || fixedNodeOptions.length === 0}>
                   <SelectTrigger aria-label={t('ollama.routing.selectNode')}><SelectValue placeholder={t('ollama.routing.selectNode')} /></SelectTrigger>

@@ -27,6 +27,7 @@ interface Entry {
   /** Retained while this tab is open so a crashed display client can rejoin its live server. */
   runtime: PreparedTerminal | null
   label?: string
+  workSession?: string
   stopping?: Promise<void>
 }
 
@@ -44,7 +45,7 @@ export class OpenCodeTerminalService {
     if (!/^[a-f0-9-]{32,36}$/.test(id)) throw new Error('Invalid terminal ID')
     if (this.entries.has(id)) throw new Error('This OpenCode terminal is already open')
     if (this.entries.size >= MAX_OPENCODE_TERMINALS) throw new Error(`最多同时打开 ${MAX_OPENCODE_TERMINALS} 个工作标签。 / At most ${MAX_OPENCODE_TERMINALS} work tabs can be open at once.`)
-    const entry: Entry = { pty: null, current: { id, sessionId: '', running: false, starting: true, data: '', cursor: 0, error: '', reset: false }, output: emptyOutput(), attachment: null, runtime: null, label: input.label }
+    const entry: Entry = { pty: null, current: { id, sessionId: '', running: false, starting: true, data: '', cursor: 0, error: '', reset: false }, output: emptyOutput(), attachment: null, runtime: null, label: input.label, workSession: input.workSession }
     this.entries.set(id, entry)
     try {
       const runtime = await this.agent.prepareTerminal(input)
@@ -84,7 +85,7 @@ export class OpenCodeTerminalService {
     })
     entry.pty = terminal
     entry.current = { ...entry.current, sessionId: runtime.sessionId, running: true, starting: false, error: '' }
-    this.mirrors.open(id, { source: 'opencode', directory: runtime.directory, label: entry.label, ...size })
+    this.mirrors.open(id, { source: 'opencode', directory: runtime.directory, label: entry.label, workSession: entry.workSession, ...size })
     terminal.onData(chunk => {
       if (this.entries.get(id) !== entry || entry.pty !== terminal) return
       entry.output = appendOutput(entry.output, chunk, OUTPUT_LIMIT)

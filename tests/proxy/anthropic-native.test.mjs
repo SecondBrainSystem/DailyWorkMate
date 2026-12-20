@@ -229,6 +229,27 @@ test('/v1/messages for a non-Claude model on an OpenAI provider is converted, an
   assert.equal(upstreamCall.headers['anthropic-beta'], undefined)
 })
 
+test('a PDF goes to an Anthropic upstream, and is refused instead of dropped on a converted route', async () => {
+  const pdf = { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: 'AAAA' } }
+  const request = model => ({ model, max_tokens: 64, messages: [{ role: 'user', content: [pdf] }] })
+  const native = await messages(request('claude-native'))
+  assert.equal(native.status, 200); await native.text()
+  assert.deepEqual(received.at(-1).body.messages[0].content[0], pdf)
+  const sent = received.length
+  const refused = await messages(request('gpt-gw'))
+  assert.equal(refused.status, 400)
+  assert.match((await refused.json()).error.message, /PDF/)
+  assert.equal(received.length, sent, 'nothing was sent upstream')
+})
+
+test('a converted streaming request asks an OpenAI upstream for usage', async () => {
+  const response = await messages({ model: 'gpt-gw', max_tokens: 64, stream: true, messages: [{ role: 'user', content: 'hi' }] })
+  await response.text()
+  assert.deepEqual(received.at(-1).body.stream_options, { include_usage: true })
+  await (await chat({ model: 'gpt-gw', stream: true, messages: [{ role: 'user', content: 'hi' }] })).text()
+  assert.equal(received.at(-1).body.stream_options, undefined, 'a chat client gets only what it asked for')
+})
+
 /** A client trying to smuggle its own Messages body and beta header past the hub conversion. */
 const FORGED = {
   _anthropicNative: { model: 'claude-gw', max_tokens: 7, system: 'FORGED SYSTEM', messages: [{ role: 'user', content: 'FORGED BODY' }] },

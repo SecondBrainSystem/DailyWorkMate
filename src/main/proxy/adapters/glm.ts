@@ -23,6 +23,7 @@ import {
 } from '../utils/streamToolHandler'
 import { getProviderToolProfile } from '../toolCalling/providerProfiles'
 import { ToolStreamParser } from '../toolCalling/ToolStreamParser'
+import { messageText, withMessageText } from './messageText'
 import type { ToolCallingPlan } from '../toolCalling/types'
 
 const GLM_API_BASE = 'https://chatglm.cn/chatglm'
@@ -319,11 +320,11 @@ export class GLMAdapter {
       if (msg.role === 'assistant' && msg.tool_calls && msg.tool_calls.length > 0) {
         return {
           ...msg,
-          content: toolProfile.formatAssistantToolCalls(msg.tool_calls.map(tc => ({
+          content: withMessageText(msg.content, toolProfile.formatAssistantToolCalls(msg.tool_calls.map(tc => ({
             id: tc.id,
             name: tc.function.name,
             arguments: tc.function.arguments,
-          }))),
+          })))),
         }
       }
       // Handle tool response message
@@ -333,7 +334,7 @@ export class GLMAdapter {
           role: 'user' as const,
           content: toolProfile.formatToolResult({
             toolCallId: msg.tool_call_id,
-            content: String(msg.content || ''),
+            content: messageText(msg.content),
           }),
         }
       }
@@ -362,10 +363,7 @@ export class GLMAdapter {
         // Include any tool results after the last user message
         for (let i = lastUserIdx + 1; i < processedMessages.length; i++) {
           if (processedMessages[i].role === 'user') {
-            const toolText = typeof processedMessages[i].content === 'string' 
-              ? processedMessages[i].content 
-              : ''
-            textContent += '\n' + toolText
+            textContent += '\n' + messageText(processedMessages[i].content)
           }
         }
         
@@ -927,7 +925,8 @@ export class GLMStreamHandler {
               this.conversationId = result.conversation_id
             }
 
-            if (result.status !== 'finish') {
+            // 'intervene' also ends a reply: GLM stopped it and may say why (same as handleStream).
+            if (result.status !== 'finish' && result.status !== 'intervene') {
               if (result.parts) {
                 // Accumulate parts (same as handleStream), don't replace
                 // GLM sends incremental parts, each event only contains new content
@@ -1003,6 +1002,8 @@ export class GLMStreamHandler {
                 if (partReasoning) fullReasoning += (fullReasoning.length > 0 ? '\n' : '') + partReasoning
               })
 
+              if (result.status === 'intervene' && result.last_error?.intervene_text) fullText += '\n\n' + result.last_error.intervene_text
+
               const { content: cleanContent, toolCalls } = this.toolCallingPlan?.shouldParseResponse
                 ? { content: fullText, toolCalls: [] }
                 : parseToolCallsFromText(fullText, 'glm')
@@ -1017,7 +1018,7 @@ export class GLMStreamHandler {
                     message: {
                       role: 'assistant',
                       content: toolCalls.length > 0 ? null : cleanContent.trim(),
-                      reasoning_content: fullReasoning || null,
+                      ...(fullReasoning ? { reasoning_content: fullReasoning } : {}),
                       ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {})
                     },
                     finish_reason: toolCalls.length > 0 ? 'tool_calls' : 'stop',
@@ -1036,22 +1037,7 @@ export class GLMStreamHandler {
       const decode = utf8Decoder()
       stream.on('data', (buffer: Buffer) => parser.feed(decode(buffer)))
       stream.once('error', reject)
-      stream.once('close', () => {
-        resolve({
-          id: this.conversationId,
-          model: this.model,
-          object: 'chat.completion',
-          choices: [
-            {
-              index: 0,
-              message: { role: 'assistant', content: '', reasoning_content: null },
-              finish_reason: 'stop',
-            },
-          ],
-          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
-          created: Math.floor(Date.now() / 1000),
-        })
-      })
+      stream.once('close', () => reject(new Error('Upstream connection closed before completion')))
     })
   }
 

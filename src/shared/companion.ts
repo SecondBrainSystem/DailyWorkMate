@@ -1,6 +1,11 @@
+import { isCliEnvironmentId } from './cliEnvironments.ts'
+
 export type CompanionMode = 'chat' | 'agent'
 export type AvatarState = 'idle' | 'listening' | 'thinking' | 'speaking' | 'working'
 export interface WorkspaceGrant { id: string; path: string; name: string; writable: boolean }
+/** A folder on a saved server. Kept apart from WorkspaceGrant, so a path of a server is never taken for one of this computer. */
+export interface RemoteWorkspace { id: string; hostId: string; path: string; name: string; writable: boolean }
+export interface RemoteWorkspaceInput { hostId: string; path: string; name?: string; writable: boolean; groupId?: string }
 export interface WorkspaceGroup { id: string; name: string; workspaceIds: string[] }
 export interface WorkspaceGroupInput { id?: string; name: string; workspaceIds: string[] }
 export interface DroppedFolder { path: string; name: string; workspaceId?: string; writable: boolean }
@@ -60,6 +65,8 @@ export interface CompanionSnapshot {
   warnings?: string[]
   settings: CompanionSettings
   workspaces: WorkspaceGrant[]
+  remoteWorkspaces?: RemoteWorkspace[]
+  /** Members can be local and remote workspaces. */
   groups: WorkspaceGroup[]
   /** Legacy chat messages from before history moved to the renderer, for one-time migration. */
   messages: CompanionMessage[]
@@ -134,6 +141,7 @@ export interface CompanionAPI {
   resetAvatar: () => Promise<CompanionSnapshot>
   resetAvatarModel: () => Promise<CompanionSnapshot>
   addWorkspace: () => Promise<CompanionSnapshot>
+  addRemoteWorkspace: (input: RemoteWorkspaceInput) => Promise<CompanionSnapshot>
   inspectFolders: (paths: string[]) => Promise<DroppedFolder[]>
   importWorkspaces: (input: WorkspaceImportInput) => Promise<CompanionSnapshot>
   openWorkspace: (id: string, relativePath?: string) => Promise<void>
@@ -162,7 +170,35 @@ export interface CompanionAPI {
 
 export interface TerminalInput extends Omit<AgentInput, 'prompt'> { cols: number; rows: number; terminalId?: string
   /** Work session title, shown to the terminal supervisor. */
-  label?: string }
+  label?: string
+  /** The Work session this terminal shows, so the agent board can open it. */
+  workSession?: string
+  /** A commander tab: the agents it may start. Requires `workSession`. */
+  commander?: import('./commander').CommanderSetup
+  /**
+   * The user moved this tab to other folders: its Claude Code conversation goes on there. Without it a saved session
+   * of another folder scope is refused (see claudeCode.ts claudeSessionId).
+   */
+  movedSession?: boolean
+  /** The program of a terminal tab and its sign-in; without it, Claude Code on the tab's model of this app. */
+  cli?: TerminalCli
+  /** The view's foreground and background, with which the program's colour queries are answered (see terminalReplies.ts). */
+  colors?: import('./terminalReplies.ts').TerminalColors }
+/**
+ * The program of a terminal Work tab (`engine: 'claude'`) and its sign-in. `own`: the program's own account and settings,
+ * `model` optional. `app`: the tab's model of this application. `global`: the local API service under the program's own
+ * model name, answered by the model the global routing forces; no model.
+ */
+export interface TerminalCli { kind: 'claude' | 'codex'; account: 'own' | 'app' | 'global'
+  /** A launch environment of the user's, on the program's own sign-in (see cliEnvironments.ts). */
+  environment?: string }
+export function readTerminalCli(value: unknown): TerminalCli {
+  if (value === undefined) return { kind: 'claude', account: 'app' }
+  const item = value as TerminalCli
+  if (!item || typeof item !== 'object' || (item.kind !== 'claude' && item.kind !== 'codex') || !['own', 'app', 'global'].includes(item.account)) throw new Error('Invalid terminal program')
+  if (item.environment !== undefined && (item.account !== 'own' || !isCliEnvironmentId(item.environment))) throw new Error('Invalid launch environment')
+  return { kind: item.kind, account: item.account, ...(item.environment ? { environment: item.environment } : {}) }
+}
 export interface TerminalSnapshot {
   id: string; sessionId: string; running: boolean; data: string; cursor: number; error: string; reset: boolean
   /** Startup is still pending; a disconnected view must wait rather than replace this process. */

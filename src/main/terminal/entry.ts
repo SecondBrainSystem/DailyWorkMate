@@ -7,7 +7,11 @@ import path from 'node:path'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { TerminalHost } from './host'
 import type { TerminalContext } from './host'
+import { sshOperation } from '../ssh/operations'
 import type { TerminalCreateInput, TerminalPreferences } from '../../shared/terminal'
+
+// A remote text file being saved, or a command's input, is the largest request.
+const REQUEST_LIMIT = 6 * 1024 * 1024
 
 async function run() {
   const home = process.env.DAILYWORKMATE_TERMINAL_HOME!
@@ -48,11 +52,12 @@ async function run() {
       if (request.method !== 'POST' || request.url !== '/command') { response.writeHead(404).end(); return }
       let raw = ''
       request.setEncoding('utf8')
-      for await (const chunk of request) { raw += chunk; if (raw.length > 256 * 1024) throw new Error('Terminal request exceeds size limit') }
+      for await (const chunk of request) { raw += chunk; if (raw.length > REQUEST_LIMIT) throw new Error('Terminal request exceeds size limit') }
       const value = JSON.parse(raw)
       let result: unknown
       switch (value.action) {
-        case 'ping': result = { protocol: 1, modelConnections: true, events: true }; break
+        case 'ping': result = { protocol: 1, modelConnections: true, events: true, ssh: true }; break
+        case 'ssh': result = await sshOperation(host.ssh, value.operation, value.args); break
         case 'sync': result = await host.sync(value.context as TerminalContext); break
         case 'state': result = host.state(); break
         case 'create': result = await host.create(value.input as TerminalCreateInput); break

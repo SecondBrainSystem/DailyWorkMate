@@ -6,6 +6,7 @@ import { SettingList, SettingRow } from '@/components/ui/setting-row'
 import { Switch } from '@/components/ui/switch'
 import { Button } from '@/components/ui/button'
 import { useToast } from '@/hooks/use-toast'
+import { useNavigationBlocker } from '@/hooks/use-navigation-blocker'
 import { Settings2 } from 'lucide-react'
 
 export function SessionManagement() {
@@ -27,6 +28,7 @@ export function SessionManagement() {
   })
 
   const [hasChanges, setHasChanges] = useState(false)
+  useNavigationBlocker('session-changes', hasChanges, { message: t('proxy.unsavedChangesDescription') })
 
   useEffect(() => {
     loadConfig()

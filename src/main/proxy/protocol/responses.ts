@@ -10,7 +10,7 @@
  * internal/gateway/responses.go
  */
 import { ModelFeatureError } from '../modelFeatures.ts'
-import type { ChatCompletionRequest, ChatCompletionTool, ChatCompletionToolChoice, ChatMessage, ChatMessageContent } from '../types'
+import { SEARCH_OFFERED, type ChatCompletionRequest, type ChatCompletionTool, type ChatCompletionToolChoice, type ChatMessage, type ChatMessageContent } from '../types.ts'
 
 type JsonObject = Record<string, any>
 
@@ -89,12 +89,86 @@ export function escapeControlChars(text: string): string {
   return text.replace(/[\u0000-\u001f]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`)
 }
 
-/** Names of the custom tools a Responses request offers (empty for anything else). */
+// ---------------------------------------------------------------------------
+// Declared tools
+// ---------------------------------------------------------------------------
+
+// Codex's recent models use "Responses lite": no `tools` field, the tools come as an `additional_tools` input item.
+// Its client-side tool search (`{type:'tool_search', execution:'client'}`) finds further tools; Codex sends them back
+// in a `tool_search_output` item, and they can be called from then on.
+// Follows openai/codex (Apache-2.0): codex-rs/core/src/client.rs (additional_tools), codex-rs/core/src/tools/router.rs
+// (a client tool_search_call) and codex-rs/protocol/src/models.rs (AdditionalTools, ToolSearchCall, ToolSearchOutput).
+
+/** The name a client tool search is offered under, and the name its calls come back with. */
+export const TOOL_SEARCH = 'tool_search'
+const TOOL_SEARCH_PARAMETERS = Object.freeze({
+  type: 'object',
+  properties: { query: { type: 'string', description: 'Search query for deferred tools.' }, limit: { type: 'number', description: 'Maximum number of tools to return.' } },
+  required: ['query'],
+})
+const isClientToolSearch = (tool: unknown) => isObject(tool) && tool.type === 'tool_search' && tool.execution === 'client'
+
+/** A tool a request declares; `searched` when a tool search returned it (it may be returned more than once). */
+interface DeclaredTool { tool: unknown; param: string; searched: boolean }
+/** `tools`, then the tools of `additional_tools` and `tool_search_output` input items, in order. */
+function declaredTools(body: unknown): DeclaredTool[] {
+  if (!isObject(body)) return []
+  const top: DeclaredTool[] = Array.isArray(body.tools) ? body.tools.map((tool: unknown, index: number) => ({ tool, param: `tools[${index}]`, searched: false })) : []
+  const input: unknown[] = Array.isArray(body.input) ? body.input : []
+  return [...top, ...input.flatMap((item, index) => isObject(item) && (item.type === 'additional_tools' || item.type === 'tool_search_output') && Array.isArray(item.tools)
+    ? item.tools.map((tool: unknown, inner: number) => ({ tool, param: `input[${index}].tools[${inner}]`, searched: item.type === 'tool_search_output' }))
+    : [])]
+}
+
+/** Names of the custom tools a Responses request offers, nested ones by their flat name (empty for anything else). */
 export function responsesCustomToolNames(body: unknown): Set<string> {
-  const tools: unknown[] = isObject(body) && Array.isArray(body.tools) ? body.tools : []
-  return new Set(tools
-    .filter((tool): tool is JsonObject => isObject(tool) && tool.type === 'custom' && typeof tool.name === 'string' && tool.name !== '')
-    .map(tool => tool.name as string))
+  const named = (tool: unknown): tool is JsonObject & { name: string } => isObject(tool) && typeof tool.name === 'string' && tool.name !== ''
+  return new Set(declaredTools(body).flatMap(({ tool }) => !named(tool) ? []
+    : tool.type === 'custom' ? [tool.name]
+      : tool.type === 'namespace' && Array.isArray(tool.tools)
+        ? tool.tools.filter((nested: unknown) => named(nested) && nested.type === 'custom').map((nested: { name: string }) => namespacedToolName(tool.name, nested.name)) : []))
+}
+
+/** Whether a Responses request offers Codex's client tool search: a call to it becomes a tool_search_call item. */
+export function responsesToolSearch(body: unknown): boolean {
+  return declaredTools(body).some(({ tool }) => isClientToolSearch(tool))
+}
+
+// ---------------------------------------------------------------------------
+// Namespaced tools
+// ---------------------------------------------------------------------------
+
+// Codex groups some tools as `{type:'namespace', name, tools:[...]}` (its sub-agents, goals, questions for the user,
+// MCP servers) and resolves a call to one of them by `namespace` + `name`. Chat upstreams know flat function names
+// only: a nested tool is offered as `<namespace>__<name>` (or by its name alone when that already starts with the
+// namespace, as Codex names MCP tools), and a call to it gets its namespace back.
+// Follows openai/codex (Apache-2.0): codex-rs/protocol/src/models.rs (ResponseItem::FunctionCall.namespace) and
+// codex-rs/core/src/tools/router.rs (build_tool_call: a call is resolved by namespace and name).
+
+/** A tool inside a namespace, by the flat name the Chat upstream sees. */
+export interface NamespacedTool { namespace: string; name: string }
+/** Codex's default namespace: a call without a namespace goes there, so its tools keep their own names. */
+const DEFAULT_NAMESPACE = 'functions'
+export function namespacedToolName(namespace: string, name: string): string {
+  return namespace === DEFAULT_NAMESPACE || name.startsWith(namespace) ? name : namespace + '__' + name
+}
+/** The tools inside namespaces that a Responses request offers, by flat name. */
+export function responsesNamespacedTools(body: unknown): Map<string, NamespacedTool> {
+  const found = new Map<string, NamespacedTool>()
+  for (const { tool } of declaredTools(body)) {
+    if (!isObject(tool) || tool.type !== 'namespace' || typeof tool.name !== 'string' || !tool.name || tool.name === DEFAULT_NAMESPACE || !Array.isArray(tool.tools)) continue
+    for (const nested of tool.tools) {
+      if (isObject(nested) && (nested.type === 'function' || nested.type === 'custom') && typeof nested.name === 'string' && nested.name) {
+        found.set(namespacedToolName(tool.name, nested.name), { namespace: tool.name, name: nested.name })
+      }
+    }
+  }
+  return found
+}
+const NO_NAMESPACES: ReadonlyMap<string, NamespacedTool> = new Map()
+/** A Responses item's tool name as the Chat upstream knows it. */
+function flatToolName(raw: JsonObject): string {
+  return typeof raw.namespace === 'string' && raw.namespace ? namespacedToolName(raw.namespace, raw.name) : raw.name
 }
 
 /** Normalizes the optional custom tool names an encoder is given. */
@@ -258,6 +332,15 @@ function draftMessage(draft: AssistantDraft): ChatMessage | undefined {
   }
 }
 
+/** A client tool search's result as tool text; the tools themselves are offered with the request's tools. */
+function searchResult(tools: unknown): string {
+  const names = (Array.isArray(tools) ? tools : []).flatMap((tool: unknown) => !isObject(tool) || typeof tool.name !== 'string' || !tool.name ? []
+    : tool.type === 'namespace' && Array.isArray(tool.tools)
+      ? tool.tools.flatMap((nested: unknown) => isObject(nested) && typeof nested.name === 'string' && nested.name ? [namespacedToolName(tool.name as string, nested.name)] : [])
+      : [tool.name])
+  return names.length ? 'These tools are now available: ' + names.join(', ') : 'No matching tools found.'
+}
+
 /** Converts Responses `input` items into Chat messages; consecutive assistant output is merged. */
 function inputToMessages(input: unknown): ChatMessage[] {
   if (typeof input === 'string') return [{ role: 'user', content: input }]
@@ -297,7 +380,7 @@ function inputToMessages(input: unknown): ChatMessage[] {
         const callId = typeof raw.call_id === 'string' && raw.call_id ? raw.call_id : typeof raw.id === 'string' && raw.id ? raw.id : ''
         if (!callId) fail('function_call 缺少 call_id。', 'function_call requires a call_id.', param)
         const args = typeof raw.arguments === 'string' ? raw.arguments : raw.arguments === undefined ? '{}' : JSON.stringify(raw.arguments)
-        draft = { ...draft, toolCalls: [...draft.toolCalls, { id: callId, type: 'function', function: { name: raw.name, arguments: args } }] }
+        draft = { ...draft, toolCalls: [...draft.toolCalls, { id: callId, type: 'function', function: { name: flatToolName(raw), arguments: args } }] }
         return
       }
       case 'custom_tool_call': {
@@ -308,7 +391,7 @@ function inputToMessages(input: unknown): ChatMessage[] {
           fail('custom_tool_call 的 input 必须是字符串。', 'custom_tool_call input must be a string.', param)
         }
         const args = JSON.stringify({ input: typeof raw.input === 'string' ? raw.input : '' })
-        draft = { ...draft, toolCalls: [...draft.toolCalls, { id: callId, type: 'function', function: { name: raw.name, arguments: args } }] }
+        draft = { ...draft, toolCalls: [...draft.toolCalls, { id: callId, type: 'function', function: { name: flatToolName(raw), arguments: args } }] }
         return
       }
       case 'reasoning': {
@@ -329,6 +412,24 @@ function inputToMessages(input: unknown): ChatMessage[] {
       case 'web_search_call':
         // A finished hosted search: its findings are already in the following message text.
         return
+      case 'additional_tools':
+        // Tool declarations (Responses lite), offered with the request's tools.
+        return
+      case 'tool_search_call': {
+        // A hosted search has nothing to replay; a client one is a call of the tool_search function.
+        if (raw.execution !== 'client') return
+        if (typeof raw.call_id !== 'string' || !raw.call_id) fail('tool_search_call 缺少 call_id。', 'tool_search_call requires a call_id.', param)
+        const args = typeof raw.arguments === 'string' ? raw.arguments : JSON.stringify(raw.arguments ?? {})
+        draft = { ...draft, toolCalls: [...draft.toolCalls, { id: raw.call_id, type: 'function', function: { name: TOOL_SEARCH, arguments: args } }] }
+        return
+      }
+      case 'tool_search_output': {
+        if (raw.execution !== 'client') return
+        flush()
+        if (typeof raw.call_id !== 'string' || !raw.call_id) fail('tool_search_output 缺少 call_id。', 'tool_search_output requires a call_id.', param)
+        messages.push({ role: 'tool', tool_call_id: raw.call_id, content: searchResult(raw.tools) })
+        return
+      }
       case 'item_reference':
         return fail(
           '不支持 item_reference：本代理不保存历史，请发送完整的对话内容。',
@@ -343,46 +444,67 @@ function inputToMessages(input: unknown): ChatMessage[] {
   return messages
 }
 
-function convertTools(tools: unknown): { tools: ChatCompletionTool[]; webSearch: boolean } {
-  if (tools === undefined || tools === null) return { tools: [], webSearch: false }
-  if (!Array.isArray(tools)) fail('tools 必须是数组。', 'tools must be an array.', 'tools')
+function convertTools(body: JsonObject): { tools: ChatCompletionTool[]; webSearch: boolean } {
+  if (body.tools !== undefined && body.tools !== null && !Array.isArray(body.tools)) fail('tools 必须是数组。', 'tools must be an array.', 'tools')
+  const declared = declaredTools(body)
   let webSearch = false
   const converted: ChatCompletionTool[] = []
-  tools.forEach((tool: unknown, index: number) => {
-    const param = `tools[${index}]`
-    if (!isObject(tool)) fail('tools 中的每一项都必须是对象。', 'Every tool must be an object.', param)
-    if (tool.type === 'function') {
-      if (typeof tool.name !== 'string' || !tool.name) fail('函数工具缺少 name。', 'Function tools require a name.', param)
-      converted.push({
-        type: 'function',
-        function: {
-          name: tool.name,
-          ...(typeof tool.description === 'string' ? { description: tool.description } : {}),
-          ...(isObject(tool.parameters) ? { parameters: tool.parameters } : {}),
-          ...(typeof tool.strict === 'boolean' ? { strict: tool.strict } : {}),
-        },
-      } as ChatCompletionTool)
+  /** A function or custom tool as a Chat function, under its flat name; `group` is the namespace it sits in. */
+  const convert = (tool: JsonObject, param: string, searched: boolean, group?: { name: string; description?: unknown }) => {
+    if (typeof tool.name !== 'string' || !tool.name) {
+      tool.type === 'custom' ? fail('custom 工具缺少 name。', 'Custom tools require a name.', param) : fail('函数工具缺少 name。', 'Function tools require a name.', param)
+    }
+    const name = group ? namespacedToolName(group.name, tool.name) : tool.name
+    // A search may return a tool again.
+    if (searched && converted.some(known => known.function.name === name)) return
+    const context = group && typeof group.description === 'string' && group.description ? group.description + '\n\n' : ''
+    if (tool.type === 'custom') {
+      converted.push({ type: 'function', function: { name, description: context + customToolDescription(tool), parameters: { ...CUSTOM_TOOL_PARAMETERS } } } as ChatCompletionTool)
       return
     }
-    if (tool.type === 'custom') {
-      if (typeof tool.name !== 'string' || !tool.name) fail('custom 工具缺少 name。', 'Custom tools require a name.', param)
-      converted.push({
-        type: 'function',
-        function: { name: tool.name, description: customToolDescription(tool), parameters: { ...CUSTOM_TOOL_PARAMETERS } },
-      } as ChatCompletionTool)
+    const description = typeof tool.description === 'string' ? context + tool.description : context.trim()
+    converted.push({
+      type: 'function',
+      function: {
+        name,
+        ...(description ? { description } : {}),
+        ...(isObject(tool.parameters) ? { parameters: tool.parameters } : {}),
+        ...(typeof tool.strict === 'boolean' ? { strict: tool.strict } : {}),
+      },
+    } as ChatCompletionTool)
+  }
+  declared.forEach(({ tool, param, searched }) => {
+    if (!isObject(tool)) fail('tools 中的每一项都必须是对象。', 'Every tool must be an object.', param)
+    if (tool.type === 'function' || tool.type === 'custom') { convert(tool, param, searched); return }
+    if (tool.type === 'namespace') {
+      if (typeof tool.name !== 'string' || !tool.name) fail('namespace 工具缺少 name。', 'Namespace tools require a name.', param)
+      if (!Array.isArray(tool.tools)) fail('namespace 工具缺少 tools。', 'Namespace tools require a tools list.', param)
+      tool.tools.forEach((nested: unknown, inner: number) => {
+        const nestedParam = `${param}.tools[${inner}]`
+        if (!isObject(nested) || (nested.type !== 'function' && nested.type !== 'custom')) {
+          fail('namespace 中不支持该工具，只支持 function 和 custom 工具。', 'Unsupported tool in a namespace; a namespace may only hold function and custom tools.', nestedParam)
+        }
+        convert(nested, nestedParam, searched, { name: tool.name, description: tool.description })
+      })
+      return
+    }
+    if (tool.type === 'tool_search') {
+      // A hosted search runs over the deferred tools in `tools`, which are offered directly instead.
+      if (!isClientToolSearch(tool)) return
+      convert({ type: 'function', name: TOOL_SEARCH, description: tool.description, parameters: isObject(tool.parameters) ? tool.parameters : { ...TOOL_SEARCH_PARAMETERS } }, param, searched)
       return
     }
     if (typeof tool.type === 'string' && WEB_SEARCH_TOOLS.test(tool.type)) {
       webSearch = true
       return
     }
-    fail(`不支持内置工具 ${String(tool.type)}，只支持 function、custom 和 web_search。`, `Unsupported built-in tool ${String(tool.type)}; only function, custom and web_search tools are supported.`, param)
+    fail(`不支持内置工具 ${String(tool.type)}，只支持 function、custom、namespace、tool_search 和 web_search。`, `Unsupported built-in tool ${String(tool.type)}; only function, custom, namespace, tool_search and web_search tools are supported.`, param)
   })
-  // A call to a custom tool is told apart from a function call by its name alone.
-  const custom = responsesCustomToolNames({ tools })
+  // A call to a custom, namespaced or search tool is told apart from a function call by its name alone.
+  const special = new Set([...responsesCustomToolNames(body), ...responsesNamespacedTools(body).keys(), ...(responsesToolSearch(body) ? [TOOL_SEARCH] : [])])
   const names = converted.map(tool => tool.function.name)
-  const duplicate = names.find((name, index) => custom.has(name) && names.indexOf(name) !== index)
-  if (duplicate !== undefined) fail(`custom 工具名 ${duplicate} 不能与其他工具重复。`, `Custom tool name ${duplicate} must not be shared with another tool.`, 'tools')
+  const duplicate = names.find((name, index) => special.has(name) && names.indexOf(name) !== index)
+  if (duplicate !== undefined) fail(`工具名 ${duplicate} 不能与其他工具重复。`, `Tool name ${duplicate} must not be shared with another tool.`, 'tools')
   return { tools: converted, webSearch }
 }
 
@@ -390,7 +512,7 @@ function convertToolChoice(choice: unknown): ChatCompletionToolChoice | undefine
   if (choice === undefined || choice === null) return undefined
   if (choice === 'auto' || choice === 'none' || choice === 'required') return choice
   if (isObject(choice) && (choice.type === 'function' || choice.type === 'custom') && typeof choice.name === 'string' && choice.name) {
-    return { type: 'function', function: { name: choice.name } }
+    return { type: 'function', function: { name: flatToolName(choice) } }
   }
   if (isObject(choice) && typeof choice.type === 'string' && WEB_SEARCH_TOOLS.test(choice.type)) return 'auto'
   return fail('不支持该 tool_choice。', 'Unsupported tool_choice; use auto, none, required, {type:"function", name} or {type:"custom", name}.', 'tool_choice')
@@ -448,7 +570,7 @@ export function responsesRequestToChat(body: unknown): ChatCompletionRequest {
   ]
   if (!messages.length) fail('input 不能为空。', 'input must not be empty.', 'input')
 
-  const { tools, webSearch } = convertTools(body.tools)
+  const { tools, webSearch } = convertTools(body)
   const toolChoice = convertToolChoice(body.tool_choice)
   const responseFormat = convertTextFormat(body.text)
 
@@ -470,6 +592,8 @@ export function responsesRequestToChat(body: unknown): ChatCompletionRequest {
     model: body.model,
     messages,
     ...(body.stream !== undefined ? { stream: body.stream } : {}),
+    // Many upstreams report streamed usage only on request; response.completed always carries it.
+    ...(body.stream === true ? { stream_options: { include_usage: true } } : {}),
     ...(temperature !== undefined ? { temperature } : {}),
     ...(topP !== undefined ? { top_p: topP } : {}),
     ...(maxOutputTokens !== undefined ? { max_tokens: maxOutputTokens } : {}),
@@ -477,6 +601,8 @@ export function responsesRequestToChat(body: unknown): ChatCompletionRequest {
     ...(tools.length ? { tools } : {}),
     ...(toolChoice !== undefined && (tools.length || toolChoice === 'none') ? { tool_choice: toolChoice } : {}),
     ...(webSearch ? { web_search: true } : {}),
+    // Offered, not required: only a tool_choice that names the search tool requires it.
+    ...(webSearch && !(isObject(body.tool_choice) && typeof body.tool_choice.type === 'string' && WEB_SEARCH_TOOLS.test(body.tool_choice.type)) ? { [SEARCH_OFFERED]: true as const } : {}),
     ...(reasoningEffort !== undefined ? { reasoning_effort: reasoningEffort } : {}),
     ...(responseFormat ? { response_format: responseFormat } : {}),
     ...(typeof body.user === 'string' && body.user ? { user: body.user } : {}),
@@ -671,13 +797,43 @@ export function responseObject(fields: {
 export interface ResponsesEncodeOptions {
   /** Names of the request's custom tools: calls to them become custom_tool_call items. */
   customTools?: Iterable<string>
+  /** The request's tools inside namespaces, by flat name: calls to them get their name and namespace back. */
+  namespaces?: ReadonlyMap<string, NamespacedTool>
+  /** The request offers a client tool search: a call to it becomes a tool_search_call item. */
+  toolSearch?: boolean
 }
 
-/** A finished Chat tool call as a Responses output item: custom_tool_call for a custom tool, else function_call. */
-export function toolCallItem(id: string, callId: string, name: string, args: string, customTools: ReadonlySet<string>): Record<string, unknown> {
-  return customTools.has(name)
-    ? { id, type: 'custom_tool_call', status: 'completed', call_id: callId, name, input: customToolInput(args) }
-    : { id, type: 'function_call', status: 'completed', call_id: callId, name, arguments: args }
+/** How the encoders tell a call's item type: the request's custom tools, namespaced tools and tool search. */
+export interface EncodeTools { custom: ReadonlySet<string>; namespaces?: ReadonlyMap<string, NamespacedTool>; toolSearch?: boolean }
+
+/** Whether a call is to the request's client tool search. */
+export const isToolSearchCall = (name: string, tools: Pick<EncodeTools, 'toolSearch'>) => !!tools.toolSearch && name === TOOL_SEARCH
+
+/** A tool search call's arguments as Codex reads them: an object (text that is not one becomes the query). */
+function searchArguments(args: string): unknown {
+  try {
+    const parsed = JSON.parse(args)
+    if (isObject(parsed)) return parsed
+  } catch { /* not JSON: the text is the query */ }
+  return { query: args }
+}
+
+/** A tool's name in a Responses output item: a tool inside a namespace by its own name and its namespace. */
+export function responsesToolName(name: string, namespaces: ReadonlyMap<string, NamespacedTool> = NO_NAMESPACES): { name: string; namespace?: string } {
+  const nested = namespaces.get(name)
+  return nested ? { name: nested.name, namespace: nested.namespace } : { name }
+}
+
+/**
+ * A finished Chat tool call as a Responses output item: tool_search_call for the client tool search, custom_tool_call
+ * for a custom tool, else function_call.
+ */
+export function toolCallItem(id: string, callId: string, name: string, args: string, tools: EncodeTools): Record<string, unknown> {
+  if (isToolSearchCall(name, tools)) return { id, type: 'tool_search_call', status: 'completed', call_id: callId, execution: 'client', arguments: searchArguments(args) }
+  const named = responsesToolName(name, tools.namespaces)
+  return tools.custom.has(name)
+    ? { id, type: 'custom_tool_call', status: 'completed', call_id: callId, ...named, input: customToolInput(args) }
+    : { id, type: 'function_call', status: 'completed', call_id: callId, ...named, arguments: args }
 }
 
 /** Chat completion → Responses response for a client that called /v1/responses. */
@@ -706,8 +862,9 @@ export function chatResponseToResponses(data: unknown, model: string, responseId
   }
   for (const call of Array.isArray(message.tool_calls) ? message.tool_calls : []) {
     const name = call?.function?.name || ''
+    const tools = { custom: customTools, namespaces: options.namespaces, toolSearch: options.toolSearch }
     output.push(toolCallItem(
-      randomId(customTools.has(name) ? 'ctc_' : 'fc_'), call?.id || randomId('call_'), name, call?.function?.arguments || '{}', customTools,
+      randomId(isToolSearchCall(name, tools) ? 'tsc_' : customTools.has(name) ? 'ctc_' : 'fc_'), call?.id || randomId('call_'), name, call?.function?.arguments || '{}', tools,
     ))
   }
   const { status, incomplete_details } = finishReasonToStatus(choice.finish_reason)

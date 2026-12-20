@@ -242,6 +242,8 @@ export class AccountManager {
     }
     
     const result = await validateCredentials(provider, account.credentials)
+    // An account must not leave the rotation because this computer was offline or the provider was busy.
+    if (result.inconclusive) return result
     storeManager.updateAccount(id, { lastValidatedAt: result.validatedAt })
     
     if (result.valid) {
@@ -250,9 +252,10 @@ export class AccountManager {
       if (result.accountInfo?.email) {
         storeManager.updateAccount(id, { email: result.accountInfo.email })
       }
-    } else if (!isUnreachableCheck(result.error)) {
+    } else if (provider.upstreamKind === 'ollama' || !isUnreachableCheck(result.error)) {
       this.updateStatus(id, 'error', result.error)
     }
+    // An Ollama node's check asks whether the node can be reached, so there an unreachable node is marked.
     // A check that could not reach the provider says nothing about the credentials: the account keeps its status
     // (the caller still gets the error). Marking it failed took a working account out of rotation until someone
     // checked it again by hand, for example after one check made while offline.

@@ -1,0 +1,15 @@
+# Store text with LF. Protocol fixtures and scripts for other systems keep LF on Windows too:
+# byte-exact tests and shebang lines break when Git converts them to CRLF.
+* text=auto
+*.sse text eol=lf
+*.sh text eol=lf
+*.cjs text eol=lf
+*.mjs text eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+*.png binary
+*.ico binary
+*.icns binary
+*.glb binary
+*.wasm binary

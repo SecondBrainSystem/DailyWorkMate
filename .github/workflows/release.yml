@@ -24,8 +24,12 @@ jobs:
             arch: x64
           - os: ubuntu-latest
             arch: x64
-          - os: ubuntu-latest
+            targets: AppImage deb tar.gz
+          # node-pty has no Linux prebuild and is compiled by npm ci, so arm64 needs an arm64 runner.
+          # electron-builder's deb tool (fpm) exists only for x64 hosts.
+          - os: ubuntu-24.04-arm
             arch: arm64
+            targets: AppImage
 
     steps:
       - name: Checkout repository
@@ -60,8 +64,8 @@ jobs:
           ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
 
       - name: Build and Publish (Linux)
-        if: matrix.os == 'ubuntu-latest'
-        run: npx electron-builder --linux --${{ matrix.arch }} --publish=always
+        if: startsWith(matrix.os, 'ubuntu')
+        run: npx electron-builder --linux ${{ matrix.targets }} --${{ matrix.arch }} --publish=always
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/

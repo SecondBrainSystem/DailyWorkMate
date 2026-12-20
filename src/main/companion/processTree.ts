@@ -1,6 +1,13 @@
 import { execFile, type ChildProcess } from 'node:child_process'
 import path from 'node:path'
 
+/** A permission error still means the process exists. */
+export function processAlive(pid: number) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false
+  try { process.kill(pid, 0); return true }
+  catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM' }
+}
+
 /** Stop owned descendants while leaving detached psmux servers for the exit confirmation. */
 export async function stopProcessTree(pid: number, group = false): Promise<void> {
   await stopProcessTrees([pid], group)

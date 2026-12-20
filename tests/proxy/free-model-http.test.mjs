@@ -93,6 +93,16 @@ test('real HTTP OpenAI, Ollama and Anthropic routes forward free models with str
   }
 })
 
+test('a PDF sent to a free model is refused before contacting upstream', async () => {
+  const document = { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: 'AAAA' } }
+  for (const model of models) {
+    const response = await call('/v1/messages', { ...request(model, false), messages: [{ role: 'user', content: [document] }] })
+    assert.equal(response.status, 400)
+    assert.match((await response.json()).error.message, /PDF/)
+  }
+  assert.equal(calls.length, 0)
+})
+
 test('routing picker catalogue shares public eligibility and reports each source independently', async () => {
   const catalogue = await proxy.api.listFreeRoutingModels(true)
   assert.deepEqual(catalogue.models.map(m => m.id), models.map(m => m.id))

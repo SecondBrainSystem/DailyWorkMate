@@ -5,8 +5,8 @@ import {
   createParseResult,
   genericToolResultBlock,
   detectMarkers,
+  matchToolBlocks,
   renderToolList,
-  stripFencedCodeBlocks,
   toolNames,
 } from './shared.ts'
 
@@ -34,20 +34,16 @@ When calling tools, respond with only this block:
   },
 
   parse(content: string, context: ToolParseContext) {
-    const parseable = stripFencedCodeBlocks(content)
     const allowedNames = toolNames(context.tools)
-    const rawMatches: string[] = []
+    const rawMatches = matchToolBlocks(content, /\[function_calls\][\s\S]*?\[\/function_calls\]/)
     const invalidToolNames: string[] = []
     const toolCalls = []
-    const blockPattern = /\[function_calls\]([\s\S]*?)\[\/function_calls\]/g
-    let blockMatch: RegExpExecArray | null
 
-    while ((blockMatch = blockPattern.exec(parseable)) !== null) {
-      rawMatches.push(blockMatch[0])
+    for (const block of rawMatches) {
       const callPattern = /\[call:([^\]]+)\]([\s\S]*?)\[\/call\]/g
       let callMatch: RegExpExecArray | null
 
-      while ((callMatch = callPattern.exec(blockMatch[1])) !== null) {
+      while ((callMatch = callPattern.exec(block)) !== null) {
         const name = callMatch[1].trim()
         if (!allowedNames.has(name)) {
           invalidToolNames.push(name)
@@ -68,7 +64,7 @@ When calling tools, respond with only this block:
       })
     }
 
-    const cleanContent = rawMatches.reduce((acc, raw) => acc.replace(raw, ''), parseable).trim()
+    const cleanContent = rawMatches.reduce((acc, raw) => acc.replace(raw, ''), content).trim()
     return createParseResult({
       content: cleanContent,
       toolCalls,

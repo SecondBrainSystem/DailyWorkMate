@@ -19,6 +19,8 @@ import {
   responsesFinishReason,
   responsesUsageToChat,
   toolCallItem,
+  isToolSearchCall,
+  responsesToolName,
   type ResponsesEncodeOptions,
 } from './responses.ts'
 
@@ -271,6 +273,8 @@ type OpenItem =
       kind: 'tool'; id: string; index: number; text: string; toolIndex: number; callId: string; name: string
       /** Set for a call to one of the request's custom tools. */
       readInput?: (piece: string) => string
+      /** Set for a call to the request's client tool search. */
+      search?: true
     }
 
 /**
@@ -322,10 +326,10 @@ export function createOpenAISseToResponsesStream(model: string, responseId: stri
       const args = item.text.trim() ? item.text : '{}'
       if (item.readInput) {
         emit(target, 'response.custom_tool_call_input.done', { ...base, input: customToolInput(args) })
-      } else {
-        emit(target, 'response.function_call_arguments.done', { ...base, call_id: item.callId, name: item.name, arguments: args })
+      } else if (!item.search) {
+        emit(target, 'response.function_call_arguments.done', { ...base, call_id: item.callId, ...responsesToolName(item.name, options.namespaces), arguments: args })
       }
-      done = toolCallItem(item.id, item.callId, item.name, args, item.readInput ? new Set([item.name]) : new Set())
+      done = toolCallItem(item.id, item.callId, item.name, args, { custom: item.readInput ? new Set([item.name]) : new Set(), namespaces: options.namespaces, toolSearch: options.toolSearch })
       closedTools = new Set(closedTools).add(item.toolIndex)
     }
     emit(target, 'response.output_item.done', { output_index: item.index, item: done })
@@ -349,17 +353,19 @@ export function createOpenAISseToResponsesStream(model: string, responseId: stri
   const openTool = (target: Transform, toolIndex: number, callId: string, name: string) => {
     close(target)
     // The kind is fixed by the name the call opens with: its item has been announced by then.
-    const custom = customTools.has(name)
+    const search = isToolSearchCall(name, options), custom = !search && customTools.has(name)
     const item: OpenItem = {
-      kind: 'tool', id: randomId(custom ? 'ctc_' : 'fc_'), index: output.length, text: '', toolIndex, callId, name,
-      ...(custom ? { readInput: createCustomInputReader() } : {}),
+      kind: 'tool', id: randomId(search ? 'tsc_' : custom ? 'ctc_' : 'fc_'), index: output.length, text: '', toolIndex, callId, name,
+      ...(custom ? { readInput: createCustomInputReader() } : {}), ...(search ? { search } : {}),
     }
     open = item
     emit(target, 'response.output_item.added', {
       output_index: item.index,
-      item: custom
-        ? { id: item.id, type: 'custom_tool_call', status: 'in_progress', call_id: callId, name, input: '' }
-        : { id: item.id, type: 'function_call', status: 'in_progress', call_id: callId, name, arguments: '' },
+      // A search call's arguments are an object, sent whole when the call is done.
+      item: search ? { id: item.id, type: 'tool_search_call', status: 'in_progress', call_id: callId, execution: 'client', arguments: {} }
+        : custom
+          ? { id: item.id, type: 'custom_tool_call', status: 'in_progress', call_id: callId, ...responsesToolName(name, options.namespaces), input: '' }
+          : { id: item.id, type: 'function_call', status: 'in_progress', call_id: callId, ...responsesToolName(name, options.namespaces), arguments: '' },
     })
   }
   const failWith = (target: Transform, message: string, code = 'server_error') => {
@@ -425,7 +431,7 @@ export function createOpenAISseToResponsesStream(model: string, responseId: stri
         if (item.readInput) {
           const input = item.readInput(argsDelta)
           if (input) emit(target, 'response.custom_tool_call_input.delta', { item_id: item.id, output_index: item.index, delta: input })
-        } else {
+        } else if (!item.search) {
           emit(target, 'response.function_call_arguments.delta', { item_id: item.id, output_index: item.index, delta: argsDelta })
         }
       }

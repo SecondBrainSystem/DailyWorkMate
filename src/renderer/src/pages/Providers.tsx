@@ -7,6 +7,8 @@ import { useState, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSearchParams } from 'react-router-dom'
 import { useToast } from '@/hooks/use-toast'
+import { useErrorText } from '@/lib/errors'
+import { redactSecrets } from '../../../shared/redaction'
 import { useProviderRefresh } from '@/hooks/use-provider-refresh'
 import { useProvidersStore } from '@/stores/providersStore'
 import {
@@ -50,6 +52,7 @@ export function Providers() {
   const { t } = useTranslation()
   const confirm = useConfirm()
   const { toast } = useToast()
+  const errorText = useErrorText()
   const store = useProvidersStore()
   useProviderRefresh(error => toast({ title: t('common.error'), description: String(error), variant: 'destructive' }))
   const hasLoadedRef = useRef(false)
@@ -210,16 +213,23 @@ export function Providers() {
   }
 
   const handleDeleteProvider = async (id: string) => {
-    if (!await confirm(t('providers.deleteProvider') + '? ' + t('providers.accountManagement'))) return
+    const provider = store.providers.find(p => p.id === id)
+    if (!provider) return
+    if (!await confirm(
+      t('providers.deleteProviderConfirm', { name: provider.name }),
+      t('providers.deleteProviderEffect', { count: store.getAccountsByProvider(id).length }),
+    )) return
     try {
-      const success = await window.electronAPI.providers.delete(id)
-      if (success) {
-        store.removeProvider(id)
-        toast({
-          title: t('providers.deleteSuccess'),
-          description: t('providers.providerDeleted'),
-        })
+      if (!await window.electronAPI.providers.delete(id)) {
+        // As the title: an error toast replaces its description with a general summary.
+        toast({ title: t('providers.cannotDeleteProvider'), variant: 'destructive' })
+        return
       }
+      store.removeProvider(id)
+      toast({
+        title: t('providers.deleteSuccess'),
+        description: t('providers.providerDeleted'),
+      })
     } catch (error) {
       toast({
         title: t('providers.deleteFailed'),
@@ -596,21 +606,11 @@ export function Providers() {
         })
       }
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : t('providers.operationFailed')
-      store.updateAccount(id, { status: 'error', errorMessage })
-      
-      if (store.selectedProviderId) {
-        const providerAccounts = store.getAccountsByProvider(store.selectedProviderId)
-        store.updateAccountCount(
-          store.selectedProviderId,
-          providerAccounts.length,
-          providerAccounts.filter(a => a.status === 'active').length
-        )
-      }
-      
+      // The check itself could not run (offline, timeout, 429, 5xx): that says nothing about the account, so its status stays.
+      // An element, so the toast shows main's own wording ("…status is unchanged") and not a general summary.
       toast({
-        title: t('providers.validateFailed'),
-        description: errorMessage,
+        title: t('providers.operationFailed'),
+        description: <span className="break-words">{String(redactSecrets(errorText(error, t('providers.validateFailed'))))}</span>,
         variant: 'destructive',
       })
     }

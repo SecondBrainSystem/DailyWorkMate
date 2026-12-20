@@ -4,6 +4,7 @@ import { liveScreen, trackActivity, type ActivityState, type ActivityTracker } f
 import { screenWaitingFor, type WaitingFor } from '../../shared/agentScreenRules.ts'
 import type { TerminalCommandRecord, TerminalLiveInfo, TerminalProgram, TerminalReadMode, TerminalReadResult } from '../../shared/terminalBrain'
 import { lastContentLine, logicalLines } from './bufferText.ts'
+import { screenTail } from '../../shared/agentBoard.ts'
 
 // The package is CommonJS (it marks itself __esModule): bundled CJS sees `Terminal` on the namespace, Node ESM
 // may only expose it on `default`.
@@ -19,6 +20,11 @@ export interface MirrorOptions {
   program?: TerminalProgram
   scrollback?: number
   onChange?: (info: TerminalLiveInfo, previous: TerminalLiveInfo) => void
+  /**
+   * The copy's answers to the program's queries (cursor position, device attributes, modes): for terminals whose views
+   * answer too late, the main process sends these to the program instead (see shared/terminalReplies.ts).
+   */
+  onReply?: (data: string) => void
   now?: () => number
 }
 export interface MirrorReadOptions { mode: TerminalReadMode; lines: number; maxChars: number; markerKey?: string }
@@ -69,6 +75,8 @@ export class TerminalMirror {
     // Every shell prompt also emits OSC 133 A, which marks the prompt; OSC 7 is only a directory update.
     parser.registerOscHandler(7, () => { this.tracker.directory(); return false })
     parser.registerOscHandler(7501, payload => { this.agentReport(payload); return false })
+    const reply = options.onReply
+    if (reply) this.terminal.onData(data => { if (!this.disposed) reply(data) })
     this.terminal.onTitleChange(title => { this.title = title; this.titleFresh = true; this.detect(); this.changed() })
     this.terminal.buffer.onBufferChange(() => { this.detect(); this.changed() })
     this.last = this.info()
@@ -95,7 +103,9 @@ export class TerminalMirror {
     if (this.options.shellPrompts && this.atPrompt) {
       if (this.promptPrefix === undefined) this.promptPrefix = this.cursorLine().slice(0, this.terminal.buffer.active.cursorX)
       if (data.includes('\r')) {
-        const typed = command ?? this.pendingCommand ?? this.cursorLine().slice(this.promptPrefix.length)
+        // Text that arrives together with Enter is not on the screen yet.
+        const unseen = data.slice(0, data.indexOf('\r')).replace(/\x1b\[20[01]~/g, '')
+        const typed = command ?? this.pendingCommand ?? this.cursorLine().slice(this.promptPrefix.length) + (/[\x00-\x1f\x7f]/.test(unseen) ? '' : unseen)
         const text = typed.trim().slice(0, 500)
         this.atPrompt = false; this.promptPrefix = undefined; this.pendingCommand = undefined
         if (text) this.lastCommand = { text, startedAt: this.now(), source }
@@ -116,7 +126,8 @@ export class TerminalMirror {
   info(): TerminalLiveInfo {
     const buffer = this.terminal.buffer.active
     const end = lastContentLine(buffer)
-    const tail = end < 0 ? [] : logicalLines(buffer, Math.max(0, end - 12), end).filter(line => line.trim()).slice(-3).map(line => line.trimEnd().slice(0, 240))
+    // The whole screen: Codex leaves blank rows between its last reply and the input box at the bottom.
+    const tail = end < 0 ? [] : screenTail(logicalLines(buffer, Math.max(0, end - Math.max(12, this.terminal.rows)), end), 3).map(line => line.trimEnd().slice(0, 240))
     const waiting = this.waitingFor && this.activity !== 'working' ? this.waitingFor : undefined
     return {
       activity: waiting ? 'waiting' : this.activity, activityAt: this.activityAt, program: this.program, title: this.title,

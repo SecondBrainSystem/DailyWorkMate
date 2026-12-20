@@ -19,7 +19,7 @@ test('an answer about the credentials still marks the account', () => {
 })
 
 test('validation leaves the status alone after such a check, and a closed page stops the Claude Code chat turn', () => {
-  assert.match(source, /\} else if \(!isUnreachableCheck\(result\.error\)\) \{\s*this\.updateStatus\(id, 'error', result\.error\)/)
+  assert.match(source, /\} else if \(provider\.upstreamKind === 'ollama' \|\| !isUnreachableCheck\(result\.error\)\) \{\s*this\.updateStatus\(id, 'error', result\.error\)/)
   const ipc = readFileSync(new URL('../../src/main/companion/ipc.ts', import.meta.url), 'utf8')
   const gone = ipc.slice(ipc.indexOf('const pageGone = () => {'), ipc.indexOf("window.webContents.on('render-process-gone', pageGone)"))
   assert.match(gone, /terminal\.close\(\)/); assert.match(gone, /claudeTerminal\.close\(\)/); assert.match(gone, /claudeAgent\.stop\(\)/)

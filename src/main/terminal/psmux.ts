@@ -41,6 +41,9 @@ function contact(session: PsmuxSession, command?: 'kill-session'): Promise<boole
   })
 }
 
+/** A server that is just ending resets the connection. Not proof that it is gone: ask again. */
+const maybeEnding = (error: NodeJS.ErrnoException) => { if (error.code !== 'ECONNRESET') throw error; return true }
+
 export const defaultPsmuxDirectories = () => [...new Set([path.join(os.homedir(), '.psmux'), ...(process.env.PSMUX_DATA_DIR ? [process.env.PSMUX_DATA_DIR] : [])])]
 /**
  * Sessions that answered authentication. Discovery runs inside the quit confirmation, so an unreadable registry
@@ -86,9 +89,9 @@ export async function closePsmux(sessions: PsmuxSession[], includeWarm = true) {
       const [identity, key] = await Promise.all(['.pid', '.key'].map(extension => smallFile(path.join(session.directory, session.name + extension))))
       if (identity !== session.identity || key !== session.key) throw new Error('psmux session changed; confirm exit again')
     } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error }
-    if (!await contact(session, 'kill-session')) continue
+    if (!await contact(session, 'kill-session').catch(maybeEnding)) continue
     const deadline = Date.now() + 10000
-    while (await contact(session)) {
+    while (await contact(session).catch(maybeEnding)) {
       if (Date.now() > deadline) throw new Error('psmux session did not stop: ' + session.name)
       await new Promise(resolve => setTimeout(resolve, 100))
     }

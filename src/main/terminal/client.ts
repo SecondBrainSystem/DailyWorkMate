@@ -5,6 +5,8 @@ import path from 'node:path'
 import type { TerminalManagerAPI, TerminalState } from '../../shared/terminal'
 import type { TerminalContext, TerminalHostEvent, TerminalInspectOptions } from './host'
 import type { TerminalLiveInfo, TerminalReadResult } from '../../shared/terminalBrain'
+import type { SshOperation } from '../ssh/operations'
+import { processAlive } from '../companion/processTree'
 
 interface HostInfo { protocol: number; port: number; token: string; pid: number }
 export interface TerminalClientOptions {
@@ -17,14 +19,10 @@ export interface TerminalClientOptions {
   /** Host events (terminal activity, supervisor input, session changes) from the lease. */
   onEvent?: (event: TerminalHostEvent) => void
 }
+/** Longer than the time a user has to answer a sign-in question (see SshManager). */
+const SSH_TIMEOUT = 6 * 60 * 1000
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
-/** A permission error still means the process exists. */
-export function processAlive(pid: number) {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false
-  try { process.kill(pid, 0); return true }
-  catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM' }
-}
 export class TerminalClient {
   private info?: HostInfo
   private lease?: ClientRequest
@@ -35,10 +33,13 @@ export class TerminalClient {
   private closing = false
   /** The attached host pushes events; hosts from older versions do not. */
   private events = false
+  /** A host kept running by an older version knows no SSH. */
+  private servers = false
   constructor(private readonly options: TerminalClientOptions) {}
   private alive(pid: number) { return (this.options.alive || processAlive)(pid) }
   /** OpenCode runs in Work tabs owned by the main process; the host never runs it. Kept for callers. */
   openCodeBusy() { return false }
+  private features(ping: { events?: boolean; ssh?: boolean } | undefined) { this.events = !!ping?.events; this.servers = !!ping?.ssh }
   private async readInfo() {
     const raw = await readFile(path.join(this.options.home, 'host.json'), 'utf8')
     if (raw.length > 4096) throw new Error('Invalid terminal host descriptor')
@@ -77,7 +78,7 @@ export class TerminalClient {
     this.info = info
     const deadline = Date.now() + (this.options.busyHostWait ?? 10000)
     while (true) {
-      try { this.events = !!(await this.request({ action: 'ping' }, 1500))?.events; return true }
+      try { this.features(await this.request({ action: 'ping' }, 1500)); return true }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ECONNREFUSED' || !this.alive(info.pid)) {
           console.info('[Terminal] Replacing stopped host:', message(error)); this.info = undefined; return false
@@ -117,7 +118,7 @@ export class TerminalClient {
         const end = Date.now() + 15000
         while (true) {
           if (launchError) throw launchError
-          try { this.info = await this.readInfo(); this.events = !!(await this.request({ action: 'ping' }, 1000))?.events; break }
+          try { this.info = await this.readInfo(); this.features(await this.request({ action: 'ping' }, 1000)); break }
           catch (error) { if (Date.now() > end) throw new Error('Unable to start terminal host. See terminal/host.log for details.'); await sleep(100) }
         }
       }
@@ -160,6 +161,12 @@ export class TerminalClient {
   /** Connected now; the supervisor never starts a host just to list terminals. */
   connected() { return !!this.info && !!this.lease && !this.lease.destroyed }
   async inspect(id: string, options: TerminalInspectOptions): Promise<TerminalReadResult & { info?: TerminalLiveInfo }> { return this.command('inspect', { id, options }) }
+  /** Runs one SSH operation in the host, starting it when needed. Waits as long as signing in may take. */
+  async ssh<T>(operation: SshOperation, args: unknown[] = [], timeout = SSH_TIMEOUT): Promise<T> {
+    await this.connect()
+    if (!this.servers) throw new Error('终端后台进程来自旧版本，请完全退出软件后重新打开，再使用远程服务器。 / The terminal host is from an older version. Quit the app completely and open it again to use remote servers.')
+    return await this.request({ action: 'ssh', operation, args }, timeout) as T
+  }
   async dropMarkers(prefix: string): Promise<void> { if (this.connected()) await this.command('dropMarkers', { prefix }) }
   /** Input typed by the supervisor (recorded as such in the mirror and the audit log). */
   async writeFromSupervisor(id: string, data: string, command?: string): Promise<void> { await this.command('write', { id, data, source: 'brain', ...(command !== undefined ? { command } : {}) }) }
@@ -171,12 +178,23 @@ export class TerminalClient {
   async refresh(): Promise<TerminalState> { return await this.connect() ? this.cached! : this.refreshState(false) }
   /**
    * Rejoin an existing host at startup. Saved tabs are loaded when the Terminal view first opens;
-   * their presence must not launch shells (and user profiles) while the app is opening.
+   * their presence must not launch shells (and user profiles) while the app is opening, unless the user
+   * chose to continue the last tasks right away.
    */
   async neededAtStartup(): Promise<boolean> {
     try { this.info = await this.readInfo(); await this.request({ action: 'ping' }, 1500); return true }
     catch (error) { this.info = undefined; if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.info('[Terminal] No running host at startup:', message(error)) }
-    return false
+    return this.tasksToContinue()
+  }
+  private async tasksToContinue(): Promise<boolean> {
+    try {
+      const { preferences, sessions } = JSON.parse(await readFile(path.join(this.options.home, 'sessions.json'), 'utf8'))
+      return preferences.restoreOnStartup === true && preferences.resumeTasks === true && sessions.some((item: { resume?: boolean; task?: object } | null) => item?.resume === true && !!item.task)
+    } catch (error) {
+      // An unreadable file is reported and kept by the host, once it is needed.
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.info('[Terminal] Saved terminals could not be checked at startup:', message(error))
+      return false
+    }
   }
   /** Stop the host and its shells. A host that is already gone counts as stopped, so quitting never waits on it. */
   async detach() {

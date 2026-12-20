@@ -1,7 +1,7 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron')
 const qaWorkspace = process.argv.find(arg => arg.startsWith('--companion-qa-workspace='))?.slice('--companion-qa-workspace='.length)
 const port = Number(process.argv.find(arg => arg.startsWith('--companion-qa-port='))?.split('=')[1])
-let config = { proxyHost: '127.0.0.1', proxyPort: port, apiKeys: [], enableApiKey: false, theme: 'light', language: 'en-US' }
+let config = { proxyHost: '127.0.0.1', proxyPort: port, apiKeys: [], enableApiKey: false, theme: 'light', language: process.argv.find(arg => arg.startsWith('--companion-qa-language='))?.split('=')[1] || 'en-US' }
 let state = JSON.parse(localStorage.getItem('companion-qa') || 'null') || {
   settings: { name: 'DailyWorkMate', persona: 'A reliable companion.', model: 'qa-model', autoSpeak: false, ttsMode: 'local', language: 'zh-CN', systemVoice: '', voice: 'alloy', speechRate: 1, speechVolume: 1, speechPitch: 1, readingMode: 'summary', avatar: '', avatarVisible: true, avatarMode: '2d', avatarModel: '', stt: { baseUrl: '', model: 'whisper-1', apiKey: '' }, tts: { baseUrl: '', model: 'tts-1', apiKey: '' } },
   workspaces: [], groups: [], messages: [], home: 'companion/data', avatarUrl: '', avatarModelUrl: '', runtimeAvailable: true,
@@ -83,6 +83,26 @@ contextBridge.exposeInMainWorld('electronAPI', {
   inference: createInferenceFixture(async () => port, record, currentProxyModels),
   getPathForFile: file => webUtils.getPathForFile(file),
   ...(process.argv.includes('--unified-terminal') ? { terminal: Object.fromEntries(['get','create','select','close','restart','poll','write','resize','savePreferences','pickDirectory','saveLayout','rename'].map(name => [name, (...args) => ipcRenderer.invoke('qa:terminal:' + name, ...args)])) } : {}),
+  // The real SSH channels, served by the real main-process handlers in scripts/check-terminal-remote-ui.cjs.
+  ...(process.argv.includes('--terminal-ssh') ? { ssh: {
+    ...Object.fromEntries(['hosts', 'saveHost', 'removeHost', 'setSecret', 'canStoreSecrets', 'importCandidates', 'importHosts', 'status', 'prompts', 'reply', 'connect', 'disconnect', 'list', 'readText', 'writeText', 'makeDirectory', 'renamePath', 'removePath', 'changeMode', 'upload', 'pickUpload', 'download', 'cancelTransfer', 'revealTransfer', 'clearTransfers', 'startForward', 'stopForward', 'stats', 'pickKey'].map(name => [name, (...args) => ipcRenderer.invoke('ssh:' + name, ...args)])),
+    onEvent: listener => { const handler = (_event, value) => listener(value); ipcRenderer.on('ssh:event', handler); return () => ipcRenderer.removeListener('ssh:event', handler) },
+  } } : {}),
+  // The real channels of the Command tab, served by the real handlers in scripts/check-command-ui.cjs.
+  ...(process.argv.includes('--command-ui') ? { orchestration: {
+    ...Object.fromEntries(['programs', 'list', 'get', 'create', 'send', 'approve', 'reject', 'stop', 'remove', 'editTask', 'retryTask', 'cancelTask', 'messageTask', 'taskPatch', 'applyTask', 'discardTask'].map(name => [name, (...args) => ipcRenderer.invoke('orchestration:' + name, ...args)])),
+    onChange: listener => { const handler = (_event, id) => listener(id); ipcRenderer.on('orchestration:event', handler); return () => ipcRenderer.removeListener('orchestration:event', handler) },
+  } } : {}),
+  // The real channels of commander tabs, served by the real handlers in scripts/check-commander-ui.cjs.
+  ...(process.argv.includes('--commander-ui') ? { commander: {
+    ...Object.fromEntries(['state', 'stop', 'setup', 'clear'].map(name => [name, (...args) => ipcRenderer.invoke('commander:' + name, ...args)])),
+    onChange: listener => { const handler = (_event, session) => listener(session); ipcRenderer.on('commander:event', handler); return () => ipcRenderer.removeListener('commander:event', handler) },
+  } } : {}),
+  // The real agent board channels, served by the real main-process handlers in scripts/check-agent-board-ui.cjs.
+  ...(process.argv.includes('--agent-board') ? { agentBoard: {
+    ...Object.fromEntries(['snapshot', 'markDone', 'reopen', 'setSettings'].map(name => [name, (...args) => ipcRenderer.invoke('agentBoard:' + name, ...args)])),
+    onEvent: listener => { const handler = (_event, value) => listener(value); ipcRenderer.on('agentBoard:event', handler); return () => ipcRenderer.removeListener('agentBoard:event', handler) },
+  } } : {}),
   ...(process.argv.includes('--terminal-brain') ? { supervisor: {
     ...Object.fromEntries(['list', 'grant', 'revoke', 'call', 'cancel', 'approve', 'pending', 'notify'].map(name => [name, (...args) => ipcRenderer.invoke('qa:supervisor:' + name, ...args)])),
     onEvent: listener => { const handler = (_event, value) => listener(value); ipcRenderer.on('qa:supervisor:event', handler); return () => ipcRenderer.removeListener('qa:supervisor:event', handler) },
@@ -227,5 +247,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
     stopAgent: async id => { record('stopAgent', id); plainReply = ''; phaseStep = 0; recoveryFinal = ''; agent = { ...agent, running: false, permissions: [] } },
     replyPermission: async (_id, allow) => { approved = allow },
+    // Folders from the real storage; everything else of the snapshot stays the fixture's.
+    ...(process.argv.includes('--command-ui') ? {
+      ...Object.fromEntries(['get', 'updateWorkspace', 'saveWorkspaceGroup', 'addRemoteWorkspace'].map(name => [name, async (...args) => save({ ...state, ...await ipcRenderer.invoke('qa:companion:' + name, ...args) })])),
+      ...Object.fromEntries(['listFiles', 'readFile'].map(name => [name, (...args) => ipcRenderer.invoke('qa:companion:' + name, ...args)])),
+      // The terminals the tasks' agents work in.
+      ...Object.fromEntries(['pollTerminal', 'writeTerminal', 'resizeTerminal'].map(name => [name, (...args) => ipcRenderer.invoke('qa:companion:' + name, ...args)])),
+    } : {}),
+    // Work tabs in real terminals: the commander's Claude Code (a stand-in) and the agents it starts.
+    ...(process.argv.includes('--commander-ui') ? Object.fromEntries(['openTerminal', 'reconnectTerminal', 'closeTerminal', 'labelTerminal', 'pollTerminal', 'writeTerminal', 'resizeTerminal']
+      .map(name => [name, (...args) => ipcRenderer.invoke('qa:companion:' + name, ...args)])) : {}),
   },
 })

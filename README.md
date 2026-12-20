@@ -12,7 +12,7 @@ The sidebar groups related features into six destinations, with their settings o
 
 | Destination | What you can do |
 | --- | --- |
-| **Assistant** | Chat, plan, manage Daily Todo, configure voice and character; switch to Work or Terminal. |
+| **Assistant** | Chat, plan, manage Daily Todo, configure voice and character; switch to Work (one agent, or a commander with several) or Terminal. |
 | **AI Chat** | Use a separate chat interface with task prompts, translation targets, attachments and conversation history. |
 | **Usage monitor** | Explore token usage, trends and model distribution; inspect request and application logs. |
 | **Model connections** | Manage providers and accounts, Ollama nodes, model lists and mappings. |
@@ -42,7 +42,7 @@ The sidebar groups related features into six destinations, with their settings o
 
 Drop folders into the app or choose **Add folder**, then grant read-only or editable access. Group related directories together, or narrow a task to a subfolder.
 
-- **Native agent sessions:** use OpenCode or a locally installed Claude Code CLI. Each Work tab has its own folder or group, with its model, engine and access scope visible.
+- **Native agent sessions:** use OpenCode, a locally installed Claude Code or Codex CLI, or the built-in agent. Claude Code and Codex start on their own sign-in, or use a model of this app or the global local model. The built-in agent works in a panel of its own (its steps as a log, a message box) with any model of this app, the OpenCode and Kilo free models included, or the global local model; it works with this app's file tools and asks before every command. Each Work tab has its own folder or group, with its model, engine and access scope visible. The folder list shows groups first, then folders on this computer and on servers; model lists are grouped by provider, model mappings, routing groups and free pools, as on the model pages.
 - **Parallel tasks:** keep several Work sessions open while switching to chat or other pages.
 - **Files and task progress:** browse authorized text files, attach their contents, follow responses, tools, errors and permission requests, and stop tasks when needed.
 - **Resume last time's sessions when you need them:** after a restart, Work tabs from last time show **Session from last time**. Looking at them starts no OpenCode or Claude Code process and checks no model; **Resume session** connects and loads the conversation. Sessions opened in this run, including ones from Recent sessions, connect at once.
@@ -50,20 +50,60 @@ Drop folders into the app or choose **Add folder**, then grant read-only or edit
 - **Permission changes:** affected tasks stop until explicitly started again with new permissions; unrelated folder sessions keep running.
 - **Focus mode:** work fullscreen with session tabs and controls available. Fold away the title and keep model selection, tips and terminal options in one row.
 
+- **Folders on a server:** choose **Add server folder** to authorize a folder on any saved SSH server as read-only or editable. It can join groups with local folders, its text files can be browsed and attached, and its terminal opens in that folder. A direct Work session opens it in Claude Code or the built-in agent, which run on this computer and read, edit and run commands in the folder through this app's tools over SSH: reading runs without asking, edits and commands ask first. The agents of a planned run can work in it too. A session on a whole group includes the group's server folders: Claude Code and Codex read them through this app's tools, and a commander can also send the built-in agent to work there. Daily Todo stays on local folders.
+
 Folder rules constrain agent tools. Shell commands run with your operating-system account's permissions; modes that cannot reliably constrain commands to a narrower scope disable them.
+
+## Commander: Claude Code or Codex that starts other agents
+
+In **Work**, choose **New session → Commander**. The commander is Claude Code or the Codex CLI and opens in a Work terminal on the account you pick: **its own sign-in** (its default model unless you name one), a **model of this app** (free models included), or the **global local model**. With it come the agents it may start: for each one the program (Claude Code, the Codex CLI or the built-in agent), the same three accounts (the built-in agent has no sign-in of its own: a model of this app, the OpenCode and Kilo free models included, or the global local model), and whether it runs in a **visible terminal** or in the **background**. Claude Code and Codex start on their own sign-in. You talk to the commander as to any Claude Code or Codex session; when work should go to other agents, it starts them with tools of this app.
+
+In Work terminals Claude Code starts in its default permission mode, so edits and commands ask first even where its auto mode is the default (Shift+Tab changes it for the session). Codex 0.179 no longer has a mode that asks before every command: in an editable folder its commands run inside its sandbox and only what goes beyond it asks; in a read-only folder it never asks, so no approval can open a write. A Codex commander starts a new conversation each time the app starts.
+
+**Launch environments** pick another sign-in for Claude Code or Codex on its own account, for a direct session, the commander and each of its agents, and planned runs. One is a named set of variables set before the program starts, such as `CODEX_HOME` or `CLAUDE_CONFIG_DIR` pointing to another account's folder. Choose **New launch environment…** in the environment list next to the account, and type or paste the lines you would run in a terminal first: PowerShell (`$env:CODEX_HOME = "$env:USERPROFILE\.codex-work"`), cmd (`set NAME=value`) or bash (`export NAME=value`). References such as `$env:USERPROFILE`, `%USERPROFILE%`, `$HOME` and a leading `~` are filled in at launch, and an empty value removes a variable. The dialog shows the resulting values and whether the chosen folder exists and holds a sign-in. Tabs show the environment next to the program, the agent board reads the conversation from that folder, and an environment that was deleted stops the launch instead of falling back to another account. The list is stored in `data/agents/cli-environments.json`, encrypted by the operating system where it can be (values may hold keys), and is removed by a data reset.
+
+With **global local model**, Claude Code or Codex runs as a CLI pointed at this app's local API service under its own default model name (Codex as `gpt-5.5`), the built-in agent asks for the forced model by name, and the model forced by **Model connections → Ollama Nodes → Global Model Routing** answers, for example a free Kilo model. The session dialog shows the forced model and, when the routing or the service is off, offers to turn it on. The forced model applies to every program connected to the local API service.
+
+- **Change its folders later:** **Change** next to the folder in the tab's toolbar (or the folder button beside the session tabs) moves a commander, Claude Code or Codex tab to another folder, group, start folder or subfolder. The program restarts there; Claude Code goes on with the same conversation, Codex starts a new one. A commander's running agents finish their turn where they are; after that it can start and continue agents only in the new folders (an agent whose folder left the session, or may now only be read, is not continued). OpenCode and built-in agent sessions keep their folder.
+- **Agents in the commander's tab:** every agent it starts gets a tab in the commander's strip. Terminal agents run in real terminals you can watch and type into; background agents show their steps and reply as a log. Stop an agent or close only its terminal (its log stays, and the commander can continue it in a new terminal) from its tab; the × on its tab, or **Close agent**, ends it for good: it stops if it still runs, its terminal and processes end, and it leaves the strip (the commander is told the user closed it if it asks for it again). Closing the commander's session ends the commander and every agent it started, with their terminals and processes.
+- **Reports come back by themselves:** when an agent ends its turn, fails or waits for an answer, a short report is typed into the commander's terminal as soon as the commander is idle and you are not typing. A turn interrupted in its terminal (Esc) that nobody continues within 30 seconds counts as ended and is reported; an agent that stops at a menu right after starting (a new-model notice, a folder trust question) is reported as waiting for you. The commander can also wait for agents, read their status and screen, and send a follow-up into the same conversation.
+- **It asks instead of guessing:** the commander lists the agents you set up and the models of this app, and asks you when it is unclear which one should do a task. It never answers an agent's approval question for you. It starts agents only on the accounts and models you set up: another program, account or model (a program's own sign-in may cost money) only when you ask for it.
+- **Inside your folders:** the commander is told every folder of its session, and "the group" or "all projects" means all of them, not only its current directory. It reads the group's server folders with its `server_*` tools, and only the built-in agent can work in them. Agents work only in the session's folders and change files only where the session may run commands; they never get more access than the commander. The agents can be changed from the commander's tab (**Agents**) and are offered again for the next commander.
+- **Agent board:** one list of every agent in Work and Terminal tabs, the agents of commanders and every planned run, sorted by what needs you: a question, a failure, a finished turn to review or a plan to approve. **Ctrl+Shift+J** jumps to the next one. Desktop notifications are off by default and can be silenced per folder. **Stop** on a working or waiting card interrupts that agent's turn (Esc in its terminal; at an approval question it declines), stops a background agent or a task, and **Cancel** stops a planned run; the terminal stays open. Cards show what the agent wrote, not its input box or hint rows.
+
+### Planned run: one goal, a plan you approve
+
+![A plan with three tasks in two local projects and one on a server](docs/screenshots/command.png)
+
+For one well-defined goal, choose **New session → Planned run**. Choose the projects, describe the goal, and pick a **commander** (Claude Code by default). The commander reads the projects, writes a plan and splits it into tasks. After you approve the plan, the tasks go to the **workers** and their results come back to the commander, which checks them, sends corrections and sums up.
+
+- **Workers of different kinds:** Claude Code, the Codex CLI, or the built-in agent, which can use any tool-capable model connected to this app, including local Ollama models, routing groups and the OpenCode and Kilo free models, or the global local model. Claude Code and Codex run with their own account, with a model of this app, or on the global local model.
+- **Several projects at once:** up to 12 authorized projects per run, on this computer and on servers, with up to 6 tasks at the same time. Tasks that depend on each other wait for their turn, and two tasks never change the same project folder at once.
+- **Tasks in visible terminals:** Claude Code and Codex tasks on folders of this computer run in real terminals. Open a task to watch its agent, answer its questions or step in by typing; when its turn ends, its reply goes back to the commander. A program that cannot be shown in a terminal works in the background as before.
+- **You stay in control:** edit or remove tasks before they start, watch each agent's steps, message the commander and answer its questions, stop a task or everything, and continue later. Closing a run's tab does not stop it; **Recent sessions** opens it again.
+- **Changes you can review:** for Git projects the changes of each task can be read as a diff. A task in a local Git project can work in a separate copy, which you apply or discard afterwards.
+
+Workers change files and run commands directly in projects marked **Can edit**, with your operating-system account's permissions (or the SSH user's on a server). Commit important projects to Git first. Claude Code and Codex must be installed separately. Codex has been tested here only with a stand-in program, not with a real session.
 
 ## Terminal: keep your working layout close at hand
 
 ![PowerShell and CMD terminal tabs](docs/screenshots/terminal.png)
 
-The terminal uses a real PTY. On Windows, it supports **PowerShell, CMD and installed WSL distributions**.
+The terminal uses a real PTY. On Windows, it supports **PowerShell, CMD, Git Bash and other installed shells, WSL distributions**, and **SSH servers** on every system.
 
 - **Tabs and split panes:** use up to four independent shells per tab and drag dividers to resize them.
 - **Restore directories and layouts:** save unclosed tabs, panes, shell types and working directories. Restarting the app starts fresh shells as needed; switching pages while the app runs keeps existing processes alive.
 - **Pick up where you left off:** on exit, each terminal's last 200 lines (at most 16 KB) are saved once as plain text and kept dimmed in the scrollback right above the new prompt when that terminal opens again (scroll up to see them); the new shell starts on a clean screen, so typing is never drawn over them. A command that was still running (such as `npm run dev`) is offered with **Run again**, never run on its own. The file is deleted once read, and the terminal options can turn this off. Terminals closed during a run are kept in memory only and reopen with their last lines from **Recently closed** or the empty view (Ctrl+Shift+T reopens the latest).
+- **Continue the last tasks on startup** (terminal options, off by default): Claude Code and Codex reopen the conversations that were open when you quit, and psmux attaches again. No message is sent, ordinary commands are not repeated, and SSH tabs still wait for you to reconnect. Together with Settings → Auto Start, the computer starts where you left off.
 - **Visible activity:** running tasks show an animated indicator, completion a check, waiting for approval/input a pause, and errors an alert. Codex's explicit completion clears activity immediately; typing acknowledges a result. Reattaching restores live work without replaying old completions. See [terminal activity](docs/terminal-activity.md).
 - **Directory shortcuts:** drop a folder to open a terminal there. The footer follows `cd` changes and opens the current directory in your file manager.
-- **Output controls:** selection copying, adjustable scrollback, display redraw and fullscreen focus mode.
+- **Servers over SSH:** save servers, import them from `~/.ssh/config`, or type `user@address` to connect. Passwords, key files, the SSH agent, verification codes, jump hosts and HTTP/SOCKS proxies are supported. Server keys are checked on every connection; saved passwords are encrypted with the operating system's key store.
+- **Remembered server folders:** each server keeps the folders its terminals opened or moved to (`cd`), ranked by how often and how recently they were used; its home folder is learned and shown as `~` but not listed. They appear under the server in the side panel (open a terminal there, show it in Files, pin or forget it), in Ctrl+Shift+P, and as suggestions for a new terminal's folder and the server's start folder. **Pin** in Files keeps a folder there like a bookmark. Only paths are stored, in `data/ssh/folders.json`; removing a server removes its folders.
+- **Server tools in the side panel:** browse, edit, upload and download files; forward ports in both directions or through a SOCKS5 proxy; watch CPU, memory, disks, network and processes.
+- **Commands at hand:** saved snippets and a private command history that skips commands containing secrets. Ctrl+Shift+P opens terminals, servers and snippets by name.
+- **Output controls:** search (Ctrl+Shift+F), saving output to a file, clickable links, highlighted errors and addresses, selection copying, adjustable scrollback, display redraw and fullscreen focus mode.
+- **Same input everywhere:** type once into all panes of a tab. Pasting several lines that would run at once asks first.
+- **Appearance:** colour schemes, font, size (Ctrl+wheel), cursor and GPU acceleration.
 - **Controlled shutdown:** quitting waits for ordinary terminal and work processes to stop. Detected psmux sessions can be closed or retained, or quitting can be cancelled. Minimizing to the tray keeps the app running.
 
 | Action | Shortcut |
@@ -299,7 +339,7 @@ wire_api = "responses"
 env_key = "DAILYWORKMATE_API_KEY"   # holds a local proxy key from API service
 ```
 
-The proxy keeps no response history: send the full conversation (`previous_response_id` returns 400) and use HTTP streaming (WebSocket requests return 426). Function tools, Codex's `apply_patch` and web search are supported; `local_shell` and `file_search` are not. With the Kilo and OpenCode free models, a request with web search returns 400, so turn web search off for them. The setup has been tested through the proxy's own routes, but not yet with a live Codex CLI session.
+The proxy keeps no response history: send the full conversation (`previous_response_id` returns 400) and use HTTP streaming (WebSocket requests return 426). Function tools, tool namespaces (Codex's MCP servers and agent tools), Codex's `apply_patch`, its client-side `tool_search`, the `additional_tools` of its recent models and web search are supported; `local_shell` and `file_search` are not. The Kilo and OpenCode free models cannot search: the web search tool Codex offers with every request is left out for them, and a request that requires a search returns 400. Tested with Codex CLI 0.179 through the global model routing on a Kilo free model. With `--model gpt-5.5` Codex uses its classic tools, which free models handle well; its newer default models only offer a JavaScript `exec` tool, which works but takes a free model many attempts.
 
 ## Appearance and preferences
 
@@ -319,7 +359,7 @@ Choose English or Chinese, light or dark themes, font settings, a collapsed or h
 
 The model menus of the Assistant and AI Chat have a search button (type part of a name or ID) and a shared **Recent** group. The app has no window menu on Windows and Linux, so Ctrl+R and Ctrl+W no longer reload or close the window by accident; macOS keeps the standard app, edit and window menus.
 
-Screenshots show the actual app with fictional conversations, directories and usage data. The terminal capture uses local PowerShell. Desktop validation currently focuses on Windows.
+Screenshots show the actual app with fictional conversations, directories and usage data. The terminal capture uses local PowerShell; the commander capture uses scripted agents. Desktop validation currently focuses on Windows.
 
 ## Installation and startup
 
@@ -394,10 +434,13 @@ DailyWorkMate builds on the following open-source projects. Many thanks to their
 | [dsh-our-free-model](https://github.com/Ebony-Vinyl/dsh-our-free-model) by Ebony-Vinyl | MIT | The OpenCode free-model request shape (sessions, headers, official prompt and tools, tool handles), the Bun transport design, and Kilo error details. |
 | [OpenCode](https://github.com/sst/opencode) by opencode | MIT | The v2.2.3 system prompt and tool definitions the OpenCode free models expect. |
 | [terminal-mcp](https://github.com/elleryfamilia/terminal-mcp) by Ellery Familia | MIT | Key names to terminal input sequences. |
-| [agent-of-empires](https://github.com/agent-of-empires/agent-of-empires) by Nathan Brake | MIT | Screen rules that detect an agent waiting for the user. |
+| [agent-of-empires](https://github.com/agent-of-empires/agent-of-empires) by Nathan Brake | MIT | Screen rules that detect an agent waiting for the user; the commander's agent tools (start, message, wait, read the output) and the rule that an agent never gets more access than its starter, written anew. |
+| [Fibo](https://github.com/majiayu000/fibo) by the Fibo contributors | MIT | Agent board: one status per coding agent from its conversation log and hooks, per-turn "done", the jump to the next agent that needs you and the notification rules, and reports of finished agents typed back into the commander's terminal, written anew in TypeScript. |
+| [motty](https://github.com/t8y2/motty) by t8y2 | Apache-2.0 | Model for the SSH terminal, server files and status, SSH configuration import, shell discovery, command history, output highlighting and colour schemes, and reports of finished agents typed back into the commander's terminal, written anew in TypeScript. |
+| [T3 Code](https://github.com/pingdotgg/t3code) by T3 Tools Inc. | MIT | The commander's tool contract and instructions (list the agents before delegating, hand over only the task, never switch models unasked, results come back without polling), written anew; design reference for remote workspaces. |
 | [OpenAI Codex](https://github.com/openai/codex) | Apache-2.0 | Reference for the OSC 7501 task status shown as terminal activity. |
 | [models.dev](https://github.com/anomalyco/models.dev) | MIT | Model metadata: output limits and free pricing. |
 
 Adapted source files name their origin in a header comment. [ref/README.md](ref/README.md) maps upstream files to ours and records the upstream commit last merged from each project.
 
-Electron, OpenCode, Claude Code, node-pty and the optional speech components (sherpa-onnx, ONNX Runtime, the voice models, [X-ASR](https://github.com/Gilgamesh-J/X-ASR) live recognition and [Silero VAD](https://github.com/snakers4/silero-vad)) are separate projects with their own licenses and requirements.
+Electron, OpenCode, Claude Code, node-pty, ssh2, xterm.js and the optional speech components (sherpa-onnx, ONNX Runtime, the voice models, [X-ASR](https://github.com/Gilgamesh-J/X-ASR) live recognition and [Silero VAD](https://github.com/snakers4/silero-vad)) are separate projects with their own licenses and requirements.

@@ -204,7 +204,7 @@ export async function forwardFreeChat(request: ChatCompletionRequest,
   const { label, code } = options
   const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
-  const reset = () => { clearTimeout(timer); timer = setTimeout(() => controller.abort(new Error(`${label} request timed out`)), timeout); timer.unref?.() }
+  const reset = () => { clearTimeout(timer); timer = setTimeout(() => controller.abort(new Error(`${label} request timed out`)), timeout) }
   const abort = () => controller.abort(signal?.reason)
   const cleanup = () => { clearTimeout(timer); signal?.removeEventListener('abort', abort) }
   signal?.addEventListener('abort', abort, { once: true })

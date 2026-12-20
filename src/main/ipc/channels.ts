@@ -4,6 +4,28 @@ export const IpcChannels = {
     get: 'terminal:get', create: 'terminal:create', select: 'terminal:select', close: 'terminal:close', restart: 'terminal:restart',
     poll: 'terminal:poll', write: 'terminal:write', resize: 'terminal:resize', savePreferences: 'terminal:savePreferences', pickDirectory: 'terminal:pickDirectory', saveLayout: 'terminal:saveLayout', rename: 'terminal:rename',
   },
+  /** Servers for remote terminals, files and workspaces; `event` is pushed from the main process. */
+  SSH: {
+    hosts: 'ssh:hosts', saveHost: 'ssh:saveHost', removeHost: 'ssh:removeHost', setSecret: 'ssh:setSecret', canStoreSecrets: 'ssh:canStoreSecrets',
+    importCandidates: 'ssh:importCandidates', importHosts: 'ssh:importHosts', status: 'ssh:status', prompts: 'ssh:prompts', reply: 'ssh:reply', connect: 'ssh:connect', disconnect: 'ssh:disconnect',
+    list: 'ssh:list', readText: 'ssh:readText', writeText: 'ssh:writeText', makeDirectory: 'ssh:makeDirectory', renamePath: 'ssh:renamePath', removePath: 'ssh:removePath', changeMode: 'ssh:changeMode',
+    upload: 'ssh:upload', pickUpload: 'ssh:pickUpload', download: 'ssh:download', cancelTransfer: 'ssh:cancelTransfer', revealTransfer: 'ssh:revealTransfer', clearTransfers: 'ssh:clearTransfers',
+    startForward: 'ssh:startForward', stopForward: 'ssh:stopForward', stats: 'ssh:stats', pickKey: 'ssh:pickKey',
+    folders: 'ssh:folders', pinFolder: 'ssh:pinFolder', forgetFolder: 'ssh:forgetFolder', event: 'ssh:event',
+  },
+  /** A commander agent with several workers; `event` is pushed from the main process. */
+  ORCHESTRATION: {
+    programs: 'orchestration:programs', list: 'orchestration:list', get: 'orchestration:get', create: 'orchestration:create', send: 'orchestration:send', approve: 'orchestration:approve', reject: 'orchestration:reject',
+    stop: 'orchestration:stop', remove: 'orchestration:remove', editTask: 'orchestration:editTask', retryTask: 'orchestration:retryTask', cancelTask: 'orchestration:cancelTask', messageTask: 'orchestration:messageTask',
+    taskPatch: 'orchestration:taskPatch', applyTask: 'orchestration:applyTask', discardTask: 'orchestration:discardTask', event: 'orchestration:event',
+  },
+  /** The agents a commander tab started; `event` (a Work session ID) is pushed from the main process. */
+  COMMANDER: { state: 'commander:state', stop: 'commander:stop', remove: 'commander:remove', setup: 'commander:setup', clear: 'commander:clear', event: 'commander:event' },
+  /** The user's launch environments for Claude Code and Codex (variables such as CODEX_HOME). */
+  CLI_ENVIRONMENTS: { list: 'cliEnvironments:list', save: 'cliEnvironments:save', remove: 'cliEnvironments:remove', preview: 'cliEnvironments:preview' },
+  DIRECT_AGENT: { state: 'directAgent:state', send: 'directAgent:send', stop: 'directAgent:stop', answer: 'directAgent:answer', history: 'directAgent:history', close: 'directAgent:close', event: 'directAgent:event' },
+  /** Every coding agent with one status; `event` is pushed from the main process. */
+  AGENT_BOARD: { snapshot: 'agentBoard:snapshot', markDone: 'agentBoard:markDone', reopen: 'agentBoard:reopen', setSettings: 'agentBoard:setSettings', stop: 'agentBoard:stop', event: 'agentBoard:event' },
   /** Assistant chat access to terminals; `event` is pushed from the main process. */
   SUPERVISOR: {
     list: 'supervisor:list', grant: 'supervisor:grant', revoke: 'supervisor:revoke', call: 'supervisor:call', cancel: 'supervisor:cancel',
@@ -15,6 +37,7 @@ export const IpcChannels = {
     cancel: 'recognition:cancel', event: 'recognition:event',
   },
   COMPANION: {
+    addRemoteWorkspace: 'companion:addRemoteWorkspace',
     inspectFolders: 'companion:inspectFolders', importWorkspaces: 'companion:importWorkspaces',
     openWorkspace: 'companion:openWorkspace', openTerminalDirectory: 'companion:openTerminalDirectory',
     openTerminal: 'companion:openTerminal', pollTerminal: 'companion:pollTerminal',

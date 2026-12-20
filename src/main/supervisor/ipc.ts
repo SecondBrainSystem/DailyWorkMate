@@ -56,6 +56,8 @@ export function registerSupervisorHandlers(window: BrowserWindow, options: { man
   }
   return {
     hostEvent: (event: Parameters<TerminalRegistry['hostEvent']>[0]) => registry.hostEvent(event),
+    /** Every terminal and Work tab, for the agent board. */
+    registry,
     /** Address and token for OpenCode chat servers; undefined until the service runs. */
     terminalTools: () => { const url = bridge.url(); return url ? { url, token: bridge.token } : undefined },
     /** The chat turn now running inside OpenCode may use the tools under this grant; '' ends that. */

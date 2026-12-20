@@ -31,6 +31,8 @@ test('legacy background retention is disabled while preserving the startup resto
   assert.deepEqual(validateTerminalPreferences({ restoreOnStartup: false, keepRunningOnExit: true }), { restoreOnStartup: false, keepRunningOnExit: false, restoreScreen: true })
   assert.deepEqual(validateTerminalPreferences({ restoreOnStartup: true, keepRunningOnExit: false, restoreScreen: false }), { restoreOnStartup: true, keepRunningOnExit: false, restoreScreen: false })
   assert.throws(() => validateTerminalPreferences({ restoreOnStartup: true, keepRunningOnExit: false, restoreScreen: 'no' }))
+  assert.deepEqual(validateTerminalPreferences({ restoreOnStartup: true, keepRunningOnExit: false, resumeTasks: true }), { restoreOnStartup: true, keepRunningOnExit: false, restoreScreen: true, resumeTasks: true })
+  assert.throws(() => validateTerminalPreferences({ restoreOnStartup: true, keepRunningOnExit: false, resumeTasks: 'yes' }))
 })
 
 test('reopening names a closed terminal by ID and nothing else', () => {

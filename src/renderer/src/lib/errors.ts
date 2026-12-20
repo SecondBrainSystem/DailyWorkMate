@@ -39,6 +39,11 @@ export function errorText(error: unknown, chinese: boolean, fallback = ''): stri
   return localizeBilingual(errorMessage(error), chinese) || fallback
 }
 
+/** A short sentence in the UI language, which says more than any general summary; not a payload, a stack or a foreign error. */
+export function readsAsMessage(text: string, chinese: boolean): boolean {
+  return !!text && text.length <= 160 && !/[\r\n]/.test(text) && !/^\s*[[{<]|":|\bat .+:\d+:\d+|\bundefined\b|\bis not (?:a function|defined|iterable)/.test(text) && CJK.test(text) === chinese && (chinese || /\s/.test(text.trim()))
+}
+
 /** `errorText` bound to the current UI language. */
 export function useErrorText() {
   const { i18n } = useTranslation()

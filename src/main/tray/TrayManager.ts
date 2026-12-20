@@ -13,6 +13,7 @@ import path from 'path'
 import { existsSync, writeFileSync } from 'fs'
 import { TrayWindow } from './TrayWindow'
 import { ConfigManager } from '../store/config'
+import { storeManager } from '../store/store'
 import { proxyServer } from '../proxy/server'
 
 const isWindows = process.platform === 'win32'
@@ -78,7 +79,7 @@ export function clientBaseUrl(host: string, port: number): string {
 export class TrayManager {
   private unsubscribeStatus?: () => void
   notifyBackground(message?: string): void {
-    const chinese = ConfigManager.get().language === 'zh-CN'
+    const chinese = storeManager.prefersChinese()
     const text = message || (chinese ? '工作任务仍在后台运行，可从托盘重新打开。' : 'Tasks are still running in the background. Reopen DailyWorkMate from the tray.')
     if (process.platform === 'win32') this.tray?.displayBalloon({ title: 'DailyWorkMate', content: text })
     else if (Notification.isSupported()) new Notification({ title: 'DailyWorkMate', body: text }).show()
@@ -95,7 +96,7 @@ export class TrayManager {
     } catch (error) {
       console.error('[Tray] Unable to record the tray hint:', error)
     }
-    const chinese = ConfigManager.get().language === 'zh-CN'
+    const chinese = storeManager.prefersChinese()
     this.notifyBackground(chinese
       ? 'DailyWorkMate 仍在后台运行，点托盘图标即可重新打开。不想这样？可在 设置 → 通用设置 关闭“最小化到托盘”。'
       : 'DailyWorkMate keeps running in the background; click the tray icon to reopen it. To quit on close instead, turn off "Minimize to tray" in Settings → General.')
@@ -213,8 +214,7 @@ export class TrayManager {
   }
 
   private buildMenu(): Menu {
-    const config = ConfigManager.get()
-    const isZh = config.language === 'zh-CN'
+    const isZh = storeManager.prefersChinese()
     const template: MenuItemConstructorOptions[] = [
       {
         label: isZh
@@ -231,11 +231,12 @@ export class TrayManager {
             ? 'Stop local service'
             : 'Start local service',
         click: () => {
-          const config = ConfigManager.get()
-          void (proxyServer.isRunning() ? proxyServer.stop() : proxyServer.start(config.proxyPort, config.proxyHost)).then(success => {
+          void (async () => {
+            const config = ConfigManager.get()
+            const success = await (proxyServer.isRunning() ? proxyServer.stop() : proxyServer.start(config.proxyPort, config.proxyHost))
             this.updateProxyStatus(proxyServer.isRunning())
             if (!success) console.error('[Tray] Proxy operation failed')
-          }).catch(error => console.error('[Tray] Proxy operation failed:', error))
+          })().catch(error => console.error('[Tray] Proxy operation failed:', error))
         },
       },
       {

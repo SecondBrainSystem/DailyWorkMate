@@ -54,7 +54,7 @@ html[data-theme=dark] {
 .daily-todo-progress::-webkit-progress-bar { background: var(--todo-rule); }
 .daily-todo-progress::-webkit-progress-value { background: var(--todo-accent); }
 .daily-todo-summary { display: flex; flex-wrap: wrap; gap: 5px; margin: 10px 0 4px; }
-.daily-todo-status { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; border: 1px solid var(--todo-rule); border-radius: 5px; padding: 1px 6px; background: var(--todo-rule); color: var(--todo-muted); font-size: 10px; line-height: 1.8; }
+.daily-todo-status { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; border: 1px solid var(--todo-rule); border-radius: 5px; padding: 1px 6px; background: var(--todo-rule); color: var(--todo-ink); font-size: 10px; line-height: 1.8; }
 .daily-todo-status.is-doing { border-color: transparent; color: var(--todo-doing); background: var(--todo-doing-bg); }
 .daily-todo-status.is-done { border-color: transparent; color: var(--todo-done); background: var(--todo-done-bg); }
 select.daily-todo-status { cursor: pointer; min-height: 24px; margin-bottom: 3px; }
@@ -62,7 +62,7 @@ select.daily-todo-status:disabled { cursor: default; opacity: 1; }
 .daily-todo-source { display: flex; align-items: center; gap: 6px; min-width: 0; margin: 12px 0 6px; color: var(--todo-muted); }
 .daily-todo-source svg { flex-shrink: 0; }
 .daily-todo-source select { width: 100%; min-width: 0; padding: 6px 0; background: var(--todo-paper); color: var(--todo-muted); font-size: 11px; text-overflow: ellipsis; }
-.daily-todo-body { max-height: min(38vh, 380px); min-height: 120px; overflow: auto; scrollbar-width: thin; padding: 2px 2px 8px; overflow-wrap: anywhere; }
+.daily-todo-body { max-height: min(38vh, 380px); min-height: 120px; overflow: auto; padding: 2px 2px 8px; overflow-wrap: anywhere; }
 .daily-todo-body h3 { margin: 8px 0; font-size: 12px; font-weight: 600; }
 .daily-todo-markdown { font-size: 13px; line-height: 1.8; }
 .daily-todo-markdown :is(h1, h2, h3, h4, h5, h6) { margin: 14px 0 7px; font-weight: 650; line-height: 1.5; }

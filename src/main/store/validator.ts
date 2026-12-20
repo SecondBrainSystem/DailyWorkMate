@@ -376,6 +376,12 @@ class GenericTokenValidator implements Validator {
   }
 }
 
+// Provider checkers report a failed request only as text, so the text decides: network and TLS failures,
+// timeouts, rate limits and server errors.
+const CHECK_FAILED = /\b(?:ECONN[A-Z]+|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENETDOWN|EPIPE|EPROTO)\b|timeout of \d+ms|network error|socket hang up|socket disconnected|certificate|(?:HTTP|status code) (?:408|429|5\d\d)\b/i
+/** A failed connection to every address of a host has an empty message. */
+const checkFailed = (error: string | undefined) => error !== undefined && (!error.trim() || CHECK_FAILED.test(error))
+
 /**
  * Validate credential validity
  * @param provider Provider configuration
@@ -383,6 +389,15 @@ class GenericTokenValidator implements Validator {
  * @returns Validation result
  */
 export async function validateCredentials(
+  provider: Provider,
+  credentials: Record<string, string>
+): Promise<ValidationResult> {
+  const result = await checkCredentials(provider, credentials)
+  // For an Ollama node reachability is the answer, and an unreachable node recovers by itself.
+  return !result.valid && provider.upstreamKind !== 'ollama' && checkFailed(result.error) ? { ...result, inconclusive: true } : result
+}
+
+async function checkCredentials(
   provider: Provider,
   credentials: Record<string, string>
 ): Promise<ValidationResult> {

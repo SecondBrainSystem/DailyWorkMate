@@ -17,13 +17,18 @@ module.exports = async context => {
   fs.mkdirSync(path.dirname(ptyTarget), { recursive: true })
   fs.copyFileSync(path.join(__dirname, 'companion-pty-host.cjs'), path.join(path.dirname(ptyTarget), 'companion-pty-host.cjs'))
   if (!fs.existsSync(path.join(pty, 'lib', 'index.js'))) throw new Error('OpenCode terminal dependency is missing: node-pty')
-  const prebuilt = 'prebuilds/' + context.electronPlatformName + '-' + arch
-  const native = fs.existsSync(path.join(pty, prebuilt)) ? prebuilt : 'build/Release'
-  if (!fs.existsSync(path.join(pty, native))) throw new Error('Build node-pty for the target OS and architecture before packaging')
+  // Linux has no prebuild. build/Release was compiled for this computer, so it fits no other system or architecture.
+  const candidates = ['prebuilds/' + context.electronPlatformName + '-' + arch,
+    ...(context.electronPlatformName === process.platform && arch === process.arch ? ['build/Release'] : [])]
+  const native = candidates.find(directory => fs.existsSync(path.join(pty, directory, 'pty.node')))
+  if (!native) throw new Error('Build node-pty for ' + context.electronPlatformName + '-' + arch + ' before packaging')
   for (const relative of ['package.json', 'lib', 'LICENSE', native]) {
     const source = path.join(pty, relative)
     if (fs.existsSync(source)) fs.cpSync(source, path.join(ptyTarget, relative), { recursive: true, filter: source => !/\.(?:pdb|map)$|\.test\.js$/i.test(source) })
   }
+  // npm publishes the macOS helper without its executable bit; every terminal fails to start without it.
+  const helper = path.join(ptyTarget, native, 'spawn-helper')
+  if (fs.existsSync(helper)) fs.chmodSync(helper, 0o755)
   const speech = path.resolve(__dirname, '..', 'companion', 'runtime', 'speech')
   const speechManifest = path.join(speech, 'runtime-manifest.json')
   if (fs.existsSync(speechManifest)) {

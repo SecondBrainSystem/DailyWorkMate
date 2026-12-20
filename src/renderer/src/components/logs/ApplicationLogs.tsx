@@ -73,6 +73,6 @@ export function ApplicationLogs() {
         {entry.data && <pre className="mt-3 whitespace-pre-wrap break-all text-xs">{JSON.stringify(entry.data, null, 2)}</pre>}
       </details>)}
     </div>
-    <div className="flex items-center justify-between"><Button variant="outline" disabled={page === 0} onClick={() => setPage(value => value - 1)}>←</Button><span>{page + 1}</span><Button variant="outline" disabled={!more} onClick={() => setPage(value => value + 1)}>→</Button></div>
+    <div className="flex items-center justify-between"><Button variant="outline" aria-label={t('common.previous')} title={t('common.previous')} disabled={page === 0} onClick={() => setPage(value => value - 1)}>←</Button><span>{page + 1}</span><Button variant="outline" aria-label={t('common.next')} title={t('common.next')} disabled={!more} onClick={() => setPage(value => value + 1)}>→</Button></div>
   </div>
 }

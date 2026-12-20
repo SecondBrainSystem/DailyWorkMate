@@ -1,17 +1,27 @@
 import { Fragment, createElement, memo, type ReactNode } from 'react'
 import { CopyTextButton } from '@/components/ui/copy-text-button'
+import { listLevel } from '@/lib/markdown'
 import { proseBlocks } from '@/lib/proseBlocks'
 
-// Emphasis needs text right inside its markers, so "2 * 3 * 4" and "*.txt and *.md" stay plain.
-// Bare http(s) addresses become links; they stop at spaces, quotes, brackets and non-ASCII text.
-const INLINE = /(`[^`\n]+`|\*\*(?=\S)[^*\n]*?\S\*\*|\*(?=[^\s*])[^*\n]*?[^\s*]\*|~~(?=\S)[^~\n]*?\S~~|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[\w\-.~:/?#@!$&+,;=%]+)/g
+// An asterisk opens emphasis only when no letter, digit or asterisk touches its outer side and no space its inner side,
+// so "2 * 3 * 4", "5*3=15", "x**2 + y**2" and "*.txt and *.md" stay plain. Bare http(s) addresses become links; they
+// stop at spaces, quotes, brackets and non-ASCII text. One group: split() puts the matched spans at the odd positions.
+const INLINE = new RegExp('(' + [
+  /`[^`\n]+`/,
+  /(?<![\w*])\*\*\*(?!\s)[^*\n]*?[^\s*]\*\*\*(?!\*)/,
+  /(?<![\w*])\*\*(?!\s)[^*\n]*?[^\s*]\*\*(?!\*)/,
+  /(?<![\w*])\*(?!\s)[^*\n]*?[^\s*]\*(?![\w*])/,
+  /~~(?=\S)[^~\n]*?\S~~/,
+  /\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)/,
+  /https?:\/\/[\w\-.~:/?#@!$&+,;=%]+/,
+].map(pattern => pattern.source).join('|') + ')', 'g')
 const external = (href: string, label: ReactNode, key?: number) => <a key={key} href={href} target="_blank" rel="noreferrer" className="underline">{label}</a>
 
 function inline(text: string): ReactNode[] {
-  // split() puts the matched spans at the odd positions.
   return text.split(INLINE).map((part, index) => {
     if (index % 2 === 0) return part ? <Fragment key={index}>{part}</Fragment> : null
     if (part.startsWith('`')) return <code key={index} className="rounded bg-foreground/10 px-1 font-mono">{part.slice(1, -1)}</code>
+    if (part.startsWith('***')) return <strong key={index}><em>{inline(part.slice(3, -3))}</em></strong>
     if (part.startsWith('**')) return <strong key={index}>{inline(part.slice(2, -2))}</strong>
     if (part.startsWith('~~')) return <del key={index}>{inline(part.slice(2, -2))}</del>
     if (part.startsWith('*')) return <em key={index}>{inline(part.slice(1, -1))}</em>
@@ -28,6 +38,8 @@ const HEADING_SIZE = ['text-[1.2em]', 'text-[1.1em]', 'text-[1.05em]', '', '', '
 /** One block of prose. `continues`: more prose follows it, so its last line keeps its line break. */
 function prose(part: string, continues = false): ReactNode[] {
   const lines = part.split('\n'), result: ReactNode[] = []
+  // Indentation of the open list levels (see listLevel): 2, 3 and 4 space indentation nest one level at a time.
+  const listIndents: number[] = []
   for (let row = 0; row < lines.length; row++) {
     const line = lines[row]
     // Only a line with a bar can start a table, so most lines skip the cell splitting.
@@ -41,14 +53,16 @@ function prose(part: string, continues = false): ReactNode[] {
       continue
     }
     const heading = line.match(/^(#{1,6})\s+(.+)/), list = line.match(/^(\s*)([-*+]|\d+\.)\s+(.+)/), quote = line.match(/^>\s?(.*)/)
+    // A blank or indented line may continue a list; any other text ends it.
+    if (!list && /^\S/.test(line)) listIndents.length = 0
     // "---", "***" or "___" alone is a rule; checked before lists so "* * *" is not a bullet.
     if (heading) result.push(createElement(`h${heading[1].length}`, { key: row, className: 'mt-3 font-semibold ' + HEADING_SIZE[heading[1].length - 1] }, inline(heading[2])))
     else if (/^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(line)) result.push(<hr key={row} className="my-2 border-border" />)
     else if (list) {
-      // Nested items keep their level (two spaces or a tab each); "[ ]" and "[x]" items are tasks.
-      const depth = Math.min(6, Math.floor(list[1].replace(/\t/g, '  ').length / 2))
+      // Nested items keep their level; "[ ]" and "[x]" items are tasks.
+      const depth = Math.min(6, listLevel(listIndents, list[1].replace(/\t/g, '    ').length))
       const task = list[3].match(/^\[([ xX])\]\s+/)
-      const marker = task ? (task[1] === ' ' ? '☐' : '☑') : /\d/.test(list[2]) ? list[2] : '•'
+      const marker = task ? (task[1] === ' ' ? '☐' : '☑') : /\d/.test(list[2]) ? list[2] : depth % 2 ? '◦' : '•'
       result.push(<div key={row} style={{ paddingLeft: 0.75 + depth * 1.25 + 'rem' }}>{marker} {inline(task ? list[3].slice(task[0].length) : list[3])}</div>)
     }
     else if (quote) result.push(<blockquote key={row} className="border-l-2 pl-3 text-muted-foreground">{inline(quote[1])}</blockquote>)

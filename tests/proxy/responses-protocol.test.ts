@@ -4,14 +4,17 @@ import { readFileSync } from 'node:fs'
 import { Readable, type Transform } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { ModelFeatureError } from '../../src/main/proxy/modelFeatures.ts'
+import { SEARCH_OFFERED } from '../../src/main/proxy/types.ts'
 import { awaitFirstOutput } from '../../src/main/proxy/firstOutput.ts'
 import {
   chatRequestToResponses,
   chatResponseToResponses,
   customToolInput,
   responsesCustomToolNames,
+  responsesNamespacedTools,
   responsesRequestToChat,
   responsesResponseToChat,
+  responsesToolSearch,
 } from '../../src/main/proxy/protocol/responses.ts'
 import { createCustomInputReader, createOpenAISseToResponsesStream, createResponsesToOpenAIStream } from '../../src/main/proxy/protocol/responsesStream.ts'
 
@@ -543,4 +546,129 @@ test('streaming: a custom tool call streams custom_tool_call_input deltas and en
     chunk({ tool_calls: [{ index: 0, id: 'c', function: { name: 'apply_patch', arguments: '*** Begin Patch' } }] }, 'tool_calls') + 'data: [DONE]\n\n'))
   assert.equal(raw.filter(event => event.type === 'response.custom_tool_call_input.delta').length, 0)
   assert.equal(raw.find(event => event.type === 'response.custom_tool_call_input.done').input, '*** Begin Patch')
+})
+
+// Codex 0.179 groups its sub-agent, goal and question tools (and MCP servers) in namespaces; a call names its namespace.
+const CODEX_NAMESPACES = [
+  { type: 'function', name: 'exec_command', parameters: { type: 'object', properties: { cmd: { type: 'string' } } } },
+  { type: 'namespace', name: 'multi_agent_v1', description: 'Tools for spawning and managing sub-agents.', tools: [
+    { type: 'function', name: 'spawn_agent', description: 'Spawn a sub-agent.', parameters: { type: 'object', properties: { message: { type: 'string' } } } },
+    { type: 'function', name: 'wait_agent', description: 'Wait for agents.', parameters: { type: 'object', properties: {} } }] },
+  { type: 'namespace', name: 'mcp__dailyworkmate', tools: [{ type: 'function', name: 'mcp__dailyworkmate__read_file', description: 'Read a file.', parameters: { type: 'object' } }] },
+  { type: 'namespace', name: 'tools', tools: [{ type: 'custom', name: 'apply_patch', description: 'Patch files.' }] },
+]
+
+test('tools inside namespaces are offered as flat functions; MCP tools keep their already prefixed name', () => {
+  const chat = responsesRequestToChat({ model: 'm', input: 'hi', tools: CODEX_NAMESPACES })
+  assert.deepEqual(chat.tools!.map(tool => tool.function.name), ['exec_command', 'multi_agent_v1__spawn_agent', 'multi_agent_v1__wait_agent', 'mcp__dailyworkmate__read_file', 'tools__apply_patch'])
+  assert.equal(chat.tools![1].function.description, 'Tools for spawning and managing sub-agents.\n\nSpawn a sub-agent.')
+  assert.deepEqual((chat.tools![4].function.parameters as any).required, ['input'], 'a custom tool inside a namespace takes one input string')
+  assert.deepEqual([...responsesNamespacedTools({ tools: CODEX_NAMESPACES })], [
+    ['multi_agent_v1__spawn_agent', { namespace: 'multi_agent_v1', name: 'spawn_agent' }], ['multi_agent_v1__wait_agent', { namespace: 'multi_agent_v1', name: 'wait_agent' }],
+    ['mcp__dailyworkmate__read_file', { namespace: 'mcp__dailyworkmate', name: 'mcp__dailyworkmate__read_file' }], ['tools__apply_patch', { namespace: 'tools', name: 'apply_patch' }]])
+  assert.deepEqual([...responsesCustomToolNames({ tools: CODEX_NAMESPACES })], ['tools__apply_patch'])
+  // History and tool_choice name a namespaced tool by namespace and name.
+  const history = responsesRequestToChat({ model: 'm', tools: CODEX_NAMESPACES, tool_choice: { type: 'function', namespace: 'multi_agent_v1', name: 'wait_agent' }, input: [
+    { type: 'message', role: 'user', content: 'go' },
+    { type: 'function_call', namespace: 'multi_agent_v1', name: 'spawn_agent', call_id: 'c1', arguments: '{"message":"x"}' },
+    { type: 'function_call_output', call_id: 'c1', output: 'started' }] })
+  assert.equal((history.messages[1] as any).tool_calls[0].function.name, 'multi_agent_v1__spawn_agent')
+  assert.deepEqual(history.tool_choice, { type: 'function', function: { name: 'multi_agent_v1__wait_agent' } })
+  assertBilingual400(() => responsesRequestToChat({ model: 'm', input: 'hi', tools: [{ type: 'namespace', name: 'n', tools: [{ type: 'local_shell' }] }] }), /namespace/)
+  assertBilingual400(() => responsesRequestToChat({ model: 'm', input: 'hi', tools: [{ type: 'function', name: 'n__a' }, { type: 'namespace', name: 'n', tools: [{ type: 'function', name: 'a' }] }] }), /n__a/)
+})
+
+test('calls to namespaced tools get their namespace back, streamed and not', async () => {
+  const body = { tools: CODEX_NAMESPACES }, options = { customTools: responsesCustomToolNames(body), namespaces: responsesNamespacedTools(body) }
+  const plain = chatResponseToResponses({ choices: [{ message: { role: 'assistant', content: null, tool_calls: [
+    { id: 'c1', type: 'function', function: { name: 'multi_agent_v1__spawn_agent', arguments: '{"message":"x"}' } },
+    { id: 'c2', type: 'function', function: { name: 'exec_command', arguments: '{}' } },
+    { id: 'c3', type: 'function', function: { name: 'tools__apply_patch', arguments: '{"input":"*** Begin Patch"}' } }] }, finish_reason: 'tool_calls' }] }, 'm', 'resp_ns', options)
+  assert.deepEqual((plain.output as any[]).map(item => [item.type, item.namespace, item.name]), [
+    ['function_call', 'multi_agent_v1', 'spawn_agent'], ['function_call', undefined, 'exec_command'], ['custom_tool_call', 'tools', 'apply_patch']])
+  assert.equal((plain.output as any[])[2].input, '*** Begin Patch')
+  const chunk = (call: object, finish: string | null = null) => `data: ${JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [call] }, finish_reason: finish }] })}\n\n`
+  const events = responsesEvents(await run(createOpenAISseToResponsesStream('m', 'resp_ns', options),
+    chunk({ index: 0, id: 'c1', function: { name: 'mcp__dailyworkmate__read_file', arguments: '{"path":' } }) + chunk({ index: 0, function: { arguments: '"a.txt"}' } }, 'tool_calls') + 'data: [DONE]\n\n'))
+  const added = events.find(event => event.type === 'response.output_item.added').item, done = events.find(event => event.type === 'response.output_item.done').item
+  assert.deepEqual([added.namespace, added.name], ['mcp__dailyworkmate', 'mcp__dailyworkmate__read_file'])
+  assert.deepEqual([done.type, done.namespace, done.name, done.arguments], ['function_call', 'mcp__dailyworkmate', 'mcp__dailyworkmate__read_file', '{"path":"a.txt"}'])
+  assert.equal(events.find(event => event.type === 'response.function_call_arguments.done').namespace, 'mcp__dailyworkmate')
+})
+
+test('a hosted web_search tool is an offer an upstream that cannot search may leave out; a tool_choice naming it requires it', () => {
+  const offered = responsesRequestToChat({ model: 'm', input: 'hi', tools: [{ type: 'web_search' }] })
+  assert.equal(offered.web_search, true)
+  assert.equal(offered[SEARCH_OFFERED], true)
+  assert.equal(JSON.stringify(offered).includes('searchOffered'), false, 'never serialized')
+  const required = responsesRequestToChat({ model: 'm', input: 'hi', tools: [{ type: 'web_search' }], tool_choice: { type: 'web_search' } })
+  assert.equal(required.web_search, true)
+  assert.equal(required[SEARCH_OFFERED], undefined)
+})
+
+// Codex's recent models ("Responses lite") send their tools in an additional_tools input item, grouped in namespaces;
+// `functions` is its default namespace, so its tools keep their own names.
+const LITE_TOOLS = { type: 'additional_tools', id: 'at_1', role: 'developer', tools: [
+  { type: 'namespace', name: 'functions', description: '', tools: [
+    { type: 'custom', name: 'exec', description: 'Run JavaScript code.', format: { type: 'grammar', syntax: 'lark', definition: 'start: /[\\s\\S]+/' } },
+    { type: 'function', name: 'wait', description: 'Wait for exec.', parameters: { type: 'object', properties: {} } }] },
+  { type: 'namespace', name: 'clock', description: 'Tools for time.', tools: [{ type: 'function', name: 'sleep', parameters: { type: 'object', properties: {} } }] }] }
+
+test('Responses lite: the tools of an additional_tools item are offered, the default namespace by plain names', async () => {
+  const body = { model: 'gpt-6.3-astra', input: [LITE_TOOLS, { type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'You are Codex.' }] }, { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Print notes.txt' }] }] }
+  const chat = responsesRequestToChat(body)
+  assert.deepEqual(chat.tools!.map(tool => tool.function.name), ['exec', 'wait', 'clock__sleep'])
+  assert.deepEqual(chat.messages.map(message => message.role), ['system', 'user'], 'the declarations are not a message')
+  assert.deepEqual([...responsesCustomToolNames(body)], ['exec'])
+  assert.deepEqual([...responsesNamespacedTools(body)], [['clock__sleep', { namespace: 'clock', name: 'sleep' }]])
+  const options = { customTools: responsesCustomToolNames(body), namespaces: responsesNamespacedTools(body) }
+  const reply = chatResponseToResponses({ choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'exec', arguments: '{"input":"text(1)"}' } }] }, finish_reason: 'tool_calls' }] }, 'm', 'resp_l', options)
+  assert.deepEqual((reply.output as any[]).map(item => [item.type, item.namespace, item.name, item.input]), [['custom_tool_call', undefined, 'exec', 'text(1)']])
+  // A later turn names the call's namespace; it is the default one.
+  const next = responsesRequestToChat({ ...body, input: [...body.input, { type: 'custom_tool_call', namespace: 'functions', name: 'exec', call_id: 'c1', input: 'text(1)' }, { type: 'custom_tool_call_output', call_id: 'c1', output: '1' }] })
+  assert.equal((next.messages[2] as any).tool_calls[0].function.name, 'exec')
+})
+
+const TOOL_SEARCH_TOOL = { type: 'tool_search', execution: 'client', description: 'Searches deferred tools.', parameters: { type: 'object', properties: { query: { type: 'string' }, limit: { type: 'number' } }, required: ['query'] } }
+
+test('a client tool search is a function; its call becomes a tool_search_call and the tools it found are offered next', async () => {
+  const body = { model: 'gpt-5.5', input: 'Find the agent tools', tools: [{ type: 'function', name: 'exec_command', parameters: { type: 'object' } }, TOOL_SEARCH_TOOL, { type: 'web_search' }] }
+  const chat = responsesRequestToChat(body)
+  assert.deepEqual(chat.tools!.map(tool => tool.function.name), ['exec_command', 'tool_search'])
+  assert.deepEqual((chat.tools![1].function.parameters as any).required, ['query'])
+  assert.equal(responsesToolSearch(body), true)
+  assert.equal(responsesToolSearch({ tools: [{ type: 'tool_search' }] }), false, 'a hosted search is not offered')
+  assert.deepEqual(responsesRequestToChat({ model: 'm', input: 'hi', tools: [{ type: 'tool_search' }, { type: 'function', name: 'later', defer_loading: true }] }).tools!.map(tool => tool.function.name), ['later'], 'the deferred tools of a hosted search are offered directly')
+
+  const options = { customTools: responsesCustomToolNames(body), namespaces: responsesNamespacedTools(body), toolSearch: responsesToolSearch(body) }
+  const call = { id: 'c1', type: 'function', function: { name: 'tool_search', arguments: '{"query":"agents","limit":4}' } }
+  const plain = chatResponseToResponses({ choices: [{ message: { role: 'assistant', content: null, tool_calls: [call] }, finish_reason: 'tool_calls' }] }, 'm', 'resp_s', options)
+  const item = (plain.output as any[])[0]
+  assert.deepEqual([item.type, item.call_id, item.execution, item.arguments], ['tool_search_call', 'c1', 'client', { query: 'agents', limit: 4 }])
+  const loose = chatResponseToResponses({ choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ ...call, function: { name: 'tool_search', arguments: 'agents' } }] }, finish_reason: 'tool_calls' }] }, 'm', 'resp_s', options)
+  assert.deepEqual((loose.output as any[])[0].arguments, { query: 'agents' }, 'text that is not an object is the query')
+  const unoffered = chatResponseToResponses({ choices: [{ message: { role: 'assistant', content: null, tool_calls: [call] }, finish_reason: 'tool_calls' }] }, 'm', 'resp_s', { ...options, toolSearch: false })
+  assert.equal((unoffered.output as any[])[0].type, 'function_call', 'only an offered search becomes a search call')
+
+  const chunk = (delta: object, finish: string | null = null) => `data: ${JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [delta] }, finish_reason: finish }] })}\n\n`
+  const events = responsesEvents(await run(createOpenAISseToResponsesStream('m', 'resp_s', options),
+    chunk({ index: 0, id: 'c1', function: { name: 'tool_search', arguments: '{"query":' } }) + chunk({ index: 0, function: { arguments: '"agents"}' } }, 'tool_calls') + 'data: [DONE]\n\n'))
+  assert.deepEqual(events.find(event => event.type === 'response.output_item.added').item.type, 'tool_search_call')
+  assert.deepEqual(events.find(event => event.type === 'response.output_item.done').item, { id: events.find(event => event.type === 'response.output_item.done').item.id, type: 'tool_search_call', status: 'completed', call_id: 'c1', execution: 'client', arguments: { query: 'agents' } })
+  assert.equal(events.filter(event => /function_call_arguments/.test(event.type)).length, 0, 'a search call sends its arguments whole')
+
+  // The next request replays the search; the tools it found can be called, a tool found twice is offered once.
+  const found = { type: 'namespace', name: 'multi_agent_v1', description: 'Sub-agents.', tools: [{ type: 'function', name: 'spawn_agent', parameters: { type: 'object' } }] }
+  const next = { ...body, input: [{ type: 'message', role: 'user', content: 'Find the agent tools' },
+    { type: 'tool_search_call', call_id: 'c1', execution: 'client', status: 'completed', arguments: { query: 'agents' } },
+    { type: 'tool_search_output', call_id: 'c1', execution: 'client', status: 'completed', tools: [found] },
+    { type: 'tool_search_call', call_id: 'c2', execution: 'client', status: 'completed', arguments: { query: 'spawn' } },
+    { type: 'tool_search_output', call_id: 'c2', execution: 'client', status: 'completed', tools: [found] }] }
+  const replay = responsesRequestToChat(next)
+  assert.deepEqual(replay.tools!.map(tool => tool.function.name), ['exec_command', 'tool_search', 'multi_agent_v1__spawn_agent'])
+  assert.deepEqual((replay.messages[1] as any).tool_calls[0], { id: 'c1', type: 'function', function: { name: 'tool_search', arguments: '{"query":"agents"}' } })
+  assert.deepEqual(replay.messages[2], { role: 'tool', tool_call_id: 'c1', content: 'These tools are now available: multi_agent_v1__spawn_agent' })
+  assert.equal(responsesNamespacedTools(next).get('multi_agent_v1__spawn_agent')?.namespace, 'multi_agent_v1', 'a call to a found tool gets its namespace back')
+  assert.equal(responsesRequestToChat({ ...next, input: [{ type: 'message', role: 'user', content: 'x' }, { type: 'tool_search_call', call_id: 'c1', execution: 'client', arguments: { query: 'q' } }, { type: 'tool_search_output', call_id: 'c1', execution: 'client', tools: [] }] }).messages[2].content, 'No matching tools found.')
+  assertBilingual400(() => responsesRequestToChat({ ...body, input: [{ type: 'tool_search_call', execution: 'client', arguments: {} }] }), /call_id/)
 })

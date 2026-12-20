@@ -7,9 +7,9 @@ import { utf8Decoder } from './utf8.ts'
  */
 
 import axios, { AxiosResponse } from 'axios'
-import { PassThrough } from 'stream'
+import { PassThrough, Readable, pipeline } from 'stream'
 import { createGunzip, createInflate, createBrotliDecompress } from 'zlib'
-import * as ZstdCodec from 'zstd-codec'
+import { ZstdCodec } from 'zstd-codec'
 import { createParser } from 'eventsource-parser'
 import { Account, Provider } from '../../store/types'
 import { hasToolUse, parseToolUse, ToolCall } from '../promptToolUse'
@@ -19,6 +19,7 @@ import { createBaseChunk } from '../utils/streamToolHandler'
 import { getProviderToolProfile } from '../toolCalling/providerProfiles'
 import { ToolStreamParser } from '../toolCalling/ToolStreamParser'
 import type { ToolCallingPlan } from '../toolCalling/types'
+import { messageText, withMessageText } from './messageText'
 
 /**
  * Check if content contains tool calls (both bracket and XML formats)
@@ -102,17 +103,30 @@ function generateNonce(): string {
   return result
 }
 
-function extractTextContent(content: string | any[]): string {
-  if (typeof content === 'string') {
-    return content
-  }
-  if (Array.isArray(content)) {
-    return content
-      .filter((item) => item.type === 'text')
-      .map((item) => item.text || '')
-      .join('\n')
-  }
-  return ''
+
+/** A zstd body, decoded whole: the codec has no streaming mode. */
+async function* decompressZstd(stream: AsyncIterable<Buffer>): AsyncGenerator<Buffer> {
+  const chunks: Buffer[] = []
+  for await (const chunk of stream) chunks.push(chunk)
+  yield await new Promise<Buffer>((resolve, reject) => {
+    ZstdCodec.run((zstd) => {
+      try {
+        resolve(Buffer.from(new zstd.Simple().decompress(Buffer.concat(chunks))))
+      } catch (error) {
+        reject(error)
+      }
+    })
+  })
+}
+
+/** Qwen responses arrive undecoded (`decompress: false`). A broken connection also fails the decoded body. */
+export function qwenResponseBody(stream: any, contentEncoding?: string): Readable {
+  const encoding = contentEncoding?.toLowerCase()
+  if (encoding === 'zstd') return Readable.from(decompressZstd(stream))
+  const decoder = encoding === 'gzip' ? createGunzip()
+    : encoding === 'deflate' ? createInflate()
+      : encoding === 'br' ? createBrotliDecompress() : undefined
+  return decoder ? pipeline(stream, decoder, () => {}) : stream
 }
 
 export class QwenAdapter {
@@ -349,21 +363,22 @@ export class QwenAdapter {
     
     for (const msg of request.messages) {
       if (msg.role === 'system') {
-        systemPrompt = extractTextContent(msg.content)
+        const text = messageText(msg.content)
+        systemPrompt += (systemPrompt && text ? '\n\n' : '') + text
       } else if (msg.role === 'user') {
-        conversationParts.push(extractTextContent(msg.content))
+        conversationParts.push(messageText(msg.content))
       } else if (msg.role === 'assistant' && msg.tool_calls && msg.tool_calls.length > 0) {
-        conversationParts.push(toolProfile.formatAssistantToolCalls(msg.tool_calls.map(tc => ({
+        conversationParts.push(withMessageText(msg.content, toolProfile.formatAssistantToolCalls(msg.tool_calls.map(tc => ({
           id: tc.id,
           name: tc.function.name,
           arguments: tc.function.arguments,
-        }))))
+        })))))
       } else if (msg.role === 'assistant') {
-        conversationParts.push(`Assistant: ${extractTextContent(msg.content)}`)
+        conversationParts.push(`Assistant: ${messageText(msg.content)}`)
       } else if (msg.role === 'tool' && msg.tool_call_id) {
         conversationParts.push(toolProfile.formatToolResult({
           toolCallId: msg.tool_call_id,
-          content: extractTextContent(msg.content),
+          content: messageText(msg.content),
         }))
       }
     }
@@ -587,6 +602,7 @@ export class QwenStreamHandler {
 
   handleStream(stream: any, response?: AxiosResponse): PassThrough {
     const transStream = new PassThrough()
+    transStream.on('error', () => {}) // Preserve an early error until the consumer attaches.
 
     safeConsole.log('[Qwen] Starting stream handler...')
     
@@ -606,7 +622,16 @@ export class QwenStreamHandler {
       }
     }
 
+    // A reply cut off upstream must not end like a complete one.
+    const fail = (error: Error) => {
+      if (streamEnded) return
+      safeConsole.error('[Qwen] Stream error:', error)
+      streamEnded = true
+      transStream.destroy(error)
+    }
+
     const processBuffer = () => {
+      buffer = buffer.replace(/\r\n/g, '\n')
       while (true) {
         const doubleNewlineIndex = buffer.indexOf('\n\n')
         if (doubleNewlineIndex === -1) break
@@ -842,61 +867,16 @@ export class QwenStreamHandler {
       }
     }
 
-    let decompressStream: any = stream
-    
-    if (contentEncoding === 'gzip') {
-      safeConsole.log('[Qwen] Decompressing gzip stream...')
-      decompressStream = stream.pipe(createGunzip())
-    } else if (contentEncoding === 'deflate') {
-      safeConsole.log('[Qwen] Decompressing deflate stream...')
-      decompressStream = stream.pipe(createInflate())
-    } else if (contentEncoding === 'br') {
-      safeConsole.log('[Qwen] Decompressing brotli stream...')
-      decompressStream = stream.pipe(createBrotliDecompress())
-    } else if (contentEncoding === 'zstd') {
-      safeConsole.log('[Qwen] Decompressing zstd stream...')
-      const chunks: Buffer[] = []
-      stream.on('data', (chunk: Buffer) => chunks.push(chunk))
-      stream.once('end', () => {
-        if (streamEnded) return
-        try {
-          const compressedData = Buffer.concat(chunks)
-          ZstdCodec.run((zstd) => {
-            const simple = new zstd.Simple()
-            const decompressed = simple.decompress(compressedData)
-            const decompressedStr = Buffer.from(decompressed).toString('utf8')
-            buffer = decompressedStr
-            processBuffer()
-            safeEnd('data: [DONE]\n\n')
-          })
-        } catch (err) {
-          safeConsole.error('[Qwen] Zstd decompression error:', err)
-          safeEnd('data: [DONE]\n\n')
-        }
-      })
-      stream.once('error', (err: Error) => {
-        safeConsole.error('[Qwen] Stream error:', err)
-        safeEnd('data: [DONE]\n\n')
-      })
-      return transStream
-    }
-
     const decode = utf8Decoder()
-    decompressStream.on('data', (bufferChunk: Buffer) => {
+    const body = qwenResponseBody(stream, contentEncoding)
+    body.on('data', (bufferChunk: Buffer) => {
       if (streamEnded) return
       buffer += decode(bufferChunk)
       processBuffer()
     })
-    decompressStream.once('error', (err: Error) => {
-      safeConsole.error('[Qwen] Stream error:', err)
-      safeEnd('data: [DONE]\n\n')
-    })
-    decompressStream.once('close', () => {
-      safeConsole.log('[Qwen] Stream closed')
-      if (streamEnded) return
-      processBuffer()
-      safeEnd('data: [DONE]\n\n')
-    })
+    body.once('error', fail)
+    body.once('end', () => safeEnd('data: [DONE]\n\n'))
+    body.once('close', () => fail(new Error('Upstream connection closed before completion')))
 
     return transStream
   }
@@ -950,6 +930,7 @@ export class QwenStreamHandler {
       }
 
       const processBuffer = () => {
+        buffer = buffer.replace(/\r\n/g, '\n')
         while (true) {
           const doubleNewlineIndex = buffer.indexOf('\n\n')
           if (doubleNewlineIndex === -1) break
@@ -1089,80 +1070,23 @@ export class QwenStreamHandler {
         }
       }
 
-      let decompressStream: any = stream
-      
-      const contentEncoding = response?.headers?.['content-encoding']?.toLowerCase()
-      if (contentEncoding === 'gzip') {
-        safeConsole.log('[Qwen] Decompressing gzip stream...')
-        decompressStream = stream.pipe(createGunzip())
-      } else if (contentEncoding === 'deflate') {
-        safeConsole.log('[Qwen] Decompressing deflate stream...')
-        decompressStream = stream.pipe(createInflate())
-      } else if (contentEncoding === 'br') {
-        safeConsole.log('[Qwen] Decompressing brotli stream...')
-        decompressStream = stream.pipe(createBrotliDecompress())
-      } else if (contentEncoding === 'zstd') {
-        safeConsole.log('[Qwen] Decompressing zstd stream...')
-        const chunks: Buffer[] = []
-        stream.on('data', (chunk: Buffer) => chunks.push(chunk))
-        stream.once('end', () => {
-          try {
-            const compressedData = Buffer.concat(chunks)
-            ZstdCodec.run((zstd) => {
-              const simple = new zstd.Simple()
-              const decompressed = simple.decompress(compressedData)
-              const decompressedStr = Buffer.from(decompressed).toString('utf8')
-              buffer = decompressedStr
-              processBuffer()
-              safeConsole.log('[Qwen] Zstd non-stream finished, content length:', contentAccumulator.length)
-              this.content = contentAccumulator
-              finalizeWithData(contentAccumulator)
-              // Add reasoning_content if available
-              if (thinkingAccumulator) {
-                data.choices[0].message.reasoning_content = thinkingAccumulator
-              }
-              resolve(data)
-            })
-          } catch (err) {
-            safeConsole.error('[Qwen] Zstd decompression error:', err)
-            reject(err)
-          }
-        })
-        stream.once('error', (err: Error) => {
-          safeConsole.error('[Qwen] Non-stream error:', err)
-          reject(err)
-        })
-        return
-      }
-
       const decode = utf8Decoder()
-      decompressStream.on('data', (chunk: Buffer) => {
+      const body = qwenResponseBody(stream, response?.headers?.['content-encoding'])
+      body.on('data', (chunk: Buffer) => {
         if (resolved) return
         buffer += decode(chunk)
         processBuffer()
       })
-      decompressStream.once('error', (err: Error) => {
+      body.once('error', (err: Error) => {
         if (resolved) return
         safeConsole.error('[Qwen] Non-stream error:', err)
         reject(err)
       })
-      decompressStream.once('close', () => {
-        safeConsole.log('[Qwen] Non-stream closed, content length:', contentAccumulator.length)
-        if (!resolved) {
-          processBuffer()
-          this.content = contentAccumulator
-          finalizeWithData(contentAccumulator)
-          // Add reasoning_content if available
-          if (thinkingAccumulator) {
-            data.choices[0].message.reasoning_content = thinkingAccumulator
-          }
-          resolve(data)
-        }
-      })
-      decompressStream.once('end', () => {
+      // After a normal end this no longer changes the result.
+      body.once('close', () => reject(new Error('Upstream connection closed before completion')))
+      body.once('end', () => {
         safeConsole.log('[Qwen] Non-stream ended, content length:', contentAccumulator.length)
         if (!resolved) {
-          processBuffer()
           this.content = contentAccumulator
           finalizeWithData(contentAccumulator)
           // Add reasoning_content if available

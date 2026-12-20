@@ -16,7 +16,7 @@ import { DeepSeekStreamHandler } from './adapters/deepseek-stream'
 import { GLMAdapter, GLMStreamHandler } from './adapters/glm'
 import { KimiAdapter, KimiStreamHandler } from './adapters/kimi'
 import { MimoAdapter, MimoStreamHandler } from './adapters/mimo'
-import { QwenAdapter, QwenStreamHandler } from './adapters/qwen'
+import { QwenAdapter, QwenStreamHandler, qwenResponseBody } from './adapters/qwen'
 import { QwenAiAdapter, QwenAiStreamHandler } from './adapters/qwen-ai'
 import { ZaiAdapter, ZaiStreamHandler } from './adapters/zai'
 import { MiniMaxAdapter, MiniMaxStreamHandler } from './adapters/minimax'
@@ -29,7 +29,7 @@ import { sessionManager } from './sessionManager'
 import { ModelFeatureError, normalizeFeatureRequest, validateProviderFeatures, openAIThinkingFields } from './modelFeatures'
 import { thinkingForModel } from '../../shared/modelFeatures'
 import { readUpstreamErrorBody } from './upstreamError'
-import { createValidatedOpenAIStream } from './ollamaProtocol'
+import { createValidatedOpenAIStream, unconvertibleClaudeContent } from './ollamaProtocol'
 import { afterStream, convertUpstreamStream, watchResponseStream } from './responseStream'
 import { retryAfter, upstreamFailure } from './upstreamFailure'
 import { buildUpstreamUrl } from './upstreamUrl'
@@ -402,6 +402,8 @@ export class RequestForwarder {
 
     const dedicatedForwarder = this.providerForwarders.find(forwarder =>
       (forwarder.name === 'ollama' || provider.type === 'builtin') && forwarder.matches(provider))
+    const unconvertible = passthrough && (dedicatedForwarder || !speaksAnthropic(provider, actualModel)) ? unconvertibleClaudeContent(passthrough.body) : undefined
+    if (unconvertible) return { success: false, status: 400, error: unconvertible }
     if (dedicatedForwarder) {
       return dedicatedForwarder.forward({ ...request, _signal: context.signal, _timeout: storeManager.getConfig().requestTimeout }, account, provider, actualModel, startTime, context.signal)
     }
@@ -598,20 +600,10 @@ export class RequestForwarder {
       const latency = Date.now() - startTime
 
       if (response.status >= 400) {
-        let errorMessage = `HTTP ${response.status}`
-        if (response.data) {
-          if (typeof response.data === 'string') {
-            errorMessage = response.data
-          } else if (response.data.msg) {
-            errorMessage = response.data.msg
-          } else if (response.data.error?.message) {
-            errorMessage = response.data.error.message
-          }
-        }
         return {
           success: false,
           status: response.status,
-          error: errorMessage,
+          error: await this.extractErrorMessage(response),
           ...retryAfter(response.headers),
           latency,
         }
@@ -716,22 +708,10 @@ export class RequestForwarder {
       const latency = Date.now() - startTime
 
       if (response.status >= 400) {
-        let errorMessage = `HTTP ${response.status}`
-        if (response.data) {
-          if (typeof response.data === 'string') {
-            errorMessage = response.data
-          } else if (response.data.msg) {
-            errorMessage = response.data.msg
-          } else if (response.data.message) {
-            errorMessage = response.data.message
-          } else if (response.data.error?.message) {
-            errorMessage = response.data.error.message
-          }
-        }
         return {
           success: false,
           status: response.status,
-          error: errorMessage,
+          error: await this.extractErrorMessage(response),
           ...retryAfter(response.headers),
           latency,
         }
@@ -815,11 +795,10 @@ export class RequestForwarder {
       const latency = Date.now() - startTime
 
       if (response.status >= 400) {
-        let errorMessage = `HTTP ${response.status}`
         return {
           success: false,
           status: response.status,
-          error: errorMessage,
+          error: await this.extractErrorMessage(response),
           ...retryAfter(response.headers),
           latency,
         }
@@ -911,11 +890,10 @@ export class RequestForwarder {
       const latency = Date.now() - startTime
 
       if (response.status >= 400) {
-        let errorMessage = `HTTP ${response.status}`
         return {
           success: false,
           status: response.status,
-          error: errorMessage,
+          error: await this.extractErrorMessage({ ...response, data: qwenResponseBody(response.data, response.headers?.['content-encoding']) }),
           ...retryAfter(response.headers),
           latency,
         }
@@ -1005,11 +983,10 @@ export class RequestForwarder {
       const latency = Date.now() - startTime
 
       if (response.status >= 400) {
-        let errorMessage = `HTTP ${response.status}`
         return {
           success: false,
           status: response.status,
-          error: errorMessage,
+          error: await this.extractErrorMessage(response),
           ...retryAfter(response.headers),
           latency,
         }
@@ -1091,11 +1068,10 @@ export class RequestForwarder {
       const latency = Date.now() - startTime
 
       if (response.status >= 400) {
-        let errorMessage = `HTTP ${response.status}`
         return {
           success: false,
           status: response.status,
-          error: errorMessage,
+          error: await this.extractErrorMessage(response),
           ...retryAfter(response.headers),
           latency,
         }
@@ -1183,11 +1159,10 @@ export class RequestForwarder {
       const latency = Date.now() - startTime
 
       if (response && response.status >= 400) {
-        let errorMessage = `HTTP ${response.status}`
         return {
           success: false,
           status: response.status,
-          error: errorMessage,
+          error: await this.extractErrorMessage(response),
           ...retryAfter(response.headers),
           latency,
         }
@@ -1284,11 +1259,10 @@ export class RequestForwarder {
       const latency = Date.now() - startTime
 
       if (response.status >= 400) {
-        let errorMessage = `HTTP ${response.status}`
         return {
           success: false,
           status: response.status,
-          error: errorMessage,
+          error: await this.extractErrorMessage(response),
           ...retryAfter(response.headers),
           latency,
         }
@@ -1308,6 +1282,7 @@ export class RequestForwarder {
 
       if (request.stream) {
         const transformedStream = new PassThrough()
+        transformedStream.on('error', () => {}) // Preserve an early error until watchResponseStream attaches.
         const openAIStream = handler.handleStream(response.data)
 
         ;(async () => {
@@ -1325,9 +1300,11 @@ export class RequestForwarder {
             }
           } catch (error) {
             console.error('[Mimo] Stream error:', error)
+            // Ending it normally would present a cut-off reply as a complete one.
+            transformedStream.destroy(error instanceof Error ? error : new Error(String(error)))
           } finally {
             if (deleteSessionCallback) await deleteSessionCallback(conversationId)
-            transformedStream.end()
+            if (!transformedStream.destroyed) transformedStream.end()
           }
         })()
 
@@ -1551,7 +1528,8 @@ export class RequestForwarder {
    * Extract Error Message
    */
   private async extractErrorMessage(input: AxiosResponse): Promise<string> {
-    const response: AxiosResponse = { ...input, data: await readUpstreamErrorBody(input.data) }
+    // The status is already known: an error body that breaks off must not hide it.
+    const response: AxiosResponse = { ...input, data: await readUpstreamErrorBody(input.data).catch(() => undefined) }
     if (response.data) {
       if (typeof response.data === 'string') {
         return response.data

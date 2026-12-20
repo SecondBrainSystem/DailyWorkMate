@@ -93,7 +93,8 @@ export class OpenCodeService {
   /** Chat and Work tabs have separate startup state: neither blocks or cancels the other. */
   private agentStarting = false
   private terminalPreparing = false
-  private stopping = false
+  /** An interruption in progress; resolves to its failure, if any. */
+  private stopping: Promise<unknown> | null = null
   private agentAttempt = 0
   private terminalAttempt = 0
   /** Startups in progress by server key, so two owners never start or replace the same server twice. */
@@ -124,9 +125,9 @@ export class OpenCodeService {
   }
   private executable() { return managedRuntimeExecutable(this.storage.home) || (this.bundledExecutable && existsSync(this.bundledExecutable) ? this.bundledExecutable : runtimeExecutable(this.storage.home)) }
   available() { return existsSync(this.executable()) }
-  isBusy() { return this.agentStarting || this.terminalPreparing || this.stopping || this.current.running || this.attachmentServers.size > 0 }
+  isBusy() { return this.agentStarting || this.terminalPreparing || !!this.stopping || this.current.running || this.attachmentServers.size > 0 }
   /** A chat turn is starting, running or stopping; Work tabs do not count. */
-  agentBusy() { return this.agentStarting || this.stopping || this.current.running }
+  agentBusy() { return this.agentStarting || !!this.stopping || this.current.running }
 
   private guard(owner: Owner, attempt: number) {
     return () => { if (attempt !== (owner === 'agent' ? this.agentAttempt : this.terminalAttempt)) throw new Error('Agent task cancelled') }
@@ -185,7 +186,7 @@ export class OpenCodeService {
     const closing = closingIn(this.storage.home)
     if (closing.length && (await Promise.all(closing)).includes(false)) throw new Error('The previous OpenCode process did not stop. Please retry after it exits.')
     active()
-    if (!this.available()) throw new Error('OpenCode is not installed. Run npm run companion:setup in the project folder.')
+    if (!this.available()) throw new Error('OpenCode v2 尚未安装，请打开助手上方的 OpenCode 面板，点击“安装最新版本”。 / OpenCode v2 is not installed. Open the OpenCode panel in the assistant and choose Install latest version.')
     const directory = path.join(data, 'servers', key)
     const guard = path.join(directory, 'guard')
     const config = buildOpenCodeV2Config(grants, selected, model, baseURL, undefined, freeModel, guard, allowShell, autoApproveCommands, configConnection, terminalTools && { url: terminalTools.url })
@@ -401,13 +402,12 @@ export class OpenCodeService {
           this.liveText = new Map()
           this.current = { ...this.current, running: false, ...this.project(messages, false), phase: undefined, permissions: [] }
         })
-      }).catch(error => {
+      }).catch(async error => {
         if (generation !== this.generation || this.request !== request) return
         const detail = axios.isAxiosError(error) ? error.response?.data?.message || error.response?.data?.error?.message : ''
         const message = axios.isAxiosError(error) ? 'OpenCode v2 request failed' + (error.response ? ' (HTTP ' + error.response.status + ')' : ': ' + error.code) + (typeof detail === 'string' ? ': ' + detail.slice(0, 2000) : '') : error instanceof Error ? error.message : String(error)
-        this.request = null
-        this.closeEventSubscription()
-        this.current = { ...this.current, running: false, error: message, phase: undefined, permissions: [] }
+        // The turn can no longer be followed but may still run, and it must not go on changing files unseen.
+        await this.endTurn(server, message)
       })
       return structuredClone(this.current)
     } finally { this.agentStarting = false }
@@ -648,25 +648,48 @@ export class OpenCodeService {
     if (!this.current.permissions.some(permission => permission.id === id)) throw new Error('Permission request expired')
     await client.reply(sessionId, id, allow)
   }
+  /**
+   * Interrupt the current turn. It counts as running until OpenCode confirms that, or until its server has
+   * exited when no confirmation comes; what was already answered stays visible. Resolves to the failure.
+   */
+  private endTurn(server: Server, error?: string): Promise<unknown> {
+    const client = server.client
+    const sessionId = this.remoteSessionId
+    const request = this.request
+    let generation = this.generation
+    this.request = null
+    this.closeEventSubscription()
+    request?.abort()
+    const finish = async () => {
+      let failure: unknown
+      // Without a client the server has exited, and its exit code says more than the lost request.
+      if (client) {
+        try { await client.abort(sessionId) }
+        catch (cause) {
+          failure = cause
+          if (generation === this.generation) {
+            const turn = this.current
+            this.shutdownServer(server)
+            this.current = turn
+            generation = this.generation
+            await server.exited
+          }
+        }
+      } else error = this.current.error || error
+      if (generation === this.generation) this.current = { ...this.current, running: false, phase: undefined, permissions: [], ...(error ? { error } : {}) }
+      return failure
+    }
+    const ending = finish().finally(() => { this.stopping = null })
+    this.stopping = ending
+    return ending
+  }
   async stop() {
-    if (this.stopping) return
+    if (this.stopping) { await this.stopping; return }
     const server = this.agentServer
     if (server?.client && this.remoteSessionId && this.current.running) {
       this.agentAttempt++
-      const client = server.client
-      const sessionId = this.remoteSessionId
-      const generation = this.generation
-      const request = this.request
-      this.stopping = true
-      this.request = null
-      this.closeEventSubscription()
-      request?.abort()
-      try { await client.abort(sessionId) }
-      catch (error) { if (generation === this.generation) this.shutdownServer(server); throw error }
-      finally {
-        this.stopping = false
-        if (generation === this.generation) this.current = { ...this.current, running: false, phase: undefined, permissions: [] }
-      }
+      const failure = await this.endTurn(server)
+      if (failure) throw failure
     } else if (this.agentStarting) {
       // Cancel a chat startup: its server may still be waiting for OpenCode to listen.
       this.agentAttempt++

@@ -98,6 +98,7 @@ interface ModelRowProps {
 }
 
 const PAGE_SIZE = 50
+const FREE_FLAGS_RETRY_MS = 15000
 
 const ModelRow = memo(({ model, isSelected, onSelect, t, test, actions, now }: ModelRowProps) => {
   const providerIcon = providerIcons[model.providerId]
@@ -112,11 +113,20 @@ const ModelRow = memo(({ model, isSelected, onSelect, t, test, actions, now }: M
       onClick={() => onSelect(model.id)}
     >
       <TableCell>
-        {isSelected ? (
-          <Check className="h-4 w-4 text-primary" />
-        ) : (
-          <Square className="h-4 w-4 text-muted-foreground" />
-        )}
+        <button
+          type="button"
+          role="checkbox"
+          aria-checked={isSelected}
+          aria-label={model.name}
+          className="-m-1 rounded p-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+          onClick={event => { event.stopPropagation(); onSelect(model.id) }}
+        >
+          {isSelected ? (
+            <Check className="h-4 w-4 text-primary" />
+          ) : (
+            <Square className="h-4 w-4 text-muted-foreground" />
+          )}
+        </button>
       </TableCell>
       <TableCell>
         <div className="flex flex-wrap items-center gap-2">
@@ -160,8 +170,8 @@ const ModelRow = memo(({ model, isSelected, onSelect, t, test, actions, now }: M
         <div className="flex items-center gap-2">
           {model.status === 'available' ? (
             <>
-              <CheckCircle2 className="h-4 w-4 text-success" />
-              <span className="text-sm text-success">{t('models.available')}</span>
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-success" />
+              <span className="whitespace-nowrap text-sm text-success">{t('models.available')}</span>
             </>
           ) : model.status === 'cooling' ? (
             <span className="flex items-center gap-2 text-sm text-warning" data-model-cooling="" title={model.coolingReason}>
@@ -170,8 +180,8 @@ const ModelRow = memo(({ model, isSelected, onSelect, t, test, actions, now }: M
             </span>
           ) : (
             <>
-              <XCircle className="h-4 w-4 text-danger" />
-              <span className="text-sm text-danger">{t('models.unavailable')}</span>
+              <XCircle className="h-4 w-4 shrink-0 text-danger" />
+              <span className="whitespace-nowrap text-sm text-danger">{t('models.unavailable')}</span>
             </>
           )}
         </div>
@@ -230,10 +240,13 @@ export function ModelList() {
   const [isReloading, setIsReloading] = useState(false)
   /** Model id -> `free` from /v1/models; null until read, or when it could not be read. */
   const [listedFree, setListedFree] = useState<ReadonlyMap<string, boolean> | null>(null)
+  /** Which accounts can serve decides whether every provider of a name is free. */
+  const servingAccounts = accounts.map(account => `${account.id}:${account.status}`).join()
 
   useEffect(() => {
     const controller = new AbortController()
-    void (async () => {
+    let retry: number | undefined
+    const load = async () => {
       try {
         const response = await internalInferenceFetch('/v1/models', { signal: controller.signal })
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
@@ -246,10 +259,12 @@ export function ModelList() {
         // The badge then comes from the provider's own free list and `:free` ids only.
         if (!controller.signal.aborted) setListedFree(null)
         if (!controller.signal.aborted) console.warn('[Models] Could not read free model flags:', error instanceof Error ? error.message : String(error))
+        if (!controller.signal.aborted) retry = window.setTimeout(() => void load(), FREE_FLAGS_RETRY_MS)
       }
-    })()
-    return () => controller.abort()
-  }, [providers, modelsLastUpdated])
+    }
+    void load()
+    return () => { controller.abort(); window.clearTimeout(retry) }
+  }, [providers, servingAccounts, modelMappings, modelsLastUpdated])
   
   const loadEffectiveModels = useCallback(async () => {
     setIsReloading(true)
@@ -568,6 +583,7 @@ export function ModelList() {
     <Card>
       <CardHeading icon={Cpu} title={t('models.modelList')} description={t('models.totalModels', { count: modelList.length })} />
       <CardContent className="space-y-4">
+        {loadError && <LoadError message={loadError} onRetry={() => { void loadEffectiveModels() }} retrying={isReloading} />}
         <div className="flex flex-wrap items-center gap-3">
           <div className="relative min-w-[12rem] flex-1">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
@@ -598,6 +614,7 @@ export function ModelList() {
               variant="ghost"
               size="sm"
               onClick={handleSelectAll}
+              aria-pressed={selectAll}
               className="h-8 px-2"
             >
               {selectAll ? (

@@ -4,11 +4,29 @@ import { createServer, type Server } from 'node:net'
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { discoverPsmux } from '../../src/main/terminal/psmux.ts'
+import { closePsmux, discoverPsmux } from '../../src/main/terminal/psmux.ts'
 
 const windows = process.platform === 'win32'
 const listen = (server: Server) => new Promise<number>(resolve => server.listen(0, '127.0.0.1', () => resolve((server.address() as { port: number }).port)))
 const key = 'a'.repeat(32)
+
+test('a session that resets connections while it ends still counts as closed', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dailyworkmate-psmux-'))
+  const commands: string[] = []
+  let resets = 0
+  const psmux = createServer(socket => {
+    socket.on('error', () => {})
+    // After the command: two resets, then nobody listens any more.
+    if (commands.length) { socket.resetAndDestroy(); if (++resets === 2) psmux.close(); return }
+    socket.on('data', data => { if (String(data).startsWith('AUTH')) socket.write('OK\n'); else commands.push(String(data).trim()) })
+  })
+  try {
+    const port = await listen(psmux)
+    await writeFile(path.join(root, 'ending.key'), key); await writeFile(path.join(root, 'ending.pid'), '1234')
+    await closePsmux([{ name: 'ending', directory: root, port, key, identity: '1234' }], false)
+    assert.deepEqual([commands, resets], [['kill-session'], 2])
+  } finally { psmux.close(); await rm(root, { recursive: true, force: true }) }
+})
 
 test('one malformed registry entry or a silent port never blocks discovery (or quitting)', { skip: !windows && 'psmux discovery runs on Windows only' }, async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'dailyworkmate-psmux-'))

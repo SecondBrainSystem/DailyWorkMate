@@ -13,6 +13,7 @@ import FormData from 'form-data'
 import { Account, Provider } from '../../store/types'
 import { hasToolUse, parseToolUse, ToolCall } from '../promptToolUse'
 import { parseToolCallsFromText } from '../utils/toolParser'
+import { messageText } from './messageText'
 import { 
   createToolCallState, 
   processStreamContent, 
@@ -373,7 +374,7 @@ export class ZaiAdapter {
     
     for (const msg of request.messages) {
       if (msg.role === 'system') {
-        systemContent += (systemContent ? '\n\n' : '') + (typeof msg.content === 'string' ? msg.content : '')
+        systemContent += (systemContent ? '\n\n' : '') + messageText(msg.content)
       } else {
         processedMessages.push(msg)
       }
@@ -384,15 +385,9 @@ export class ZaiAdapter {
       const firstUserIdx = processedMessages.findIndex(m => m.role === 'user')
       if (firstUserIdx !== -1) {
         const firstUserMsg = processedMessages[firstUserIdx]
-        const originalContent = typeof firstUserMsg.content === 'string' 
-          ? firstUserMsg.content 
-          : (Array.isArray(firstUserMsg.content) 
-              ? firstUserMsg.content.find((p: any) => p.type === 'text')?.text || '' 
-              : '')
-        
         processedMessages[firstUserIdx] = {
           ...firstUserMsg,
-          content: `${systemContent}\n\nUser: ${originalContent}`
+          content: `${systemContent}\n\nUser: ${messageText(firstUserMsg.content)}`
         }
       }
     }
@@ -547,18 +542,7 @@ export class ZaiAdapter {
       safeConsole.log('[Z.ai] Timestamp:', timestamp)
       safeConsole.log('[Z.ai] RequestId:', requestId)
       safeConsole.log('[Z.ai] UserId:', userId)
-      if (response.data && typeof response.data.on === 'function') {
-        const chunks: Buffer[] = []
-        response.data.on('data', (chunk: Buffer) => chunks.push(chunk))
-        await new Promise<void>((resolve) => {
-          response.data.on('end', () => resolve())
-          response.data.on('error', () => resolve())
-        })
-        const errorBody = Buffer.concat(chunks).toString('utf8')
-        safeConsole.log('[Z.ai] Error response body:', errorBody)
-      } else if (response.data) {
-        safeConsole.log('[Z.ai] Error response data:', JSON.stringify(response.data, null, 2))
-      }
+      // The body stays unread here: the forwarder reads the reason from it.
     }
 
     return { response, chatId, requestId }
@@ -816,9 +800,11 @@ export class ZaiStreamHandler {
 
       let resolved = false
       let reasoningContent = ''
+      let idleTimer: NodeJS.Timeout | undefined
       const resolveOnce = (result: any) => {
         if (resolved) return
         resolved = true
+        clearTimeout(idleTimer)
         if (reasoningContent) {
           result.choices[0].message.reasoning_content = reasoningContent
         }
@@ -828,15 +814,20 @@ export class ZaiStreamHandler {
       const rejectOnce = (err: Error) => {
         if (resolved) return
         resolved = true
+        clearTimeout(idleTimer)
         reject(err)
       }
 
-      setTimeout(() => {
-        if (!resolved) {
+      // Counted from the last chunk, so a reply that takes longer than a minute is not cut short.
+      const resetIdleTimer = () => {
+        clearTimeout(idleTimer)
+        if (resolved) return
+        idleTimer = setTimeout(() => {
           safeConsole.log('[Z.ai] Non-stream timeout, resolving with current data, content length:', data.choices[0].message.content.length)
           resolveOnce(data)
-        }
-      }, 60000)
+        }, 60000)
+      }
+      resetIdleTimer()
 
       // Parameter is already response.data from forwarder.ts
       const streamData = response
@@ -885,7 +876,7 @@ export class ZaiStreamHandler {
         })
 
         const decode = utf8Decoder()
-        streamData.on('data', (buffer: Buffer) => parser.feed(decode(buffer)))
+        streamData.on('data', (buffer: Buffer) => { resetIdleTimer(); parser.feed(decode(buffer)) })
         streamData.once('error', rejectOnce)
         streamData.once('close', () => {
           safeConsole.log('[Z.ai] Non-stream closed, resolving with current data, content length:', data.choices[0].message.content.length)

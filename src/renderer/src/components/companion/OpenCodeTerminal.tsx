@@ -7,7 +7,7 @@ import { ErrorText } from '@/components/ui/error-text'
 import { Button } from '@/components/ui/button'
 import { observeTerminalLayout } from '@/lib/terminalLayout'
 import { trackActivity, type ActivityState } from '@/lib/terminalActivity'
-import { enableShiftWheelScroll, fittedSize, redrawTerminal, settledPtyResize, followScrollback, terminalOptions, writeInChunks } from '@/lib/terminalDisplay'
+import { enableShiftWheelScroll, fittedSize, followPtySize, followScrollback, terminalOptions, writeInChunks } from '@/lib/terminalDisplay'
 import { forwardImeSpaces } from '@/lib/terminalInput'
 import { enableTerminalCopy } from '@/lib/terminalClipboard'
 import { pollWorkTerminal, workPollDelay, type WorkTerminalPolling } from '@/lib/terminalPolling'
@@ -109,17 +109,14 @@ export function OpenCodeTerminal({ input, prepare, onSession, onPhase, onActivit
       if (terminalEnded) setCanReconnect(false)
       setError(reason instanceof Error ? reason.message : String(reason)); setPhase(remote?.running || remote?.starting ? 'recovering' : remote?.canReconnect ? 'disconnected' : 'error')
     }
-    const ptySize = settledPtyResize((cols, rows) => { if (remote?.running && !cancelled) void api.resizeTerminal(remote.id, cols, rows).catch(report) })
+    const ptySize = followPtySize(terminal, { conpty: navigator.userAgent.includes('Windows'), running: () => !!remote?.running && !cancelled, send: (cols, rows) => api.resizeTerminal(remote!.id, cols, rows), onError: report })
     const resize = () => {
       const size = cancelled ? undefined : fittedSize(host.current, fit)
-      if (!size) return
-      terminal.resize(size.cols, size.rows)
-      if (remote?.running) ptySize.request(terminal.cols, terminal.rows)
+      if (size) ptySize.resize(size)
     }
     redraw.current = () => {
-      const id = remote?.running && !cancelled ? remote.id : ''
-      if (!id) return
-      void redrawTerminal(terminal, (cols, rows) => api.resizeTerminal(id, cols, rows)).catch(report)
+      if (!remote?.running || cancelled) return
+      void ptySize.redraw()
       terminal.focus()
     }
     const stopLayout = observeTerminalLayout(host.current, resize)
@@ -207,7 +204,9 @@ export function OpenCodeTerminal({ input, prepare, onSession, onPhase, onActivit
       if (cancelled) return
       resize()
       requested = true
-      const next = await api.openTerminal({ ...initial.current, terminalId: requestId, cols: terminal.cols, rows: terminal.rows })
+      const theme = terminal.options.theme
+      const next = await api.openTerminal({ ...initial.current, terminalId: requestId, cols: terminal.cols, rows: terminal.rows,
+        ...(theme?.foreground && theme.background ? { colors: { foreground: theme.foreground, background: theme.background } } : {}) })
       if (cancelled) { await api.closeTerminal(next.id); return }
       opened.current = next.id
       await accept(next)

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertCircle, ArrowDown, ArrowUpRight, Bot, Briefcase, ChevronLeft, ChevronsDown, ChevronsUp, CodeXml, Cpu, Eye, EyeOff, FileText, ListTodo, Paperclip, Folder, FolderCog, History, LoaderCircle, Maximize2, Mic, Minimize2, Pencil, Plus, RefreshCw, Send, Settings2, Sparkles, Square, Terminal, Upload, Volume2, VolumeX, X } from 'lucide-react'
 import { ErrorText } from '@/components/ui/error-text'
@@ -19,15 +19,21 @@ import { useDailyTodo } from '@/hooks/useDailyTodo'
 import { CompanionSettings } from '@/components/companion/CompanionSettings'
 import { OpenCodePanel } from '@/components/companion/OpenCodePanel'
 import { CompanionHints } from '@/components/companion/CompanionHints'
+import { AgentBoardPanel } from '@/components/companion/AgentBoardPanel'
+import { boardActivity, isBoardShortcut, useAgentBoard } from '@/lib/agentBoard'
+import type { AgentCard } from '@shared/agentBoard'
 import { FolderDropDialog, useFolderDrop } from '@/components/companion/FolderDropDialog'
+import { SshPromptDialog } from '@/components/companion/terminal/SshPromptDialog'
 import { WorkSessions } from '@/components/companion/WorkSessions'
 import { ModelCheckBadge } from '@/components/ui/model-check-badge'
 import { clearPreverifyCache, isVerifiableModel, peekPreverify, preverifyModel, useModelPreverification } from '@/lib/modelPreverify'
 import { WorkspaceGroupsPanel } from '@/components/companion/WorkspaceGroupsPanel'
 import { AuthorizedFolders } from '@/components/companion/AuthorizedFolders'
+import { RemoteFolderDialog } from '@/components/companion/RemoteFolderDialog'
+import { useCommandRuns } from '@/hooks/useCommandRuns'
 import { useCompanionCopy } from '@/components/companion/copy'
 import { ActivityMark } from '@/components/companion/ActivityMark'
-import type { ActivityState } from '@/lib/terminalActivity'
+import { combineActivity, type ActivityState } from '@/lib/terminalActivity'
 import { assistantActivity, unseenReply, type UnseenReply } from '@/lib/assistantActivity'
 import { useAssistantActivity } from '@/stores/assistantActivityStore'
 import { useVoice, type LiveVoiceEvent } from '@/components/companion/useVoice'
@@ -45,7 +51,7 @@ import { mergeCompanionSnapshot } from '@/lib/companionSnapshot'
 import { createToolRecoveryCandidate, createToolRecoveryRetryInput, type ToolRecoveryCandidate } from '@/lib/companionToolRecovery'
 import { describeWorkScope, useWorkSessions, type WorkScope } from '@/lib/workSessions'
 import { DEFAULT_COMPANION_SETTINGS } from '../../../shared/companion'
-import type { AgentEngine, AvatarState, CompanionMessage, CompanionMode, CompanionSettings as Settings, CompanionSnapshot, WorkspaceEntry, OpenCodeFreeCatalogue } from '@shared/companion'
+import type { AgentEngine, AvatarState, CompanionMessage, CompanionMode, CompanionSettings as Settings, CompanionSnapshot, RemoteWorkspace, WorkspaceEntry, OpenCodeFreeCatalogue } from '@shared/companion'
 import { fetchWithHeaderTimeout, readChatCompletionStream } from '@/lib/chatClient'
 import { internalInferenceFetch } from '@/lib/internalInferenceClient'
 import { useTerminalBrain, type WatchEvent } from '@/hooks/useTerminalBrain'
@@ -54,6 +60,7 @@ import { runBrainTurn } from '@/lib/terminalBrain'
 import { DEFAULT_TERMINAL_ACCESS, type TerminalAccessSettings } from '@shared/terminalBrain'
 import { terminalBrainPrompt } from '@shared/terminalBrainPrompt'
 import { isKiloFreeModel } from '@shared/freeModels'
+import { useModelOwners } from '@/lib/modelCatalog'
 import '@/components/companion/companion.css'
 
 // xterm loads the first time the Terminal view opens.
@@ -63,19 +70,23 @@ const companionHistory = new ChatHistoryStorage('dailyworkmate.companion.history
 type ChatEngine = AgentEngine | 'chat'
 const HANDOFF_TOOL = 'use_workspace_agent'
 const VIEW_KEY = 'dailyworkmate.companion.view'
-const readView = () => { try { return localStorage.getItem(VIEW_KEY) || 'chat' } catch { return 'chat' } }
+// The commander's runs used to have their own tab; they are Work tabs now.
+const readView = () => { try { const view = localStorage.getItem(VIEW_KEY) || 'chat'; return view === 'command' ? 'agent' : view } catch { return 'chat' } }
 const STAGE_OPTIONS_KEY = 'dailyworkmate.companion.stageOptions'
 // Work and Terminal can fold everything above the sessions into the tab row, leaving the space to the terminal.
 const COMPACT_HEADER_KEY = 'dailyworkmate.companion.compactHeader'
 const readCompactHeader = () => { try { return localStorage.getItem(COMPACT_HEADER_KEY) === 'true' } catch { return false } }
 const readStageOptions = () => { try { return localStorage.getItem(STAGE_OPTIONS_KEY) === 'true' } catch { return false } }
-const saveView = (view: 'chat' | 'agent' | 'terminal') => { try { localStorage.setItem(VIEW_KEY, view) } catch { /* per-viewer convenience only */ } }
+type View = 'chat' | 'agent' | 'terminal'
+const saveView = (view: View) => { try { localStorage.setItem(VIEW_KEY, view) } catch { /* per-viewer convenience only */ } }
 /** A UTF-8 text file sent inside the next message (the assistant's tools read text, not images). */
 interface ComposerFile { name: string; content: string; size: number }
 const MAX_ATTACHMENTS = 5
 const ATTACHMENT_BYTES = 512 * 1024
 const formatBytes = (size: number) => size < 1024 ? size + ' B' : size < 1024 * 1024 ? (size / 1024).toFixed(1) + ' KB' : (size / 1024 / 1024).toFixed(1) + ' MB'
 
+/** The run of an agent a commander tab started, as its terminal names it (see agents/commanderHub). */
+const COMMANDER_RUN = 'commander:'
 export function Companion({ visible = true }: { visible?: boolean }) {
   const confirm = useConfirm(visible)
   const { t, i18n } = useTranslation()
@@ -114,6 +125,9 @@ export function Companion({ visible = true }: { visible?: boolean }) {
   const toggleCompactHeader = () => setCompactHeader(value => { try { localStorage.setItem(COMPACT_HEADER_KEY, String(!value)) } catch { /* per-viewer convenience only */ } return !value })
   // The Terminal panel (and its host process) loads the first time it is opened, then stays mounted.
   const [terminalMounted, setTerminalMounted] = useState(false)
+  const [remoteFolderOpen, setRemoteFolderOpen] = useState(false)
+  const [runFocus, setRunFocus] = useState<{ run: string; task: string; nonce: number }>()
+  const [commanderFocus, setCommanderFocus] = useState<{ session: string; worker: string; nonce: number }>()
   useEffect(() => { if (terminalOpen) setTerminalMounted(true) }, [terminalOpen])
   const [groupsOpen, setGroupsOpen] = useState(false)
   // Folder grants live in one dialog; each Work session picks its folder when it opens.
@@ -192,6 +206,23 @@ export function Companion({ visible = true }: { visible?: boolean }) {
   voiceRef.current = voice
   const work = useWorkSessions(settings.model, () => companionHistory.conversations(), !!snapshot)
   const recentModelIds = useRecentModels()
+  // Coding agents in Terminal and Work tabs; a click on a desktop notification opens the agent it names.
+  const board = useAgentBoard(!!snapshot, card => openAgent(card), message => showError(message))
+  const [revealTerminal, setRevealTerminal] = useState<{ id: string; nonce: number }>()
+  const lastBoardCard = useRef('')
+  const boardStates = useMemo(() => {
+    const work: Record<string, ActivityState> = {}, terminal: Record<string, ActivityState> = {}
+    // Commanders and their task terminals live in Work tabs too.
+    let runWaiting = false
+    for (const card of board.cards) {
+      if (card.workSession) work[card.workSession] = boardActivity(card.status)
+      // An agent a commander tab started: its waiting shows on that tab.
+      else if (card.task?.run.startsWith(COMMANDER_RUN)) { if (card.status === 'waiting') work[card.task.run.slice(COMMANDER_RUN.length)] = 'waiting' }
+      else if (card.run || card.task) runWaiting ||= card.status === 'waiting'
+      else if (card.source === 'shell') terminal[card.id] = boardActivity(card.status)
+    }
+    return { work, terminal, workWaiting: runWaiting || Object.values(work).includes('waiting'), terminalWaiting: Object.values(terminal).includes('waiting') }
+  }, [board.cards])
   const savedConversation = (): ChatConversation | null => {
     const { conversation, selectedModel, messages, input, attachments } = live.current
     return conversation ? createConversation({ ...conversation, model: selectedModel, messages, draft: input,
@@ -305,7 +336,7 @@ export function Companion({ visible = true }: { visible?: boolean }) {
     signal?.throwIfAborted()
     const response = await internalInferenceFetch('/v1/models', { signal, headers: refresh ? { 'X-Refresh-Free-Models': 'true' } : {} })
     if (!response.ok) throw new Error(t('companion.page.catalogHttp', { status: response.status }))
-    const { data, kilo } = await response.json() as { data?: Array<{ id: string; name?: string; free?: boolean }>; kilo?: { stale: boolean; error?: string } }
+    const { data, kilo } = await response.json() as { data?: Array<{ id: string; name?: string; free?: boolean; owned_by?: unknown }>; kilo?: { stale: boolean; error?: string } }
     signal?.throwIfAborted()
     if (!Array.isArray(data) || data.some(item => !item || typeof item.id !== 'string' || !item.id.trim())) {
       throw new Error(t('companion.page.invalidCatalog'))
@@ -313,6 +344,7 @@ export function Companion({ visible = true }: { visible?: boolean }) {
     const ids = [...new Set(data.map(item => item.id))]
     if (mounted.current && version === modelLoadVersion.current) {
       setModels(ids)
+      useModelOwners.getState().setOwners(Object.fromEntries(data.filter(item => typeof item.owned_by === 'string').map(item => [item.id, item.owned_by as string])))
       setModelNames(Object.fromEntries(data.map(item => [item.id, item.name || item.id])))
       setConfiguredFree([...new Set(data.filter(item => item.free === true && !isKiloFreeModel(item.id)).map(item => item.id))])
       setKiloModelsError(kilo?.stale ? kilo.error || t('freeModels.kiloUnavailable') : '')
@@ -455,7 +487,7 @@ export function Companion({ visible = true }: { visible?: boolean }) {
       setContinuous(false); voice.stop()
       // This page stays mounted for its terminals. Portalled dialogs must not
       // retain an input lock over the page the user navigates to.
-      setSettingsOpen(false); setGroupsOpen(false); setFoldersOpen(false)
+      setSettingsOpen(false); setGroupsOpen(false); setFoldersOpen(false); setRemoteFolderOpen(false)
       setOpenCodeOpen(false); setHistoryOpen(false); setBrowserId(''); setDropped(null)
     }
   }, [visible])
@@ -465,6 +497,9 @@ export function Companion({ visible = true }: { visible?: boolean }) {
   useEffect(() => { if (!visible) clearToolRecovery() }, [visible]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (chatView) setChatUnseen(null) }, [chatView])
   const workView = mode === 'agent' && !terminalOpen
+  const commandRuns = useCommandRuns(visible && workView)
+  /** The Work tab shown is a commander's: no model or OpenCode settings of its own. */
+  const runTab = workView && !!work.active?.command
   const focusMode = useFocusMode(visible && (workView || terminalOpen), page)
   useEffect(() => {
     if (!continuous || continuousPaused || !chatView || busy || voice.recording || voice.transcribing || voice.speaking || settingsOpen || groupsOpen || foldersOpen || openCodeOpen || historyOpen || !snapshot) return
@@ -831,6 +866,7 @@ export function Companion({ visible = true }: { visible?: boolean }) {
     finally { if (mounted.current) setConnecting(false) }
   }
   // In Work the model picker belongs to the open session (or to the next new one).
+  const workModels = useMemo(() => [...new Set([...models, ...freeCatalogue.models.map(item => item.id)])], [models, freeCatalogue.models])
   const shownModel = workView ? work.active?.model ?? work.model : selectedModel
   // In Terminal the picker sets the default model (used by chat and passed to new Work sessions).
   const chooseModel = async (model: string) => {
@@ -918,13 +954,19 @@ export function Companion({ visible = true }: { visible?: boolean }) {
     const result = await preverifyModel(model)
     if (!result.ok) throw new Error(result.error || t('companion.page.verificationFailed'))
   }
-  const showView = (view: 'chat' | 'agent' | 'terminal') => {
+  const showView = (view: View) => {
     // A running reply continues in the background; its progress shows on the Chat tab. A retry offer is withdrawn.
     if (view !== 'chat') { clearToolRecovery(); setContinuous(false); voice.stop() }
     setError(''); setNotice('')
     setTerminalOpen(view === 'terminal')
-    if (view !== 'terminal') setMode(view)
+    if (view === 'chat' || view === 'agent') setMode(view)
     saveView(view)
+  }
+  const openRemoteTerminal = async (workspace: RemoteWorkspace) => {
+    const id = crypto.randomUUID()
+    setFoldersOpen(false); showView('terminal')
+    try { await window.electronAPI.terminal.create({ id, kind: 'ssh', profile: workspace.hostId, directory: workspace.path, cols: 100, rows: 30 }); setCreatedTerminalId(id) }
+    catch (error) { showError(String(error)) }
   }
   const openFolders = () => { setContinuous(false); voice.stop(); setFoldersOpen(true) }
   /** Adds files after those already attached (at most MAX_ATTACHMENTS); the same file twice is kept once. */
@@ -952,6 +994,38 @@ export function Companion({ visible = true }: { visible?: boolean }) {
     if (accepted.length) addAttachments(accepted)
     if (refused.length) setNotice(refused.join(' '))
   }
+  // The view tabs are disabled for the same reasons: a recording, or a conversation still loading. A running reply goes on.
+  const boardLocked = voice.transcribing || historyBusy || !conversation
+  /** Show the Terminal or Work tab an agent runs in. */
+  const openAgent = (card: AgentCard) => {
+    if (boardLocked) { showError(t('agentBoard.openBusy')); return }
+    lastBoardCard.current = card.id
+    // An agent a commander tab started opens in that tab.
+    if (card.task?.run.startsWith(COMMANDER_RUN)) {
+      const session = card.task.run.slice(COMMANDER_RUN.length)
+      if (!work.open.some(item => item.id === session)) { showError(t('agentBoard.gone')); return }
+      showView('agent'); work.activate(session); setCommanderFocus({ session, worker: card.task.task, nonce: Date.now() })
+      return
+    }
+    // A commander's card opens its run; a task's terminal opens the task in its run.
+    const run = card.run ? { run: card.run, task: '' } : card.task
+    if (run) { showView('agent'); setRunFocus({ ...run, nonce: Date.now() }) }
+    else if (card.workSession) {
+      if (!work.open.some(session => session.id === card.workSession)) { showError(t('agentBoard.gone')); return }
+      showView('agent'); work.activate(card.workSession)
+    } else if (card.source === 'shell') {
+      showView('terminal'); setRevealTerminal({ id: card.id, nonce: Date.now() })
+    } else showError(t('agentBoard.gone'))
+  }
+  const jumpRef = useRef<() => void>(() => undefined)
+  jumpRef.current = () => { const card = board.next(lastBoardCard.current); if (card) openAgent(card) }
+  useEffect(() => {
+    if (!visible || !board.available) return
+    // Capture phase: the shortcut must not reach a focused terminal.
+    const onKey = (event: KeyboardEvent) => { if (!isBoardShortcut(event)) return; event.preventDefault(); event.stopPropagation(); jumpRef.current() }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [visible, board.available])
   const chooseChatWorkspace = (selection: ChatWorkspaceSelection) => {
     if (busyRef.current || switching.current) return
     if (recoveryRef.current) { clearToolRecovery(); setNotice(t('companion.page.workspaceChanged')) }
@@ -1015,7 +1089,8 @@ export function Companion({ visible = true }: { visible?: boolean }) {
     setFoldersOpen(false); showView('agent')
     if (!work.create(scope, work.model)) showError(copy.workSessionLimit)
   }
-  const activeInfo = workView && work.active ? describeWorkScope(snapshot, work.active) : undefined
+  // A commander's tab has no folder of its own; the button then shows how many folders there are.
+  const activeInfo = workView && work.active && !work.active.command ? describeWorkScope(snapshot, work.active) : undefined
   const freeModelScope = workView ? activeInfo : chatView && workspaceEnabled ? describeWorkScope(snapshot, chatWorkspace) : undefined
   const accessLabel = (access: 'edit' | 'read' | 'mixed') => access === 'edit' ? copy.accessEdit : access === 'mixed' ? copy.accessMixed : copy.accessRead
   const folderSummary = activeInfo ? activeInfo.name + ' · ' + accessLabel(activeInfo.access) : copy.folderAccess + ' · ' + (snapshot?.workspaces.length || 0)
@@ -1023,6 +1098,10 @@ export function Companion({ visible = true }: { visible?: boolean }) {
     const key = session.groupId && session.accessScope === 'group' ? 'group:' + session.groupId : 'folder:' + session.workspaceId
     return { ...counts, [key]: (counts[key] || 0) + 1 }
   }, {})
+  // A tab mark shows "needs you" when an agent there waits, even while another one works.
+  // Runs without an open tab count too: a plan to approve, or a report not seen yet.
+  const workTabActivity: ActivityState = boardStates.workWaiting ? 'waiting' : combineActivity([workActivity, commandRuns.activity])
+  const terminalTabActivity: ActivityState = boardStates.terminalWaiting ? 'waiting' : terminalActivity
   const voiceControls = <>
     <div className="flex flex-wrap justify-center gap-x-5 gap-y-3 text-xs text-[var(--text-muted)]">
       <label className="flex items-center gap-2"><input type="checkbox" checked={settings.autoSpeak} disabled={locked || !snapshot || !speechEnabled} onChange={event => { void control(() => api.saveSettings({ ...settings, autoSpeak: event.target.checked })) }} />{copy.autoSpeak}</label>
@@ -1092,8 +1171,8 @@ export function Companion({ visible = true }: { visible?: boolean }) {
       {dailyTodo.visible && <DailyTodoNote key={chatWorkspace.workspaceId || 'personal'} model={dailyTodo} home={snapshot?.home} />}
       </aside>}
       <section className="companion-chat">
-        <div className="companion-chat-header"><div className="companion-tabs" role="tablist" aria-label={copy.title} onKeyDown={event => { if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return; const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]; const index = buttons.indexOf(document.activeElement as HTMLButtonElement); const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length; event.preventDefault(); buttons[next]?.focus(); buttons[next]?.click() }}>{(['chat', 'agent'] as const).map(item => <button role="tab" aria-selected={!terminalOpen && mode === item} key={item} disabled={voice.transcribing || historyBusy || !conversation} {...activityDescription(item === 'agent' ? workActivity : chatTabActivity)} title={copy[item] + ' (' + shortcutLabel(item === 'chat' ? 'Alt+1' : 'Alt+2') + ')'} onClick={() => showView(item)}>{item === 'chat' ? <Bot size={14} /> : <Briefcase size={14} />}<span className="companion-tab-label">{copy[item]}</span><ActivityMark state={item === 'agent' ? workActivity : chatTabActivity} announce={false} /></button>)}<button role="tab" aria-selected={terminalOpen} disabled={voice.transcribing || historyBusy || !conversation} {...activityDescription(terminalActivity)} title={t('companion.page.terminal') + ' (' + shortcutLabel('Alt+3') + ')'} onClick={() => showView('terminal')}><Terminal size={14} /><span className="companion-tab-label">{t('companion.page.terminal')}</span><ActivityMark state={terminalActivity} announce={false} /></button></div>
-          <div className="companion-session-controls flex min-w-0 flex-wrap items-center gap-1"><select className="companion-select companion-model-select" aria-label={copy.model} title={workView && work.active ? t('companion.page.sessionModel') : undefined} value={shownModel} disabled={modelMenuDisabled} onChange={event => { recordRecentModel(event.target.value); chooseModel(event.target.value) }}><option value="" disabled>{copy.model}</option>
+        <div className="companion-chat-header"><div className="companion-tabs" role="tablist" aria-label={copy.title} onKeyDown={event => { if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return; const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]; const index = buttons.indexOf(document.activeElement as HTMLButtonElement); const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length; event.preventDefault(); buttons[next]?.focus(); buttons[next]?.click() }}>{(['chat', 'agent'] as const).map(item => <button role="tab" aria-selected={!terminalOpen && mode === item} key={item} disabled={voice.transcribing || historyBusy || !conversation} {...activityDescription(item === 'agent' ? workTabActivity : chatTabActivity)} title={copy[item] + ' (' + shortcutLabel(item === 'chat' ? 'Alt+1' : 'Alt+2') + ')'} onClick={() => showView(item)}>{item === 'chat' ? <Bot size={14} /> : <Briefcase size={14} />}<span className="companion-tab-label">{copy[item]}</span><ActivityMark state={item === 'agent' ? workTabActivity : chatTabActivity} announce={false} /></button>)}<button role="tab" aria-selected={terminalOpen} disabled={voice.transcribing || historyBusy || !conversation} {...activityDescription(terminalTabActivity)} title={t('companion.page.terminal') + ' (' + shortcutLabel('Alt+3') + ')'} onClick={() => showView('terminal')}><Terminal size={14} /><span className="companion-tab-label">{t('companion.page.terminal')}</span><ActivityMark state={terminalTabActivity} announce={false} /></button></div>
+          <div className="companion-session-controls flex min-w-0 flex-wrap items-center gap-1">{!runTab && <><select className="companion-select companion-model-select" aria-label={copy.model} title={workView && work.active ? t('companion.page.sessionModel') : undefined} value={shownModel} disabled={modelMenuDisabled} onChange={event => { recordRecentModel(event.target.value); chooseModel(event.target.value) }}><option value="" disabled>{copy.model}</option>
             {shownModel && !models.includes(shownModel) && !freeCatalogue.models.some(item => item.id === shownModel) && <option value={shownModel}>{shownModel}</option>}
             {!!recentModels.length && <optgroup label={t('modelSearch.recent')}>{recentModels.map(option => <option key={'recent:' + option.value} value={option.value}>{option.label}</option>)}</optgroup>}
             <optgroup label={copy.proxyModels}>{models.filter(model => !isKiloFreeModel(model) && !configuredFree.includes(model)).map(model => <option key={model} value={model}>{model}</option>)}</optgroup>
@@ -1101,24 +1180,26 @@ export function Companion({ visible = true }: { visible?: boolean }) {
             {!!models.some(isKiloFreeModel) && <optgroup label={t('freeModels.kilo')}>{models.filter(isKiloFreeModel).map(model => <option key={model} value={model}>{modelNames[model] || model}</option>)}</optgroup>}
           </select>
           <ModelSearch groups={modelGroups} value={shownModel} onChange={chooseModel} disabled={modelMenuDisabled} />
-          <ModelCheckBadge state={modelCheck} onRecheck={modelCheck.recheck} className="shrink-0 whitespace-nowrap" />
-          <button className="companion-icon-button" aria-label="OpenCode" title={t('companion.page.openCodeTitle')} onClick={() => { setContinuous(false); voice.stop(); setOpenCodeOpen(true) }}><CodeXml size={15} /></button>
+          <ModelCheckBadge state={modelCheck} onRecheck={modelCheck.recheck} className="shrink-0 whitespace-nowrap" /></>}
+          {!runTab && <button className="companion-icon-button" aria-label="OpenCode" title={t('companion.page.openCodeTitle')} onClick={() => { setContinuous(false); voice.stop(); setOpenCodeOpen(true) }}><CodeXml size={15} /></button>}
             <button className="companion-icon-button" title={copy.refresh} aria-label={copy.refresh} disabled={locked || !snapshot} onClick={() => void refreshModels()}><RefreshCw size={14} className={connecting ? 'animate-spin' : ''} /></button>
             {chatView && <><button className="companion-icon-button" title={copy.history + ' (' + shortcutLabel('Mod+H') + ')'} aria-label={copy.history} aria-keyshortcuts="Control+H" disabled={locked} onClick={() => { void openHistory() }}><History size={16} /></button>
             <button className="companion-icon-button" title={copy.newChat + ' (' + shortcutLabel('Mod+N') + ')'} aria-label={copy.newChat} aria-keyshortcuts="Control+N" disabled={locked} onClick={() => { void switchConversation(undefined, true) }}><Plus size={17} /></button></>}
             {/* In Chat the workspace chip of the context row manages folders; the header keeps no second entry. */}
-            {!chatView && <Button variant="outline" size="sm" className="companion-folder-button" aria-label={copy.folderAccess} title={activeInfo ? activeInfo.paths.join('\n') : copy.folderAccessHint} disabled={!snapshot} onClick={openFolders}><FolderCog size={15} className="mr-1.5 shrink-0" /><span className="truncate">{workView ? folderSummary : String(snapshot?.workspaces.length || 0)}</span></Button>}
+            {!chatView && <Button variant="outline" size="sm" className="companion-folder-button" aria-label={copy.folderAccess} title={activeInfo ? activeInfo.paths.join('\n') : copy.folderAccessHint} disabled={!snapshot} onClick={openFolders}><FolderCog size={15} className="mr-1.5 shrink-0" /><span className="truncate">{workView ? folderSummary : String((snapshot?.workspaces.length || 0) + (snapshot?.remoteWorkspaces?.length || 0))}</span></Button>}
           </div>
           {/* Tips, terminal options and view toggles live in this row as icon buttons; they never add rows of their own. */}
           <div className="companion-header-tools">
-            <CompanionHints key={terminalOpen ? 'terminal' : workView ? 'work' : 'chat'} catalogue={terminalOpen ? undefined : freeCatalogue} loading={freeModelsLoading} folderDrop={!chatView}
+            {/* In Chat the board is a chip of the context row (the header row has no room left); here an icon. */}
+            {!chatView && board.available && snapshot && <AgentBoardPanel board={board} workspaces={snapshot.workspaces} canOpen={!boardLocked} onOpen={openAgent} />}
+            {!runTab && <CompanionHints key={terminalOpen ? 'terminal' : workView ? 'work' : 'chat'} catalogue={terminalOpen ? undefined : freeCatalogue} loading={freeModelsLoading} folderDrop={!chatView}
               notices={kiloModelsError ? [kiloModelsError] : undefined}
               onRefresh={() => { void loadFreeModels(true).catch(() => { /* loadFreeModels already exposes the failure in the catalogue status. */ }) }}
               freeModelHint={(workView || chatView) && shownModel.startsWith('opencode-free/') && ((chatView && !workspaceEnabled) || freeModelScope?.access === 'read')
                 ? chatView && !workspaceEnabled
                   ? t('companion.page.freeChatHint')
                   : copy.freeReadOnly
-                : undefined} />
+                : undefined} />}
             {chatView && <button type="button" className="companion-icon-button" aria-pressed={dailyTodo.visible} aria-label={dailyTodo.visible ? t('dailyTodo.hide') : t('dailyTodo.show')} title={dailyTodo.visible ? t('dailyTodo.hide') : t('dailyTodo.show')} disabled={!snapshot} onClick={() => dailyTodo.visible ? dailyTodo.hide() : dailyTodo.show()}><ListTodo size={16} aria-hidden="true" /></button>}
             {terminalOpen && <div ref={setTerminalToolsSlot} className="companion-terminal-tools" />}
             {(workView || terminalOpen) && <button ref={focusMode.button} type="button" className="companion-icon-button companion-focus-toggle" aria-pressed={focusMode.active}
@@ -1134,7 +1215,7 @@ export function Companion({ visible = true }: { visible?: boolean }) {
               onClick={toggleCompactHeader}>{compactHeader ? <ChevronsDown size={16} aria-hidden="true" /> : <ChevronsUp size={16} aria-hidden="true" />}</button>}
           </div>
         </div>
-        {isKiloFreeModel(shownModel) && <p className="companion-notice">{t('freeModels.kiloPrivacy')}</p>}
+        {!runTab && isKiloFreeModel(shownModel) && <p className="companion-notice">{t('freeModels.kiloPrivacy')}</p>}
         {focusMode.failed && !chatView && <p className="companion-error" role="alert">{t('companion.page.focusFailed')}</p>}
         {historyError && <div className="companion-error" role="alert"><AlertCircle size={15} className="mt-0.5 shrink-0" /><span className="flex-1">{copy.historyLoadFailed} <ErrorText error={historyError} /></span><Button size="sm" variant="outline" disabled={historyBusy || busy} onClick={() => { void initialize() }}>{historyBusy ? <LoaderCircle size={13} className="mr-1 animate-spin" /> : null}{copy.retry}</Button></div>}
         {workView && notice && <p className="companion-notice" role="status">{notice}</p>}
@@ -1144,10 +1225,10 @@ export function Companion({ visible = true }: { visible?: boolean }) {
           <p className="companion-background-approvals-title"><ActivityMark state="waiting" announce={false} />{t('companion.page.background.waiting')}</p>
           {approvalCards}
         </section>}
-        {snapshot && <WorkSessions onActivity={setWorkActivity} work={work} snapshot={snapshot} copy={copy} models={[...models, ...freeCatalogue.models.map(item => item.id)]} visible={visible && workView} screenReaderMode={!!snapshot.accessibilitySupportEnabled} prepare={prepareWorkTerminal}
+        {snapshot && <WorkSessions onActivity={setWorkActivity} agentStates={boardStates.work} runs={commandRuns} runModels={workModels} runFocus={runFocus} commanderFocus={commanderFocus} work={work} snapshot={snapshot} copy={copy} models={workModels} visible={visible && workView} screenReaderMode={!!snapshot.accessibilitySupportEnabled} prepare={prepareWorkTerminal}
           loadHistory={async id => (await companionHistory.get(id))?.messages.filter(message => (message.role === 'user' || message.role === 'assistant') && message.content.trim()).map(({ role, content }) => ({ role: role as 'user' | 'assistant', content }))}
           onFolders={openFolders} onAddFolder={() => { void control(() => api.addWorkspace()) }} onError={showError} />}
-        {(window.electronAPI?.terminal || terminalOpen) && terminalMounted && <div className="companion-terminal-panel" hidden={!terminalOpen}><Suspense fallback={null}><TerminalPanel optionsSlot={terminalToolsSlot} onActivity={setTerminalActivity} createdTerminalId={createdTerminalId} visible={visible && terminalOpen} workspaces={snapshot?.workspaces || []} model={selectedModel} onOpenWork={() => { showView('agent'); if (snapshot?.workspaces[0]) openWorkSession({ workspaceId: snapshot.workspaces[0].id, groupId: '', accessScope: 'group', relativePath: '' }); else openFolders() }} screenReaderMode={!!snapshot?.accessibilitySupportEnabled} /></Suspense></div>}
+        {(window.electronAPI?.terminal || terminalOpen) && terminalMounted && <div className="companion-terminal-panel" hidden={!terminalOpen}><Suspense fallback={null}><TerminalPanel optionsSlot={terminalToolsSlot} onActivity={setTerminalActivity} createdTerminalId={createdTerminalId} reveal={revealTerminal} agentStates={boardStates.terminal} visible={visible && terminalOpen} workspaces={snapshot?.workspaces || []} model={selectedModel} onOpenWork={() => { showView('agent'); if (snapshot?.workspaces[0]) openWorkSession({ workspaceId: snapshot.workspaces[0].id, groupId: '', accessScope: 'group', relativePath: '' }); else openFolders() }} screenReaderMode={!!snapshot?.accessibilitySupportEnabled} /></Suspense></div>}
         {chatView && <>{/* One context line: workspace and engine chips on the left, the shared terminals and terminal
             access on the right. Nothing in it opens inline; details live in tooltips, popovers and dialogs. */}
           <div className="companion-chat-context">
@@ -1157,7 +1238,8 @@ export function Companion({ visible = true }: { visible?: boolean }) {
                 <option value="chat">{engineLabel('chat')}</option><option value="opencode">OpenCode v2</option><option value="claude" disabled={!snapshot?.claudeCode?.available && chatEngine !== 'claude'}>Claude Code{snapshot?.claudeCode?.available ? '' : t('companion.work.notInstalled')}</option>
               </select></label>
             {/* The shared terminals stay next to their access button and scroll sideways rather than taking another line. */}
-            <div className="companion-terminal-group">{terminalAccess.enabled && <TerminalStatusStrip terminals={brain.shared} watch={terminalAccess.watch} onWatch={toggleWatch} onMention={terminal => setInput(current => (current && !current.endsWith(' ') ? current + ' ' : current) + '@' + terminal.ref + ' ')} />}
+            <div className="companion-terminal-group">{board.available && snapshot && board.cards.length > 0 && <AgentBoardPanel chip board={board} workspaces={snapshot.workspaces} canOpen={!boardLocked} onOpen={openAgent} />}
+            {terminalAccess.enabled && <TerminalStatusStrip terminals={brain.shared} watch={terminalAccess.watch} onWatch={toggleWatch} onMention={terminal => setInput(current => (current && !current.endsWith(' ') ? current + ' ' : current) + '@' + terminal.ref + ' ')} />}
             <ChatTerminalAccess access={terminalAccess} terminals={brain.terminals} disabled={locked || voice.speaking || !brain.available} onChange={chooseTerminalAccess} /></div>
           </div><div ref={attachMessageList} className="companion-messages" aria-busy={busy} onScroll={event => followMessageList(event.currentTarget)}>
           <div className="companion-message-stack">{messages.map((message, index) => {
@@ -1213,13 +1295,15 @@ export function Companion({ visible = true }: { visible?: boolean }) {
         </>}
       </section>
     </div>
+    <SshPromptDialog />
     {dropped && snapshot && <FolderDropDialog paths={dropped.paths} target={dropped.target} snapshot={snapshot} onClose={() => setDropped(null)} onImported={next => { applySnapshot(next); setFoldersOpen(true) }} onTerminal={id => { setCreatedTerminalId(id); showView('terminal') }} />}
     <Dialog open={foldersOpen} onOpenChange={setFoldersOpen}><DialogContent className="companion-settings max-h-[88vh] max-w-3xl overflow-y-auto">
       <DialogHeader><DialogTitle className="flex items-center gap-2"><FolderCog size={18} />{copy.folderAccess}</DialogTitle><DialogDescription>{copy.folderAccessHint}</DialogDescription></DialogHeader>
-      <AuthorizedFolders onError={showError} embedded workspaces={snapshot?.workspaces || []} groups={snapshot?.groups || []} sessionCounts={sessionCounts} disabled={savingControl || !snapshot} onAdd={() => { void control(() => api.addWorkspace()) }} onGroups={() => { setFoldersOpen(false); setContinuous(false); voice.stop(); setGroupsOpen(true) }} onBrowse={id => { setFoldersOpen(false); void openFolder(id, '') }} onAccess={async (id, writable) => { if (!await confirm(t('companion.page.changeAccessConfirm'))) return; void control(() => api.updateWorkspace(id, writable)) }} onRemove={async id => { if (!await confirm(t('companion.page.removeAccessConfirm'))) return; void control(() => api.updateWorkspace(id, null)) }} onWork={openWorkSession} />
+      <AuthorizedFolders onError={showError} embedded workspaces={snapshot?.workspaces || []} remote={snapshot?.remoteWorkspaces} groups={snapshot?.groups || []} sessionCounts={sessionCounts} disabled={savingControl || !snapshot} onAdd={() => { void control(() => api.addWorkspace()) }} onAddRemote={window.electronAPI?.ssh && (() => { setFoldersOpen(false); setRemoteFolderOpen(true) })} onRemoteTerminal={workspace => void openRemoteTerminal(workspace)} onGroups={() => { setFoldersOpen(false); setContinuous(false); voice.stop(); setGroupsOpen(true) }} onBrowse={id => { setFoldersOpen(false); void openFolder(id, '') }} onAccess={async (id, writable) => { if (!await confirm(t('companion.page.changeAccessConfirm'))) return; void control(() => api.updateWorkspace(id, writable)) }} onRemove={async id => { if (!await confirm(t('companion.page.removeAccessConfirm'))) return; void control(() => api.updateWorkspace(id, null)) }} onWork={openWorkSession} />
     </DialogContent></Dialog>
+    {remoteFolderOpen && <RemoteFolderDialog onClose={() => { setRemoteFolderOpen(false); setFoldersOpen(true) }} onAdd={async input => applySnapshot(await api.addRemoteWorkspace(input))} />}
     {settingsOpen && snapshot && <CompanionSettings settings={settings} home={snapshot.home} copy={copy} onClose={() => setSettingsOpen(false)} onSave={saveSettings} />}
-    {groupsOpen && snapshot && <WorkspaceGroupsPanel groups={snapshot.groups || []} workspaces={snapshot.workspaces} onClose={() => setGroupsOpen(false)} onSave={group => updateGroup(() => api.saveWorkspaceGroup(group))} onDelete={id => updateGroup(() => api.deleteWorkspaceGroup(id))} />}
+    {groupsOpen && snapshot && <WorkspaceGroupsPanel groups={snapshot.groups || []} workspaces={snapshot.workspaces} remote={snapshot.remoteWorkspaces} onClose={() => setGroupsOpen(false)} onSave={group => updateGroup(() => api.saveWorkspaceGroup(group))} onDelete={id => updateGroup(() => api.deleteWorkspaceGroup(id))} />}
     {openCodeOpen && <OpenCodePanel
  disabled={busy || historyBusy} onClose={() => setOpenCodeOpen(false)} onUpdated={async () => { const next = await api.get({ assets: false }); applySnapshot(next); await loadFreeModels() }} />}
     <ChatHistoryDialog open={historyOpen} onOpenChange={setHistoryOpen} contextLabel={t('companion.page.historyContext')} items={historyItems.filter(item => item.promptId === 'chat')} activeId={conversation?.conversationId || ''} busy={historyBusy} loading={false} error={historyOpen ? error : ''} onLoad={id => { void switchConversation(id) }} onRefresh={() => { void companionHistory.list().then(setHistoryItems).catch(error => showError(String(error))) }} onDelete={async id => {
@@ -1227,7 +1311,7 @@ export function Companion({ visible = true }: { visible?: boolean }) {
       setHistoryBusy(true)
       await companionHistory.remove(id).then(() => companionHistory.list()).then(setHistoryItems).catch(error => showError(String(error))).finally(() => setHistoryBusy(false))
     }} />
-    <Dialog open={!!browserId} onOpenChange={open => { if (!open) setBrowserId('') }}><DialogContent className="max-h-[80vh] max-w-xl overflow-y-auto"><DialogHeader><DialogTitle>{copy.browse}</DialogTitle><DialogDescription>{copy.fileNote}</DialogDescription></DialogHeader><div className="flex flex-wrap items-center gap-2 text-sm"><Button size="sm" variant="outline" disabled={fileBusy || !folderPath} onClick={() => void openFolder(browserId, folderPath.split(/[\\/]/).slice(0, -1).join('/'))}><ChevronLeft size={16} />{copy.parent}</Button><span className="min-w-0 flex-1 break-all">{snapshot?.workspaces.find(folder => folder.id === browserId)?.name} / {folderPath}</span></div>{error && <div role="alert" className="text-sm text-danger"><ErrorText error={error} /></div>}<div className="grid gap-1">{fileBusy ? <LoaderCircle className="m-4 animate-spin" /> : files.length ? files.map(file => <button className="flex items-center gap-2 rounded-lg p-2 text-left text-sm hover:bg-[var(--glass-bg)]" key={file.relativePath} onClick={async () => {
+    <Dialog open={!!browserId} onOpenChange={open => { if (!open) setBrowserId('') }}><DialogContent className="max-h-[80vh] max-w-xl overflow-y-auto"><DialogHeader><DialogTitle>{copy.browse}</DialogTitle><DialogDescription>{copy.fileNote}</DialogDescription></DialogHeader><div className="flex flex-wrap items-center gap-2 text-sm"><Button size="sm" variant="outline" disabled={fileBusy || !folderPath} onClick={() => void openFolder(browserId, folderPath.split(/[\\/]/).slice(0, -1).join('/'))}><ChevronLeft size={16} />{copy.parent}</Button><span className="min-w-0 flex-1 break-all">{[...(snapshot?.workspaces || []), ...(snapshot?.remoteWorkspaces || [])].find(folder => folder.id === browserId)?.name} / {folderPath}</span></div>{error && <div role="alert" className="text-sm text-danger"><ErrorText error={error} /></div>}<div className="grid gap-1">{fileBusy ? <LoaderCircle className="m-4 animate-spin" /> : files.length ? files.map(file => <button className="flex items-center gap-2 rounded-lg p-2 text-left text-sm hover:bg-[var(--glass-bg)]" key={file.relativePath} onClick={async () => {
       if (file.directory) { await openFolder(browserId, file.relativePath); return }
       setFileBusy(true)
       try {

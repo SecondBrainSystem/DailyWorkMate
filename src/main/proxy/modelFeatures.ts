@@ -87,7 +87,7 @@ export function validateChatRequest(input: unknown): asserts input is ChatComple
         }
       }
     }
-    if (message.reasoning_content !== undefined && typeof message.reasoning_content !== 'string') {
+    if (message.reasoning_content !== undefined && message.reasoning_content !== null && typeof message.reasoning_content !== 'string') {
       throw new ModelFeatureError('reasoning_content must be text', 'messages')
     }
     if (message.tool_calls !== undefined) {
@@ -166,6 +166,23 @@ export function normalizeFeatureRequest(
   return result
 }
 
+/**
+ * The `developer` role, `reasoning_content: null` and empty tool arguments are common in clients'
+ * history but refused by many upstreams. Returns the same message when nothing needs to change.
+ */
+function normalizeMessage(message: ChatMessage): ChatMessage {
+  let result = message
+  if (String(message.role) === 'developer') result = { ...result, role: 'system' }
+  if (message.reasoning_content === null) {
+    const { reasoning_content: _empty, ...rest } = result
+    result = rest
+  }
+  if (message.tool_calls?.some(call => !call.function.arguments.trim())) {
+    result = { ...result, tool_calls: message.tool_calls.map(call => call.function.arguments.trim() ? call : { ...call, function: { ...call.function, arguments: '{}' } }) }
+  }
+  return result
+}
+
 function normalizeUncached(
   request: ChatCompletionRequest,
   config: ModelFeatureDefaults,
@@ -190,7 +207,7 @@ function normalizeUncached(
   const effort = request.reasoning_effort ?? request.reasoningEffort ?? extra.reasoning_effort ?? extra.reasoningEffort ?? headerEffort
   const merged: ChatCompletionRequest = {
     ...request,
-    messages: request.messages.map(message => String(message.role) === 'developer' ? { ...message, role: 'system' as const } : message),
+    messages: request.messages.map(normalizeMessage),
     ...(request.think === undefined && extra.think !== undefined ? { think: extra.think } : {}),
     ...(request.thinking === undefined && extra.thinking !== undefined ? { thinking: extra.thinking } : {}),
     ...(request.chat_template_kwargs === undefined && extra.chat_template_kwargs !== undefined ? { chat_template_kwargs: extra.chat_template_kwargs } : {}),

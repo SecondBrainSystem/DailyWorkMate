@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { useProxyStore } from '@/stores/proxyStore'
 import { useToast } from '@/hooks/use-toast'
+import { useNavigationBlocker } from '@/hooks/use-navigation-blocker'
 import { Settings2, AlertCircle } from 'lucide-react'
 
 interface AdvancedConfigProps {
@@ -36,6 +37,7 @@ export function AdvancedConfig({ onConfigChange }: AdvancedConfigProps) {
   
   const [errors, setErrors] = useState<FormErrors>({})
   const [hasChanges, setHasChanges] = useState(false)
+  useNavigationBlocker('advanced-config-changes', hasChanges, { message: t('proxy.unsavedChangesDescription') })
 
   useEffect(() => {
     const newFormData = {
@@ -98,14 +100,17 @@ export function AdvancedConfig({ onConfigChange }: AdvancedConfigProps) {
       retryCount: parseInt(formData.retryCount, 10),
     }
 
-    setProxyConfig(newProxyConfig)
-
     const success = await saveAppConfig({
       requestTimeout: newProxyConfig.timeout,
       retryCount: newProxyConfig.retryCount,
     })
 
     if (success) {
+      setProxyConfig(newProxyConfig)
+      // What was saved, not what was typed: "60.5" is stored as 60.
+      const savedFormData = { timeout: (newProxyConfig.timeout / 1000).toString(), retryCount: newProxyConfig.retryCount.toString() }
+      setFormData(savedFormData)
+      initialFormDataRef.current = savedFormData
       setHasChanges(false)
       toast({
         title: t('common.success'),

@@ -9,6 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { useProxyStore } from '@/stores/proxyStore'
 import { cn } from '@/lib/utils'
 import { useToast } from '@/hooks/use-toast'
+import { useNavigationBlocker } from '@/hooks/use-navigation-blocker'
 import type { LoadBalanceStrategy, Account, Provider } from '@/types/electron'
 import { Scale, RefreshCw, Info } from 'lucide-react'
 import { accountRests, useAccountHealthPolling, useAccountHealthStore } from '@/stores/accountHealthStore'
@@ -36,6 +37,7 @@ export function LoadBalanceConfig({ onConfigChange }: LoadBalanceConfigProps) {
   useAccountHealthPolling()
   const rests = useAccountHealthStore(state => state.rests)
   const now = useNow()
+  useNavigationBlocker('load-balance-changes', hasChanges, { message: t('proxy.unsavedChangesDescription') })
 
   useEffect(() => {
     void fetchAccounts()
@@ -75,13 +77,12 @@ export function LoadBalanceConfig({ onConfigChange }: LoadBalanceConfigProps) {
   }
 
   const handleSave = async () => {
-    setLoadBalanceStrategy(selectedStrategy)
-
     const success = await saveAppConfig({
       loadBalanceStrategy: selectedStrategy,
     })
 
     if (success) {
+      setLoadBalanceStrategy(selectedStrategy)
       initialStrategyRef.current = selectedStrategy
       setHasChanges(false)
       toast({

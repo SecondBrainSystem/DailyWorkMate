@@ -13,6 +13,7 @@ import { createBaseChunk } from '../utils/streamToolHandler'
 import { createKimiChatPayload, encodeKimiGrpcFrame } from './providerModelOptions'
 import { getProviderToolProfile } from '../toolCalling/providerProfiles'
 import { ToolStreamParser } from '../toolCalling/ToolStreamParser'
+import { messageText, withMessageText } from './messageText'
 import type { ToolCallingPlan } from '../toolCalling/types'
 
 const KIMI_API_BASE = 'https://www.kimi.com'
@@ -166,11 +167,11 @@ export class KimiAdapter {
       if (msg.role === 'assistant' && msg.tool_calls && msg.tool_calls.length > 0) {
         return {
           ...msg,
-          content: toolProfile.formatAssistantToolCalls(msg.tool_calls.map(tc => ({
+          content: withMessageText(msg.content, toolProfile.formatAssistantToolCalls(msg.tool_calls.map(tc => ({
             id: tc.id,
             name: tc.function.name,
             arguments: tc.function.arguments,
-          }))),
+          })))),
         }
       }
       // Handle tool response message
@@ -180,7 +181,7 @@ export class KimiAdapter {
           role: 'user' as const,
           content: toolProfile.formatToolResult({
             toolCallId: msg.tool_call_id,
-            content: String(msg.content || ''),
+            content: messageText(msg.content),
           }),
         }
       }
@@ -191,8 +192,8 @@ export class KimiAdapter {
     let systemContent = ''
     const otherMessages = processedMessages.filter(msg => {
       if (msg.role === 'system') {
-        const text = typeof msg.content === 'string' ? msg.content : ''
-        systemContent = text
+        const text = messageText(msg.content)
+        systemContent += (systemContent && text ? '\n\n' : '') + text
         return false
       }
       return true
@@ -218,13 +219,13 @@ export class KimiAdapter {
       
       if (lastUserIdx !== -1) {
         const lastUserMsg = otherMessages[lastUserIdx]
-        const text = typeof lastUserMsg.content === 'string' ? lastUserMsg.content : ''
+        const text = messageText(lastUserMsg.content)
         content += `user:${this.wrapUrlsToTags(text)}\n`
         
         // Include any tool results after the last user message
         for (let i = lastUserIdx + 1; i < otherMessages.length; i++) {
           if (otherMessages[i].role === 'user') {
-            const toolText = typeof otherMessages[i].content === 'string' ? otherMessages[i].content : ''
+            const toolText = messageText(otherMessages[i].content)
             content += `user:${toolText}\n`
           }
         }
@@ -238,7 +239,7 @@ export class KimiAdapter {
 
     if (otherMessages.length < 2) {
       content += otherMessages.reduce((acc, msg) => {
-        const text = typeof msg.content === 'string' ? msg.content : ''
+        const text = messageText(msg.content)
         return acc + `${msg.role === 'user' ? this.wrapUrlsToTags(text) : text}\n`
       }, '')
     } else {
@@ -259,7 +260,7 @@ export class KimiAdapter {
       }
 
       content += otherMessages.reduce((acc, msg) => {
-        const text = typeof msg.content === 'string' ? msg.content : ''
+        const text = messageText(msg.content)
         return acc + `${msg.role}:${msg.role === 'user' ? this.wrapUrlsToTags(text) : text}\n`
       }, '')
     }
@@ -361,7 +362,8 @@ export class KimiAdapter {
       throw new Error('Token invalid or expired')
     }
 
-    if (response.status !== 200) {
+    // An HTTP error goes back as it is: the forwarder reads the reason and Retry-After from it.
+    if (response.status !== 200 && response.status < 400) {
       throw new Error(`Completion request failed: HTTP ${response.status}`)
     }
 

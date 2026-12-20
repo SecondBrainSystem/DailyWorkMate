@@ -784,8 +784,49 @@ const inferenceAPI: InternalInferenceAPI = {
 const electronAPI = {
   inference: inferenceAPI,
   terminal: Object.fromEntries(Object.entries(IpcChannels.TERMINAL).map(([name, channel]) => [name, (...args: unknown[]) => ipcRenderer.invoke(channel, ...args)])) as unknown as import('../shared/terminal').TerminalManagerAPI,
+  orchestration: {
+    ...Object.fromEntries(Object.entries(IpcChannels.ORCHESTRATION).filter(([name]) => name !== 'event').map(([name, channel]) => [name, (...args: unknown[]) => ipcRenderer.invoke(channel, ...args)])),
+    onChange: (listener: (id: string) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, id: string) => listener(id)
+      ipcRenderer.on(IpcChannels.ORCHESTRATION.event, handler)
+      return () => { ipcRenderer.removeListener(IpcChannels.ORCHESTRATION.event, handler) }
+    },
+  } as unknown as import('../shared/orchestration').OrchestrationAPI,
+  commander: {
+    ...Object.fromEntries(Object.entries(IpcChannels.COMMANDER).filter(([name]) => name !== 'event').map(([name, channel]) => [name, (...args: unknown[]) => ipcRenderer.invoke(channel, ...args)])),
+    onChange: (listener: (session: string) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, session: string) => listener(session)
+      ipcRenderer.on(IpcChannels.COMMANDER.event, handler)
+      return () => { ipcRenderer.removeListener(IpcChannels.COMMANDER.event, handler) }
+    },
+  } as unknown as import('../shared/commander').CommanderAPI,
+  cliEnvironments: Object.fromEntries(Object.entries(IpcChannels.CLI_ENVIRONMENTS).map(([name, channel]) => [name, (...args: unknown[]) => ipcRenderer.invoke(channel, ...args)])) as unknown as import('../shared/cliEnvironments').CliEnvironmentAPI,
+  directAgent: {
+    ...Object.fromEntries(Object.entries(IpcChannels.DIRECT_AGENT).filter(([name]) => name !== 'event').map(([name, channel]) => [name, (...args: unknown[]) => ipcRenderer.invoke(channel, ...args)])),
+    onChange: (listener: (session: string) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, session: string) => listener(session)
+      ipcRenderer.on(IpcChannels.DIRECT_AGENT.event, handler)
+      return () => { ipcRenderer.removeListener(IpcChannels.DIRECT_AGENT.event, handler) }
+    },
+  } as unknown as import('../shared/directAgent').DirectAgentAPI,
+  ssh: {
+    ...Object.fromEntries(Object.entries(IpcChannels.SSH).filter(([name]) => name !== 'event').map(([name, channel]) => [name, (...args: unknown[]) => ipcRenderer.invoke(channel, ...args)])),
+    onEvent: (listener: (event: import('../shared/ssh').SshEvent) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, value: import('../shared/ssh').SshEvent) => listener(value)
+      ipcRenderer.on(IpcChannels.SSH.event, handler)
+      return () => { ipcRenderer.removeListener(IpcChannels.SSH.event, handler) }
+    },
+  } as unknown as import('../shared/ssh').SshAPI,
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
   companion: Object.fromEntries(Object.entries(IpcChannels.COMPANION).map(([name, channel]) => [name, (...args: unknown[]) => ipcRenderer.invoke(channel, ...args)])) as unknown as CompanionAPI,
+  agentBoard: {
+    ...Object.fromEntries(Object.entries(IpcChannels.AGENT_BOARD).filter(([name]) => name !== 'event').map(([name, channel]) => [name, (...args: unknown[]) => ipcRenderer.invoke(channel, ...args)])),
+    onEvent: (listener: (event: import('../shared/agentBoard').BoardEvent) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, value: import('../shared/agentBoard').BoardEvent) => listener(value)
+      ipcRenderer.on(IpcChannels.AGENT_BOARD.event, handler)
+      return () => { ipcRenderer.removeListener(IpcChannels.AGENT_BOARD.event, handler) }
+    },
+  } as unknown as import('../shared/agentBoard').AgentBoardAPI,
   supervisor: {
     ...Object.fromEntries(Object.entries(IpcChannels.SUPERVISOR).filter(([name]) => name !== 'event').map(([name, channel]) => [name, (...args: unknown[]) => ipcRenderer.invoke(channel, ...args)])),
     onEvent: (listener: (event: import('../shared/terminalBrain').SupervisorEvent) => void) => {

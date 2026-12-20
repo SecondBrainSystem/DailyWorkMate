@@ -15,7 +15,8 @@ export interface ShellSource {
 }
 /** A Work tab service (OpenCode or Claude Code). */
 export interface WorkSource {
-  source: 'opencode' | 'claude'
+  /** The default; each mirror names its own source (task terminals run Claude Code or Codex). */
+  source: 'opencode' | 'claude' | 'codex'
   mirrors: WorkTerminalMirrors
   write: (id: string, data: string, source: 'user' | 'brain', command?: string) => void
 }
@@ -25,7 +26,7 @@ export type RegistryEvent =
   | { type: 'input'; id: string; at: number }
 
 const IDLE_INFO: TerminalLiveInfo = { activity: 'idle', activityAt: 0, program: 'shell', title: '', altScreen: false, bracketedPaste: false, applicationCursor: false, atPrompt: false, lastOutputAt: 0, lastUserInputAt: 0, tail: [] }
-const DEFAULT_NAMES: Record<string, string> = { powershell: 'PowerShell', cmd: 'CMD', wsl: 'WSL', opencode: 'OpenCode', claude: 'Claude Code' }
+const DEFAULT_NAMES: Record<string, string> = { powershell: 'PowerShell', cmd: 'CMD', wsl: 'WSL', opencode: 'OpenCode', claude: 'Claude Code', codex: 'Codex' }
 
 /**
  * Every terminal the supervisor can reach, under one list with short references (T1, T2, …) that stay stable while
@@ -57,6 +58,7 @@ export class TerminalRegistry {
   hostEvent(event: TerminalHostEvent) {
     if (event.type === 'input') { this.emit(event); return }
     if (event.type === 'sessions') { this.scheduleRefresh(); return }
+    if (event.type === 'ssh' || event.type === 'directory') return
     const known = this.known.get(event.id)
     if (!known) { this.scheduleRefresh(); return }
     // The live information leaves `waitingFor` out when nothing is waiting: without clearing it first, a terminal
@@ -97,9 +99,11 @@ export class TerminalRegistry {
     // tabs their session's name. Tabs may share a name; the reference (T1, T2, …) tells them apart.
     const items: Array<Omit<TerminalInfo, 'ref'> & { createdAt: number }> = [
       ...shells.map(session => ({ ...IDLE_INFO, ...session.info, id: session.id, source: 'shell' as const, kind: session.kind, directory: session.directory,
-        status: session.status, name: session.name || folderLabel(session.directory) || DEFAULT_NAMES[session.kind] || session.title, createdAt: session.createdAt })),
-      ...this.work.flatMap(source => source.mirrors.list().map(entry => ({ ...entry.info, id: entry.id, source: source.source, kind: source.source, directory: entry.directory,
-        status: entry.running ? 'running' as const : 'exited' as const, name: entry.label || DEFAULT_NAMES[source.source], createdAt: entry.createdAt }))),
+        status: session.status, name: session.name || folderLabel(session.directory) || DEFAULT_NAMES[session.kind] || session.title, createdAt: session.createdAt,
+        ...(session.conversation ? { conversation: session.conversation } : {}) })),
+      ...this.work.flatMap(source => source.mirrors.list().map(entry => ({ ...entry.info, id: entry.id, source: entry.source || source.source, kind: entry.source || source.source, directory: entry.directory,
+        status: entry.running ? 'running' as const : 'exited' as const, name: entry.label || DEFAULT_NAMES[entry.source || source.source], createdAt: entry.createdAt,
+        ...(entry.workSession ? { workSession: entry.workSession } : {}), ...(entry.conversation ? { conversation: entry.conversation } : {}), ...(entry.task ? { task: entry.task } : {}) }))),
     ].sort((a, b) => a.createdAt - b.createdAt)
     for (const item of items) this.ref(item.id)
     const terminals = items.map(({ createdAt: _createdAt, ...item }) => ({ ...item, ref: this.ref(item.id) }))

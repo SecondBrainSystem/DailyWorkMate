@@ -47,7 +47,6 @@ export function watchResponseStream(source: Readable, timeout: number, signal?: 
   const reset = () => {
     clearTimeout(timer)
     timer = setTimeout(() => output.destroy(new Error('Upstream stream timed out while waiting for output')), Math.max(1000, timeout))
-    timer.unref()
   }
   const abort = () => output.destroy(new Error('Client cancelled the request'))
   const cleanup = () => { clearTimeout(timer); source.off('data', reset); signal?.removeEventListener('abort', abort) }
