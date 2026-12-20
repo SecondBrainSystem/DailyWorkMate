@@ -177,7 +177,8 @@ export class RequestLogManager {
     // stable sort little to do and keeps the later-added entry first when two share a millisecond.
     const result = this.requestLogs.filter(entry => (!filter?.status || entry.status === filter.status)
       && (!filter?.providerId || entry.providerId === filter.providerId)
-      && (!query || [entry.model, entry.actualModel, entry.providerName, entry.accountName, entry.userInput, entry.errorMessage, entry.url].some(value => value?.toLowerCase().includes(query))))
+      && (!filter?.accountId || entry.accountId === filter.accountId || entry.attempts?.some(attempt => attempt.accountId === filter.accountId))
+      && (!query || [entry.model, entry.actualModel, entry.providerName, entry.accountName, entry.userInput, entry.errorMessage, entry.url, entry.requestId].some(value => value?.toLowerCase().includes(query))))
       .reverse()
       .sort((a, b) => b.timestamp - a.timestamp)
     const offset = Math.max(0, Math.floor(filter?.offset || 0))

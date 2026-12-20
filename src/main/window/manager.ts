@@ -2,6 +2,7 @@ import { BrowserWindow, app, shell, nativeTheme, dialog } from 'electron'
 import { join } from 'path'
 import { storeManager } from '../store/store'
 import { registerCopyContextMenu } from './copyContextMenu'
+import { TrayManager } from '../tray/TrayManager'
 import { registerWindowInputFocus, restoreWindowInputFocus, withWindowInputFocus } from './inputFocus'
 
 let mainWindow: BrowserWindow | null = null
@@ -91,6 +92,7 @@ export function createWindow(options: WindowOptions = {}): BrowserWindow {
         if (config.minimizeToTray) {
           event.preventDefault()
           mainWindow?.hide()
+          TrayManager.getInstance().notifyHiddenOnce()
         } else if (process.platform !== 'darwin') {
           event.preventDefault()
           app.quit()

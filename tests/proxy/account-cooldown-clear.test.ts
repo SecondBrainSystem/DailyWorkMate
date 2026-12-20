@@ -60,3 +60,19 @@ test('deleting an account clears its cooldowns (accounts:delete handler)', async
   assert.match(handler, /if \(deleted\) clearAccountCooldowns\(id, 'account deleted'\)/)
   assert.match(handler, /return deleted/)
 })
+
+test('accounts:health and accounts:clearHealth are wired through channels, handlers and preload', async () => {
+  const { readFileSync: read } = await import('node:fs')
+  const channels = read(path.resolve('src/main/ipc/channels.ts'), 'utf-8')
+  const handlers = read(path.resolve('src/main/ipc/handlers.ts'), 'utf-8')
+  const preload = read(path.resolve('src/preload/index.ts'), 'utf-8')
+  assert.match(channels, /ACCOUNTS_HEALTH: 'accounts:health'/)
+  assert.match(channels, /ACCOUNTS_CLEAR_HEALTH: 'accounts:clearHealth'/)
+  assert.match(handlers, /IpcChannels\.ACCOUNTS_HEALTH, async \(\): Promise<AccountRest\[\]> => loadBalancer\.healthSnapshot\(\)/)
+  const clear = /IpcChannels\.ACCOUNTS_CLEAR_HEALTH,[\s\S]*?\n {2}\}\)/.exec(handlers)?.[0] ?? ''
+  assert.match(clear, /typeof accountId !== 'string'/, 'the account ID is validated at the IPC boundary')
+  assert.match(clear, /storeManager\.getAccountById\(accountId\)/)
+  assert.match(clear, /loadBalancer\.clearAccountCooldowns\(accountId\)/)
+  assert.match(preload, /health: \(\): Promise<AccountRest\[\]> =>\s*ipcRenderer\.invoke\(IpcChannels\.ACCOUNTS_HEALTH\)/)
+  assert.match(preload, /clearHealth: \(accountId: string\): Promise<boolean> =>\s*ipcRenderer\.invoke\(IpcChannels\.ACCOUNTS_CLEAR_HEALTH, accountId\)/)
+})

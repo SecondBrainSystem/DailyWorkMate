@@ -8,6 +8,14 @@ import { Account, AccountStatus, ValidationResult } from './types'
 import { validateCredentials } from './validator'
 
 /**
+ * The check failed before it could say anything about the credentials: no connection, a timeout, a rate limit
+ * or a server error on the provider side.
+ */
+export function isUnreachableCheck(error: string | undefined): boolean {
+  return /\b(?:ECONNREFUSED|ECONNRESET|ECONNABORTED|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|ETIMEDOUT|EAI_AGAIN|EPIPE)\b|\btime(?:d ?| ?)out\b|socket hang up|fetch failed|network error|\b(?:408|429|5\d\d)\b/i.test(error || '')
+}
+
+/**
  * Account Manager class
  * Provides all operations related to accounts
  */
@@ -242,10 +250,13 @@ export class AccountManager {
       if (result.accountInfo?.email) {
         storeManager.updateAccount(id, { email: result.accountInfo.email })
       }
-    } else {
+    } else if (!isUnreachableCheck(result.error)) {
       this.updateStatus(id, 'error', result.error)
     }
-    
+    // A check that could not reach the provider says nothing about the credentials: the account keeps its status
+    // (the caller still gets the error). Marking it failed took a working account out of rotation until someone
+    // checked it again by hand, for example after one check made while offline.
+
     return result
   }
 

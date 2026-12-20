@@ -1,4 +1,5 @@
 import { safeConsole } from '../../../shared/safeConsole.ts'
+import { utf8Decoder } from './utf8.ts'
 /**
  * Z.ai Adapter
  * Implements Z.ai (GLM International) API protocol
@@ -883,7 +884,8 @@ export class ZaiStreamHandler {
           },
         })
 
-        streamData.on('data', (buffer: Buffer) => parser.feed(buffer.toString()))
+        const decode = utf8Decoder()
+        streamData.on('data', (buffer: Buffer) => parser.feed(decode(buffer)))
         streamData.once('error', rejectOnce)
         streamData.once('close', () => {
           safeConsole.log('[Z.ai] Non-stream closed, resolving with current data, content length:', data.choices[0].message.content.length)

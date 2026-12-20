@@ -15,6 +15,7 @@ import { PageHeader } from '@/components/layout/PageHeader'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ModelFeatureConfig } from '@/components/proxy/ModelFeatureConfig'
 import { ProxyListeners } from '@/components/proxy/ProxyListeners'
+import { ForcedModelConfig } from '@/components/proxy/ForcedModelConfig'
 import { useNavigationStore } from '@/stores/navigationStore'
 
 const TABS = ['basic', 'loadbalance', 'session', 'advanced'] as const
@@ -83,6 +84,7 @@ export function ProxySettings() {
         ) : <>
         <TabsContent value="basic" className="mt-6 space-y-6">
           <ProxyListeners />
+          <ForcedModelConfig />
           <ProxyConfigForm />
           <ModelFeatureConfig />
         </TabsContent>

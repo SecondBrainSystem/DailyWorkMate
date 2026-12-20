@@ -7,8 +7,10 @@ import {
   BrowserWindow,
   ipcMain,
   MenuItemConstructorOptions,
+  clipboard,
 } from 'electron'
 import path from 'path'
+import { existsSync, writeFileSync } from 'fs'
 import { TrayWindow } from './TrayWindow'
 import { ConfigManager } from '../store/config'
 import { proxyServer } from '../proxy/server'
@@ -66,13 +68,37 @@ function createFallbackIcon(): import('electron').NativeImage {
   return nativeImage.createFromBuffer(canvas, { width: size, height: size })
 }
 
+/** The OpenAI-compatible base URL a client on this machine uses; a wildcard bind is reached via loopback. */
+export function clientBaseUrl(host: string, port: number): string {
+  const bare = host.trim().replace(/^\[(.*)\]$/, '$1')
+  const local = bare === '' || bare === '0.0.0.0' || bare === '::' ? '127.0.0.1' : bare
+  return `http://${local.includes(':') ? `[${local}]` : local}:${port}/v1`
+}
+
 export class TrayManager {
   private unsubscribeStatus?: () => void
-  notifyBackground(): void {
+  notifyBackground(message?: string): void {
     const chinese = ConfigManager.get().language === 'zh-CN'
-    const message = chinese ? '工作任务仍在后台运行，可从托盘重新打开。' : 'Tasks are still running in the background. Reopen DailyWorkMate from the tray.'
-    if (process.platform === 'win32') this.tray?.displayBalloon({ title: 'DailyWorkMate', content: message })
-    else if (Notification.isSupported()) new Notification({ title: 'DailyWorkMate', body: message }).show()
+    const text = message || (chinese ? '工作任务仍在后台运行，可从托盘重新打开。' : 'Tasks are still running in the background. Reopen DailyWorkMate from the tray.')
+    if (process.platform === 'win32') this.tray?.displayBalloon({ title: 'DailyWorkMate', content: text })
+    else if (Notification.isSupported()) new Notification({ title: 'DailyWorkMate', body: text }).show()
+  }
+  /**
+   * The first time closing the window only hides it (minimize to tray), say where the app went.
+   * Shown once per profile; the marker file lives next to the app's other user data.
+   */
+  notifyHiddenOnce(): void {
+    const marker = path.join(app.getPath('userData'), 'tray-hint-shown')
+    try {
+      if (existsSync(marker)) return
+      writeFileSync(marker, new Date().toISOString())
+    } catch (error) {
+      console.error('[Tray] Unable to record the tray hint:', error)
+    }
+    const chinese = ConfigManager.get().language === 'zh-CN'
+    this.notifyBackground(chinese
+      ? 'DailyWorkMate 仍在后台运行，点托盘图标即可重新打开。不想这样？可在 设置 → 通用设置 关闭“最小化到托盘”。'
+      : 'DailyWorkMate keeps running in the background; click the tray icon to reopen it. To quit on close instead, turn off "Minimize to tray" in Settings → General.')
   }
   private static instance: TrayManager
   private tray: Tray | null = null
@@ -210,6 +236,13 @@ export class TrayManager {
             this.updateProxyStatus(proxyServer.isRunning())
             if (!success) console.error('[Tray] Proxy operation failed')
           }).catch(error => console.error('[Tray] Proxy operation failed:', error))
+        },
+      },
+      {
+        label: isZh ? '复制接口地址' : 'Copy API base URL',
+        click: () => {
+          const current = ConfigManager.get()
+          clipboard.writeText(clientBaseUrl(current.proxyHost || '127.0.0.1', current.proxyPort))
         },
       },
       { type: 'separator' },

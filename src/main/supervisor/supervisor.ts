@@ -168,7 +168,7 @@ export class TerminalSupervisor {
     if (mode !== 'new' && mode !== 'screen' && mode !== 'tail') throw new Error('mode must be new, screen or tail')
     const lines = integer(input.lines, 1, READ_LINES_MAX, READ_LINES_DEFAULT, 'lines')
     const read = await this.registry.inspect(target.id, { mode, lines, maxChars: READ_CHARS_MAX, markerKey: 'b:' + grant.id })
-    return { ...this.summary({ ...target, ...read.info }), text: redactTerminalText(read.text), lines: read.lines, truncated: read.truncated,
+    return { ...this.summary({ ...target, ...(read.info ? { waitingFor: undefined, ...read.info } : {}) }), text: redactTerminalText(read.text), lines: read.lines, truncated: read.truncated,
       ...(read.dropped ? { earlier_output_dropped: true } : {}), last_lines: undefined }
   }
 

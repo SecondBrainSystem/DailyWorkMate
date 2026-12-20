@@ -39,3 +39,11 @@ test('invalid service configuration cannot persist invalid ports, duplicate endp
   }
   assert.deepEqual(parseProxyListeners([]), [])
 })
+
+test('configuration backups carry the forced model scope; older backups without it still read', () => {
+  const routing = { forceModel: true, routeOriginalModel: false, model: 'deepseek-chat', forceModelScope: 'any' as const, autoSelectUrl: false, providerId: '' }
+  const backup = configurationBackup({ ollamaRouting: routing } as never)
+  assert.deepEqual(readConfigurationBackup({ config: backup }).ollamaRouting, routing)
+  const { forceModelScope: _scope, ...legacy } = routing
+  assert.deepEqual(readConfigurationBackup({ config: { ollamaRouting: legacy } }).ollamaRouting, legacy)
+})

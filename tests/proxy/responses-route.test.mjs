@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs'
 import { startFreeProxy } from '../fixtures/free-proxy.cjs'
 
 const transportFetch = globalThis.fetch
-const KILO_URL = 'https://api.kilo.ai/api/gateway/chat/completions'
+const KILO_URL = 'https://ai-gateway.kilo.ai/api/v1/chat/completions'
 const model = { id: 'kilo-free/test/free', apiModel: 'test/free', name: 'Kilo Test', parameters: ['tools', 'max_tokens', 'reasoning'],
   contextLimit: 10000, outputLimit: 1000, toolCall: true, vision: false, reasoning: true }
 const PATCH = '*** Begin Patch\n*** Update File: src/add.js\n@@\n-export const add = (a, b) => a - b\n+export const add = (a, b) => a + b\n*** End Patch\n'

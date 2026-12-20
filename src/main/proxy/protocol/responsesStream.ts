@@ -154,16 +154,9 @@ export function createResponsesToOpenAIStream(model: string): Transform {
 // Encoder: Chat SSE → Responses SSE (for /v1/responses clients)
 // ---------------------------------------------------------------------------
 
-/**
- * Some OpenAI-compatible upstreams repeat the whole tool name in every delta, others send it
- * cumulatively or in pieces. Append only a piece that is genuinely new.
- */
-export function mergeToolName(previous: string, piece: string): string {
-  if (!previous) return piece
-  if (!piece || piece === previous || previous.startsWith(piece)) return previous
-  if (piece.startsWith(previous)) return piece
-  return previous + piece
-}
+// Shared with the Claude and Ollama stream encoders (ollamaProtocol.ts).
+export { mergeToolName } from './toolName.ts'
+import { mergeToolName } from './toolName.ts'
 
 /**
  * Reads a custom tool's free-form input out of its call's arguments as they stream in:

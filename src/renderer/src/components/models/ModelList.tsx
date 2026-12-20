@@ -1,5 +1,6 @@
 import { useState, useMemo, useCallback, memo, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useSearchParams } from 'react-router-dom'
 import { Card, CardContent, CardHeading } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
@@ -23,7 +24,19 @@ import { useProvidersStore } from '@/stores/providersStore'
 import { useProxyStore } from '@/stores/proxyStore'
 import { useToast } from '@/hooks/use-toast'
 import { useProviderRefresh } from '@/hooks/use-provider-refresh'
-import { Search, Copy, CheckCircle2, XCircle, Cpu, Check, Square, Database, ChevronLeft, ChevronRight } from 'lucide-react'
+import { Search, Copy, CheckCircle2, XCircle, Cpu, Check, Square, Database, ChevronLeft, ChevronRight, Snowflake, Activity, Crosshair, GitBranch, Loader2, MoreHorizontal } from 'lucide-react'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import { ToastAction } from '@/components/ui/toast'
+import { useGuardedNavigate } from '@/components/layout/navigationGuard'
+import { blockingRest, useAccountHealthPolling, useAccountHealthStore } from '@/stores/accountHealthStore'
+import { formatRemaining, restReason, useNow } from '@/components/providers/CooldownBadge'
+import { FORCED_MODEL_SETTING, forcedRouting, type ForcedModelKind } from '@/lib/forcedModel'
+import { useErrorText } from '@/lib/errors'
 import { cn } from '@/lib/utils'
 import type { Account, EffectiveModel } from '@/types/electron'
 import { LoadError } from '@/components/ui/load-error'
@@ -39,9 +52,29 @@ interface ModelInfo {
   providerName: string
   accountId?: string
   accountName?: string
-  status: 'available' | 'unavailable'
+  /** `cooling`: every active account of the provider rests hard for this model. */
+  status: 'available' | 'unavailable' | 'cooling'
+  /** When the first cooling account recovers (status `cooling`). */
+  coolingUntil?: number
+  coolingReason?: string
   /** Free to use (see `freeFlag`). */
   free: boolean
+  /** How the model is forced: on its Ollama node(s), or routed like a client request. */
+  forceKind: ForcedModelKind
+}
+
+/** Result of the row's "测试" request. */
+interface ModelTest {
+  state: 'running' | 'ok' | 'error'
+  text?: string
+  latency?: number
+}
+
+interface RowActions {
+  onTest: (model: ModelInfo) => void
+  onForce: (model: ModelInfo) => void
+  onAddToGroup: (model: ModelInfo) => void
+  onCopyId: (model: ModelInfo) => void
 }
 
 /**
@@ -59,11 +92,14 @@ interface ModelRowProps {
   isSelected: boolean
   onSelect: (modelId: string) => void
   t: (key: string, params?: Record<string, any>) => string
+  test?: ModelTest
+  actions: RowActions
+  now: number
 }
 
 const PAGE_SIZE = 50
 
-const ModelRow = memo(({ model, isSelected, onSelect, t }: ModelRowProps) => {
+const ModelRow = memo(({ model, isSelected, onSelect, t, test, actions, now }: ModelRowProps) => {
   const providerIcon = providerIcons[model.providerId]
   
   return (
@@ -93,6 +129,11 @@ const ModelRow = memo(({ model, isSelected, onSelect, t }: ModelRowProps) => {
             </Badge>
           )}
         </div>
+        {test && test.state !== 'running' && (
+          <p role="status" data-model-test={test.state} className={cn('mt-1 max-w-[28rem] truncate text-xs', test.state === 'ok' ? 'text-success' : 'text-danger')} title={test.text}>
+            {test.state === 'ok' ? t('models.actions.testOk', { latency: test.latency ?? 0 }) : t('models.actions.testFailed')}{test.text ? ` · ${test.text}` : ''}
+          </p>
+        )}
       </TableCell>
       <TableCell>
         <div className="flex items-center gap-2">
@@ -122,12 +163,38 @@ const ModelRow = memo(({ model, isSelected, onSelect, t }: ModelRowProps) => {
               <CheckCircle2 className="h-4 w-4 text-success" />
               <span className="text-sm text-success">{t('models.available')}</span>
             </>
+          ) : model.status === 'cooling' ? (
+            <span className="flex items-center gap-2 text-sm text-warning" data-model-cooling="" title={model.coolingReason}>
+              <Snowflake className="h-4 w-4" />
+              {t('providers.health.cooling')}{model.coolingUntil ? ` · ${formatRemaining(model.coolingUntil - now, t)}` : ''}
+            </span>
           ) : (
             <>
               <XCircle className="h-4 w-4 text-danger" />
               <span className="text-sm text-danger">{t('models.unavailable')}</span>
             </>
           )}
+        </div>
+      </TableCell>
+      <TableCell className="text-right" onClick={event => event.stopPropagation()}>
+        <div className="flex items-center justify-end gap-1">
+          <Button variant="outline" size="sm" className="h-8 gap-1.5" disabled={test?.state === 'running'} data-model-test-button={model.name}
+            aria-label={t('models.actions.testNamed', { model: model.name })} onClick={() => actions.onTest(model)}>
+            {test?.state === 'running' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Activity className="h-3.5 w-3.5" />}
+            {t('models.actions.test')}
+          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon" className="h-8 w-8" aria-label={t('common.actions')} title={t('common.actions')}>
+                <MoreHorizontal className="h-4 w-4" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onClick={() => actions.onForce(model)} data-model-force={model.name}><Crosshair className="mr-2 h-4 w-4" />{t('models.actions.force')}</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => actions.onAddToGroup(model)} data-model-add-group={model.name}><GitBranch className="mr-2 h-4 w-4" />{t('models.actions.addToGroup')}</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => actions.onCopyId(model)}><Copy className="mr-2 h-4 w-4" />{t('models.actions.copyId')}</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </TableCell>
     </TableRow>
@@ -138,13 +205,22 @@ ModelRow.displayName = 'ModelRow'
 
 export function ModelList() {
   const { t } = useTranslation()
+  const navigate = useGuardedNavigate()
+  const errorText = useErrorText()
+  const [params] = useSearchParams()
   const { providers, accounts, modelsLastUpdated } = useProvidersStore()
+  useAccountHealthPolling()
+  const rests = useAccountHealthStore(state => state.rests)
+  const now = useNow(10_000)
+  const [tests, setTests] = useState<Record<string, ModelTest>>({})
   const modelMappings = useProxyStore(state => state.modelMappings)
   useEffect(() => { void Promise.all([window.electronAPI.providers.getAll(), window.electronAPI.accounts.getAll()]).then(([providers, accounts]) => { useProvidersStore.getState().setProviders(providers); useProvidersStore.getState().setAccounts(accounts) }).catch(error => setLoadError(String(error))) }, [])
   const { toast } = useToast()
   
   const [searchQuery, setSearchQuery] = useState('')
-  const [selectedProvider, setSelectedProvider] = useState<string>('all')
+  // ?provider= opens the list on one provider (linked after a provider was added).
+  const [selectedProvider, setSelectedProvider] = useState<string>(() => params.get('provider') || 'all')
+  useEffect(() => { const provider = params.get('provider'); if (provider) setSelectedProvider(provider) }, [params])
   const [selectedModels, setSelectedModels] = useState<Set<string>>(new Set())
   const [selectAll, setSelectAll] = useState(false)
   const [currentPage, setCurrentPage] = useState(1)
@@ -236,12 +312,17 @@ export function ModelList() {
       
       const providerAccounts = accountMap.get(provider.id) || []
       const hasActiveAccounts = activeProviderMap.get(provider.id) || false
-      
+      const activeAccounts = providerAccounts.filter(account => account.status === 'active')
+
       for (const model of effectiveModels) {
         const modelId = `${provider.id}-${model.displayName}`
-        const status = hasActiveAccounts ? 'available' : 'unavailable'
+        // Available only while some active account may serve it: a hard rest keeps an account out of selection.
+        const blocking = hasActiveAccounts ? activeAccounts.map(account => blockingRest(rests, account.id, model.actualModelId, now)) : []
+        const cooling = hasActiveAccounts && blocking.every(Boolean)
+        const firstRecovery = cooling ? blocking.reduce((first, rest) => rest && (!first || rest.until < first.until) ? rest : first, blocking[0]) : undefined
+        const status = !hasActiveAccounts ? 'unavailable' : cooling ? 'cooling' : 'available'
         addedModelNames.add(model.displayName)
-        
+
         models.push({
           id: modelId,
           name: model.displayName,
@@ -250,7 +331,9 @@ export function ModelList() {
           accountId: providerAccounts[0]?.id,
           accountName: providerAccounts[0]?.name,
           status,
+          ...(firstRecovery ? { coolingUntil: firstRecovery.until, coolingReason: [restReason(firstRecovery, t), firstRecovery.message].filter(Boolean).join(' · ') } : {}),
           free: freeFlag(listedFree, model.displayName, () => hasFreeSuffix(model.displayName) || hasFreeSuffix(model.actualModelId) || inProviderFreeList(provider, model.actualModelId)),
+          forceKind: provider.upstreamKind === 'ollama' ? 'ollama' : 'provider',
         })
       }
     }
@@ -268,12 +351,72 @@ export function ModelList() {
             : undefined,
           status: 'available',
           free: freeFlag(listedFree, mapping.requestModel, () => hasFreeSuffix(mapping.requestModel) || hasFreeSuffix(mapping.actualModel)),
+          forceKind: 'provider',
         })
       }
     }
-    
+
     return models
-  }, [providers, accounts, modelMappings, effectiveModelsMap, listedFree, t])
+  }, [providers, accounts, modelMappings, effectiveModelsMap, listedFree, rests, now, t])
+
+  /** A minimal real request through the internal proxy path (AI Chat's route); also lands in the request log. */
+  const handleTest = useCallback(async (model: ModelInfo) => {
+    setTests(current => ({ ...current, [model.id]: { state: 'running' } }))
+    const started = Date.now()
+    try {
+      const response = await internalInferenceFetch('/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: model.name, stream: false, max_tokens: 32, messages: [{ role: 'user', content: 'Reply with the single word OK.' }] }),
+      })
+      const body = await response.json().catch(() => undefined) as { choices?: { message?: { content?: unknown; reasoning_content?: unknown } }[]; error?: { message?: string } | string } | undefined
+      const latency = Date.now() - started
+      if (!response.ok) {
+        const message = typeof body?.error === 'string' ? body.error : body?.error?.message
+        setTests(current => ({ ...current, [model.id]: { state: 'error', text: errorText(message || `HTTP ${response.status}`), latency } }))
+        return
+      }
+      const message = body?.choices?.[0]?.message
+      const reply = typeof message?.content === 'string' && message.content.trim() ? message.content.trim() : typeof message?.reasoning_content === 'string' ? message.reasoning_content.trim() : ''
+      setTests(current => ({ ...current, [model.id]: { state: 'ok', text: reply.slice(0, 200) || t('models.actions.testNoText'), latency } }))
+    } catch (error) {
+      setTests(current => ({ ...current, [model.id]: { state: 'error', text: errorText(error, t('common.error')), latency: Date.now() - started } }))
+    }
+  }, [errorText, t])
+
+  const handleForce = useCallback(async (model: ModelInfo) => {
+    try {
+      const config = await window.electronAPI.config.get()
+      const nodeIds = model.forceKind === 'ollama' ? modelList.filter(item => item.name === model.name && item.forceKind === 'ollama').map(item => item.providerId) : undefined
+      if (!await window.electronAPI.config.update({ ollamaRouting: forcedRouting(config.ollamaRouting, { id: model.name, kind: model.forceKind, nodeIds }) })) throw new Error(t('ollama.routing.saveFailed'))
+      toast({
+        title: t('proxy.forcedModel.enabled', { model: model.name }),
+        action: <ToastAction altText={t('models.actions.openForced')} onClick={() => navigate(FORCED_MODEL_SETTING)}>{t('models.actions.openForced')}</ToastAction>,
+      })
+    } catch (error) {
+      toast({ title: t('ollama.routing.saveFailed'), description: errorText(error), variant: 'destructive' })
+    }
+  }, [errorText, modelList, navigate, t, toast])
+
+  const handleAddToGroup = useCallback((model: ModelInfo) => {
+    navigate(`/connections/models?${new URLSearchParams({ tab: 'groups', add: model.name }).toString()}`)
+  }, [navigate])
+
+  const handleCopyId = useCallback(async (model: ModelInfo) => {
+    try {
+      await navigator.clipboard.writeText(model.name)
+      toast({ title: t('models.actions.idCopied', { model: model.name }) })
+    } catch (error) {
+      toast({ title: t('common.error'), description: errorText(error), variant: 'destructive' })
+    }
+  }, [errorText, t, toast])
+
+  const rowActions = useMemo<RowActions>(() => ({
+    onTest: model => { void handleTest(model) },
+    onForce: model => { void handleForce(model) },
+    onAddToGroup: handleAddToGroup,
+    onCopyId: model => { void handleCopyId(model) },
+  }), [handleTest, handleForce, handleAddToGroup, handleCopyId])
   
   const filteredModels = useMemo(() => {
     let filtered = modelList
@@ -410,7 +553,6 @@ export function ModelList() {
       <Card>
         <CardHeading icon={Cpu} title={t('models.modelList')} description={t('models.totalModels', { count: 0 })} />
         <CardContent className="space-y-4">
-        {loadError && <LoadError message={loadError} onRetry={() => { void loadEffectiveModels() }} retrying={isReloading} />}
           {loadError && <LoadError message={loadError} onRetry={() => { void loadEffectiveModels() }} retrying={isReloading} />}
           <div className="rounded-xl border border-dashed py-12 text-center text-muted-foreground">
             <Cpu className="h-12 w-12 mx-auto mb-4 opacity-50" />
@@ -505,6 +647,7 @@ export function ModelList() {
                     <TableHead>{t('models.provider')}</TableHead>
                     <TableHead>{t('models.account')}</TableHead>
                     <TableHead>{t('models.status')}</TableHead>
+                    <TableHead className="text-right">{t('common.actions')}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -515,6 +658,9 @@ export function ModelList() {
                       isSelected={selectedModels.has(model.id)}
                       onSelect={handleSelectModel}
                       t={t}
+                      test={tests[model.id]}
+                      actions={rowActions}
+                      now={now}
                     />
                   ))}
                 </TableBody>

@@ -112,3 +112,48 @@ test('a lost startup response keeps polling the pending original terminal until 
   assert.deepEqual(reads, [initial.id, initial.id])
   stop()
 })
+
+test('a Work terminal is polled fast only while it is shown and producing output', async () => {
+  const { workPollDelay } = await import('../../src/renderer/src/lib/terminalPolling.ts')
+  assert.equal(workPollDelay(true, 0), 80)
+  assert.equal(workPollDelay(true, 11), 80, 'about a second of grace after the last output')
+  assert.equal(workPollDelay(true, 12), 250)
+  assert.equal(workPollDelay(true, 36), 500)
+  assert.equal(workPollDelay(false, 0), 600, 'off screen: just enough for the activity indicator')
+  assert.equal(workPollDelay(false, 100), 600)
+})
+
+test('polling slows down without output, and wake brings it back at once', async context => {
+  context.mock.timers.enable({ apis: ['setTimeout'] })
+  const { pollWorkTerminal, workPollDelay } = await import('../../src/renderer/src/lib/terminalPolling.ts')
+  let reads = 0, produce = false
+  const polling = pollWorkTerminal({ initial,
+    poll: async () => { reads++; return { ...initial, cursor: 12 + reads, data: produce ? 'x' : '' } },
+    accept: async () => {}, onError: error => { throw error },
+    interval: quiet => workPollDelay(true, quiet),
+  })
+  await settled()
+  // One minute idle: far fewer reads than the 750 of a fixed 80 ms pace.
+  for (let elapsed = 0; elapsed < 60_000; elapsed += 20) { context.mock.timers.tick(20); await settled() }
+  assert.ok(reads > 100 && reads < 150, 'idle minute took ' + reads + ' reads')
+  // The user types: the next read happens now, without waiting out the 500 ms.
+  const before = reads
+  produce = true
+  polling.wake(); await settled()
+  assert.equal(reads, before + 1)
+  context.mock.timers.tick(80); await settled()
+  assert.equal(reads, before + 2, 'and output keeps the fast pace')
+  polling()
+  context.mock.timers.tick(10_000); await settled()
+  assert.equal(reads, before + 2, 'stopped')
+  polling.wake(); await settled()
+  assert.equal(reads, before + 2, 'a stopped poller does not wake')
+})
+
+test('the Work view passes its own visibility on, so a terminal behind another view is polled slowly', async () => {
+  const { readFileSync } = await import('node:fs')
+  assert.match(readFileSync(new URL('../../src/renderer/src/components/companion/WorkSessions.tsx', import.meta.url), 'utf8'), /<OpenCodeTerminal hidden=\{hidden \|\| !visible\}/)
+  const terminal = readFileSync(new URL('../../src/renderer/src/components/companion/OpenCodeTerminal.tsx', import.meta.url), 'utf8')
+  assert.match(terminal, /interval: quiet => workPollDelay\(!callbacks\.current\.hidden, quiet\)/)
+  assert.match(terminal, /\.then\(\(\) => stopPolling\.wake\(\)\)/)
+})

@@ -54,10 +54,16 @@ test('model mapping UI protects built-in mappings and confirms restore defaults'
   assert.match(panel, /whitespace-nowrap/)
 })
 
-test('model mapping UI keeps save controls above the mapping list', () => {
+test('model mapping UI saves each change at once and reports success only after the save', () => {
   const panel = readFileSync('src/renderer/src/components/proxy/ModelMappingConfig.tsx', 'utf8')
 
-  assert.match(panel, /proxy\.saveConfig[\s\S]*proxy\.searchMappings/)
+  // No pending state: the dialog and the delete button call persistMappings, which saves the list.
+  assert.doesNotMatch(panel, /hasChanges/)
+  assert.doesNotMatch(panel, /Pending'/)
+  assert.match(panel, /if \(!await persistMappings\(updatedMappings\)\) return\r?\n\s*handleCloseDialog\(\)/)
+  assert.match(panel, /if \(!await persistMappings\(mappings\.filter\(/)
+  assert.match(panel, /saveAppConfig\(\{ modelMappings: record \}\)/)
+  assert.match(panel, /proxy\.mappingSavedImmediately[\s\S]*proxy\.searchMappings/)
 })
 
 test('model mapping provider choices are filtered by selected actual model', () => {

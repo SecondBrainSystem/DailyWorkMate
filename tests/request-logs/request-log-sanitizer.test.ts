@@ -109,3 +109,23 @@ test('redaction covers error stacks and previews even when bodies are disabled',
   }
   assert.ok(source.userInput.includes('user-secret'))
 })
+
+test('attempts are bounded, redacted and only well-formed ones are kept', () => {
+  const attempts = [
+    { model: 'm', success: false, status: 401, failureKind: 'auth', error: 'Bearer sk-live-abcdef rejected ' + 'x'.repeat(900), durationMs: 12.6, accountId: 'a' },
+    { model: '', success: true, durationMs: 1 },
+    { model: 'm', success: 'yes', durationMs: 1 },
+    'not an attempt',
+    ...Array.from({ length: 30 }, () => ({ model: 'm', success: true, status: 200, durationMs: 3 })),
+  ] as unknown as RequestLogEntry['attempts']
+  const sanitized = sanitizeRequestLogEntry({ ...createEntry(), requestId: 'r'.repeat(300), attempts }, createConfig())
+  assert.equal(sanitized.requestId?.length, 128)
+  assert.equal(sanitized.attempts?.length, 17, 'malformed entries dropped, at most 20 inspected')
+  const [first] = sanitized.attempts!
+  assert.doesNotMatch(first.error!, /sk-live/)
+  assert.match(first.error!, /truncated/)
+  assert.equal(first.durationMs, 13)
+  assert.equal(first.accountId, 'a')
+  assert.equal(sanitizeRequestLogEntry(createEntry(), createConfig()).attempts, undefined)
+  assert.deepEqual(Object.keys(sanitizeRequestLogUpdates({ status: 'error' }, createConfig())), ['status'], 'updates do not add attempts')
+})

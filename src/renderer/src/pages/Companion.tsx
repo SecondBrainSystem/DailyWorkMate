@@ -1,9 +1,13 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlertCircle, ArrowUpRight, Bot, Briefcase, ChevronLeft, ChevronsDown, ChevronsUp, Cpu, Eye, EyeOff, FileText, Folder, FolderCog, History, LoaderCircle, Maximize2, Mic, Minimize2, Pencil, Plus, RefreshCw, Send, Settings2, Sparkles, Square, Terminal, Upload, Volume2, VolumeX, X } from 'lucide-react'
+import { AlertCircle, ArrowDown, ArrowUpRight, Bot, Briefcase, ChevronLeft, ChevronsDown, ChevronsUp, CodeXml, Cpu, Eye, EyeOff, FileText, ListTodo, Paperclip, Folder, FolderCog, History, LoaderCircle, Maximize2, Mic, Minimize2, Pencil, Plus, RefreshCw, Send, Settings2, Sparkles, Square, Terminal, Upload, Volume2, VolumeX, X } from 'lucide-react'
 import { ErrorText } from '@/components/ui/error-text'
+import { JumpLink } from '@/components/ui/jump-link'
+import { inOtherField, popoverOpen, shortcutLabel, useShortcuts } from '@/lib/shortcuts'
+import { ModelSearch, recentOptions, recordRecentModel, useRecentModels, type ModelGroup } from '@/components/ui/model-search'
 import { CompanionMessageItem } from '@/components/companion/CompanionMessageItem'
 import { useErrorText } from '@/lib/errors'
+import { createTextThrottle, streamTextInterval } from '@/lib/streamText'
 
 import { Button } from '@/components/ui/button'
 import { useConfirm } from '@/components/ui/confirmation-provider'
@@ -24,6 +28,8 @@ import { AuthorizedFolders } from '@/components/companion/AuthorizedFolders'
 import { useCompanionCopy } from '@/components/companion/copy'
 import { ActivityMark } from '@/components/companion/ActivityMark'
 import type { ActivityState } from '@/lib/terminalActivity'
+import { assistantActivity, unseenReply, type UnseenReply } from '@/lib/assistantActivity'
+import { useAssistantActivity } from '@/stores/assistantActivityStore'
 import { useVoice, type LiveVoiceEvent } from '@/components/companion/useVoice'
 import { voiceSend } from '@/lib/voiceSend'
 import { joinSpeech } from '@shared/recognition'
@@ -33,6 +39,7 @@ import { useWorkspaceAgent } from '@/hooks/useWorkspaceAgent'
 import { FOCUS_MODE_SHORTCUT, useFocusMode } from '@/hooks/useFocusMode'
 import { chatWorkspaceIdentity, workspaceSelectionFromState, workspaceStateFields, type ChatWorkspaceSelection } from '@/lib/workspaceAgent'
 import { ChatHistoryStorage, conversationSummary, createConversation, type ChatConversation, type ChatHistorySummary } from '@/lib/chatHistory'
+import { attachedFileBlock, splitAttachedFiles } from '@/lib/attachedFiles'
 import { companionScope as scopeFor } from '@/lib/companionGroups'
 import { mergeCompanionSnapshot } from '@/lib/companionSnapshot'
 import { createToolRecoveryCandidate, createToolRecoveryRetryInput, type ToolRecoveryCandidate } from '@/lib/companionToolRecovery'
@@ -63,6 +70,11 @@ const COMPACT_HEADER_KEY = 'dailyworkmate.companion.compactHeader'
 const readCompactHeader = () => { try { return localStorage.getItem(COMPACT_HEADER_KEY) === 'true' } catch { return false } }
 const readStageOptions = () => { try { return localStorage.getItem(STAGE_OPTIONS_KEY) === 'true' } catch { return false } }
 const saveView = (view: 'chat' | 'agent' | 'terminal') => { try { localStorage.setItem(VIEW_KEY, view) } catch { /* per-viewer convenience only */ } }
+/** A UTF-8 text file sent inside the next message (the assistant's tools read text, not images). */
+interface ComposerFile { name: string; content: string; size: number }
+const MAX_ATTACHMENTS = 5
+const ATTACHMENT_BYTES = 512 * 1024
+const formatBytes = (size: number) => size < 1024 ? size + ' B' : size < 1024 * 1024 ? (size / 1024).toFixed(1) + ' KB' : (size / 1024 / 1024).toFixed(1) + ' MB'
 
 export function Companion({ visible = true }: { visible?: boolean }) {
   const confirm = useConfirm(visible)
@@ -72,6 +84,8 @@ export function Companion({ visible = true }: { visible?: boolean }) {
   // Shown on the Work and Terminal tabs so a finished agent turn or command is visible from any view.
   const [terminalActivity, setTerminalActivity] = useState<ActivityState>('idle')
   const [workActivity, setWorkActivity] = useState<ActivityState>('idle')
+  // A chat reply keeps running while Work, Terminal or another page is shown; how it ended waits here until the chat is shown again.
+  const [chatUnseen, setChatUnseen] = useState<UnseenReply>(null)
   const activityDescription = (state: ActivityState) => state === 'idle' ? {} : { title: t('terminal.activity.' + state), 'aria-description': t('terminal.activity.' + state) }
   const [snapshot, setSnapshot] = useState<CompanionSnapshot | null>(null)
   const [settings, setSettings] = useState<Settings>(structuredClone(DEFAULT_COMPANION_SETTINGS))
@@ -120,8 +134,9 @@ export function Companion({ visible = true }: { visible?: boolean }) {
   const [folderPath, setFolderPath] = useState('')
   const [browserId, setBrowserId] = useState('')
   const [fileBusy, setFileBusy] = useState(false)
-  // Size is measured once when attached, not on every render.
-  const [attachment, setAttachment] = useState<{ name: string; content: string; size: number } | null>(null)
+  // Text files sent with the next message. Size is measured once when attached, not on every render.
+  const [attachments, setAttachments] = useState<ComposerFile[]>([])
+  const filePicker = useRef<HTMLInputElement>(null)
   const [savingControl, setSavingControl] = useState(false)
   const [conversation, setConversation] = useState<ChatConversation | null>(null)
   const [historyOpen, setHistoryOpen] = useState(false)
@@ -131,9 +146,15 @@ export function Companion({ visible = true }: { visible?: boolean }) {
   const switching = useRef(false)
   const initVersion = useRef(0)
   // Latest chat state for async work and saving; the history record is built only when it is saved.
-  const live = useRef({ conversation, selectedModel, messages, input, attachment })
-  live.current = { conversation, selectedModel, messages, input, attachment }
+  const live = useRef({ conversation, selectedModel, messages, input, attachments })
+  live.current = { conversation, selectedModel, messages, input, attachments }
   const followOutput = useRef(true)
+  // Where the reader left the list: it is rebuilt each time the chat is shown (Work, Terminal and other pages unmount it).
+  const savedScroll = useRef(0)
+  const listObserver = useRef<ResizeObserver | null>(null)
+  // The reader scrolled up from the newest message: a "Jump to latest" button appears.
+  const [awayFromLatest, setAwayFromLatest] = useState(false)
+  const composer = useRef<HTMLTextAreaElement>(null)
   const controller = useRef<AbortController | null>(null)
   const busyRef = useRef(false)
   const recoveryRef = useRef<ToolRecoveryCandidate | null>(null)
@@ -145,7 +166,7 @@ export function Companion({ visible = true }: { visible?: boolean }) {
   const liveSettings = useRef(settings)
   liveSettings.current = settings
   const canSpeak = useRef(false)
-  const messageList = useRef<HTMLDivElement>(null)
+  const messageList = useRef<HTMLDivElement | null>(null)
   const page = useRef<HTMLDivElement>(null)
   const sendRef = useRef<(text: string) => Promise<void>>(async () => {})
   // Set further down, once send() exists.
@@ -170,10 +191,11 @@ export function Companion({ visible = true }: { visible?: boolean }) {
   const voiceRef = useRef(voice)
   voiceRef.current = voice
   const work = useWorkSessions(settings.model, () => companionHistory.conversations(), !!snapshot)
+  const recentModelIds = useRecentModels()
   const savedConversation = (): ChatConversation | null => {
-    const { conversation, selectedModel, messages, input, attachment } = live.current
+    const { conversation, selectedModel, messages, input, attachments } = live.current
     return conversation ? createConversation({ ...conversation, model: selectedModel, messages, draft: input,
-      draftAttachments: attachment ? [{ id: 'file', name: attachment.name, content: attachment.content, kind: 'text', mimeType: 'text/plain', size: attachment.size }] : [],
+      draftAttachments: attachments.map((file, index) => ({ id: 'file-' + index, name: file.name, content: file.content, kind: 'text', mimeType: 'text/plain', size: file.size })),
     }) : null
   }
 
@@ -199,17 +221,16 @@ export function Companion({ visible = true }: { visible?: boolean }) {
   const applyConversation = (entry: ChatConversation, defaultModel = settings.model) => {
     clearToolRecovery()
     workspaceAgent.reset()
-    const file = entry.draftAttachments?.[0]
     const next = { conversation: entry, selectedModel: entry.model || defaultModel, input: entry.draft || '',
       messages: entry.messages.map(message => ({ ...message, mode: 'chat' as const, createdAt: entry.createdAt })),
-      attachment: file ? { name: file.name, content: file.content, size: file.size } : null }
+      attachments: (entry.draftAttachments || []).filter(file => file.kind === 'text').slice(0, MAX_ATTACHMENTS).map(({ name, content, size }) => ({ name, content, size })) }
     live.current = next
-    followOutput.current = true
+    followOutput.current = true; setAwayFromLatest(false)
     setConversation(next.conversation)
     setSelectedModel(next.selectedModel)
     setMessages(next.messages)
     setInput(next.input)
-    setAttachment(next.attachment)
+    setAttachments(next.attachments)
     setError('')
   }
   /** Load a saved chat (or a new one with `fresh`), saving the current one first. */
@@ -219,8 +240,11 @@ export function Companion({ visible = true }: { visible?: boolean }) {
     setNotice('')
     setContinuous(false); voice.stop()
     try {
+      // A new chat keeps the current workspace, engine and terminal access, so they need not be chosen again.
+      const current = live.current.conversation
+      const carried = current ? { ...workspaceStateFields(workspaceSelectionFromState(current)), ...(current.agentEngine ? { agentEngine: current.agentEngine } : {}), ...(current.terminalAccess ? { terminalAccess: current.terminalAccess } : {}) } : {}
       const next = (targetId ? await companionHistory.get(targetId) : fresh ? undefined : await companionHistory.activeForScope('chat')) || createConversation({
-        messages: [], model: selectedModel, promptId: 'chat', vision: 'auto', thinking: 'auto',
+        messages: [], model: selectedModel, promptId: 'chat', vision: 'auto', thinking: 'auto', ...carried,
       })
       if (next.promptId !== 'chat') throw new Error(t('companion.page.oldWorkRecord'))
       await companionHistory.transition(next, removeId ? undefined : savedConversation() || undefined, removeId)
@@ -378,19 +402,53 @@ export function Companion({ visible = true }: { visible?: boolean }) {
       if (current) void companionHistory.save(current).catch(error => showError(String(error)))
     }, 350)
     return () => clearTimeout(timer)
-  }, [messages, input, attachment, conversation, selectedModel, busy, historyBusy, showError])
+  }, [messages, input, attachments, conversation, selectedModel, busy, historyBusy, showError])
   // Follow streamed output only while the reader is at the bottom, and scroll just the message list.
   useEffect(() => {
     const list = messageList.current
     if (list && followOutput.current) list.scrollTop = list.scrollHeight
   }, [messages])
+  /**
+   * The list mounts again whenever the chat is shown. It opens at the newest message, or where the reader
+   * left it after scrolling up; while following, it stays at the bottom when the text, the cards in it or
+   * the space around it (composer, notices, approval cards, window size) change.
+   */
+  const attachMessageList = useCallback((list: HTMLDivElement | null) => {
+    listObserver.current?.disconnect(); listObserver.current = null
+    messageList.current = list
+    if (!list) return
+    list.scrollTop = followOutput.current ? list.scrollHeight : savedScroll.current
+    const observer = new ResizeObserver(() => { if (followOutput.current) list.scrollTop = list.scrollHeight })
+    observer.observe(list)
+    // The message stack is always rendered (empty before the first message), so its growth is always seen.
+    const stack = list.querySelector(':scope > .companion-message-stack')
+    if (stack) observer.observe(stack)
+    listObserver.current = observer
+  }, [])
+  useEffect(() => () => listObserver.current?.disconnect(), [])
+  const followMessageList = (list: HTMLDivElement) => {
+    const away = list.scrollHeight - list.scrollTop - list.clientHeight >= 80
+    followOutput.current = !away; savedScroll.current = list.scrollTop
+    setAwayFromLatest(away)
+  }
+  const jumpToLatest = () => {
+    const list = messageList.current
+    followOutput.current = true; setAwayFromLatest(false)
+    if (list) list.scrollTop = list.scrollHeight
+  }
+  const focusComposer = () => requestAnimationFrame(() => {
+    const field = composer.current
+    if (!field || field.disabled) return
+    field.focus()
+    field.setSelectionRange(field.value.length, field.value.length)
+  })
   useEffect(() => { if (mode === 'agent') page.current?.scrollIntoView({ block: 'start' }) }, [mode])
   const chatView = visible && mode === 'chat' && !terminalOpen
   const chatViewRef = useRef(chatView)
   chatViewRef.current = chatView
   // Queued terminal follow-ups wait for the current turn to end and for the chat to be shown.
   useEffect(() => { if (!busy && chatView) drainFollowUps() }, [busy, chatView]) // eslint-disable-line react-hooks/exhaustive-deps
-  const dailyTodo = useDailyTodo({ api, workspaces: snapshot?.workspaces || [], messages, workspaceId: chatWorkspace.workspaceId, active: chatView && !!snapshot, busy })
+  const dailyTodo = useDailyTodo({ api, workspaces: snapshot?.workspaces || [], messages, workspaceId: chatWorkspace.workspaceId, active: chatView && !!snapshot, busy, onSnapshot: applySnapshot })
   canSpeak.current = chatView
   useEffect(() => {
     if (!visible) {
@@ -401,14 +459,11 @@ export function Companion({ visible = true }: { visible?: boolean }) {
       setOpenCodeOpen(false); setHistoryOpen(false); setBrowserId(''); setDropped(null)
     }
   }, [visible])
-  useEffect(() => {
-    if (!visible) {
-      recoveryRef.current = null
-      setToolRecovery(null); setRecoveryOpen(false); setRecoveryModel('')
-      controller.current?.abort()
-      if (workspaceAgent.running) void workspaceAgent.cancel().catch(error => showError(String(error)))
-    }
-  }, [visible, workspaceAgent.running, workspaceAgent.cancel, showError])
+  // A running reply (model, tools, workspace agent, terminal tools) is not stopped when another page is shown:
+  // this page stays mounted, so the reply finishes in the background and only Stop ends it. Leaving still
+  // withdraws a one-shot retry offer; an offer made by a reply that finishes in the background waits for the user.
+  useEffect(() => { if (!visible) clearToolRecovery() }, [visible]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (chatView) setChatUnseen(null) }, [chatView])
   const workView = mode === 'agent' && !terminalOpen
   const focusMode = useFocusMode(visible && (workView || terminalOpen), page)
   useEffect(() => {
@@ -424,9 +479,15 @@ export function Companion({ visible = true }: { visible?: boolean }) {
   }, [])
   const stop = () => { setContinuousPaused(true); voice.stop(); controller.current?.abort(); if (continuous) setNotice(t('companion.page.continuousPaused')) }
 
-  /** `draft` replaces the composer text (a spoken send command); attachments are sent and cleared as with the Send button. */
-  const send = async (spoken?: string, recovery?: { candidate: ToolRecoveryCandidate; model: string }, draft?: string) => {
-    const text = recovery ? recovery.candidate.prompt : (spoken ?? draft ?? input).trim()
+  /**
+   * `draft` replaces the composer text (a spoken send command); attachments are sent and cleared as with the Send button.
+   * `again` answers an earlier question once more (Regenerate): the answers after it are replaced and the composer is kept.
+   */
+  const send = async (spoken?: string, recovery?: { candidate: ToolRecoveryCandidate; model: string }, draft?: string, again?: { question: CompanionMessage }) => {
+    // Text from the composer (typed, or a spoken send command) goes with its attached files; files alone get a default request.
+    const composed = spoken === undefined && !recovery && !again
+    const text = recovery ? recovery.candidate.prompt : again ? again.question.content
+      : (spoken ?? draft ?? input).trim() || (composed && attachments.length ? t('chat.defaultAttachmentPrompt') : '')
     if (!text) return
     if (mode !== 'chat' || busyRef.current || switching.current || savingControl || settingsOpen || groupsOpen || foldersOpen || openCodeOpen || historyOpen || !historyReady.current || !snapshot) {
       if (spoken !== undefined && !recovery) setInput(current => [current, text].filter(Boolean).join(' '))
@@ -435,19 +496,22 @@ export function Companion({ visible = true }: { visible?: boolean }) {
       return
     }
     if (recovery && (recoveryRef.current !== recovery.candidate || !recovery.model || recovery.model === recovery.candidate.sourceModel)) return
-    const attached = !recovery && spoken === undefined && attachment ? '\n\n<attached-file name=' + JSON.stringify(attachment.name) + '>\n' + attachment.content + '\n</attached-file>' : ''
+    // The question to answer again, and the messages before it (the history of that turn).
+    const questionIndex = again ? messages.findIndex(message => message.id === again.question.id) : -1
+    if (again && questionIndex < 0) return
+    const attached = composed ? attachments.map(attachedFileBlock).join('') : ''
     const prompt = text + attached
     if (prompt.length > 2_000_000) { showError(t('companion.page.messageTooLong')); return }
     voice.stop()
     if (settings.speechEnabled !== false && settings.autoSpeak && settings.ttsMode !== 'api') {
       void api.warmupSpeech().catch(error => console.warn('[Voice] Background preparation:', error))
     }
-    busyRef.current = true; setBusy(true); setError('')
+    busyRef.current = true; setBusy(true); setError(''); setChatUnseen(null)
     clearToolRecovery()
     if (recovery) { setContinuous(false); setNotice('') }
     const request = new AbortController()
     controller.current = request
-    const previous = messages
+    const previous = again ? messages.slice(0, questionIndex) : messages
     const conversationId = conversation?.conversationId || ''
     const requestActive = () => mounted.current && !request.signal.aborted && controller.current === request && live.current.conversation?.conversationId === conversationId
     const requestModel = recovery?.model || selectedModel
@@ -457,10 +521,11 @@ export function Companion({ visible = true }: { visible?: boolean }) {
     const workspace = recovery?.candidate.workspace || chatWorkspace
     const systemPrompt = recovery?.candidate.systemPrompt ?? settings.persona
     const history = recovery?.candidate.history || previous.filter(message => message.mode === 'chat' && message.content.trim()).slice(-80).map(({ role, content }) => ({ role, content }))
-    const user: CompanionMessage = { id: crypto.randomUUID(), role: 'user', content: prompt, mode: 'chat', createdAt: Date.now() }
+    const user: CompanionMessage = again?.question || { id: crypto.randomUUID(), role: 'user', content: prompt, mode: 'chat', createdAt: Date.now() }
     const answer: CompanionMessage = { id: crypto.randomUUID(), role: 'assistant', content: '', mode: 'chat', createdAt: Date.now(), ...(requestModel ? { model: requestModel } : {}), ...(recovery ? { retryOf: recovery.candidate.answerId } : {}) }
     let output = ''
     let answerAdded = false
+    let failed = false
     let observedToolCount = 0
     let observedPermissionCount = 0
     const validateRecovery = (current: CompanionSnapshot) => {
@@ -472,21 +537,13 @@ export function Companion({ visible = true }: { visible?: boolean }) {
       return createToolRecoveryRetryInput(recovery.candidate, { model: recovery.model, conversationId,
         workspace: chatWorkspace, systemPrompt: liveSettings.current.persona, snapshot: current })
     }
-    // Streamed text is applied at most once per frame; flushText() applies the rest synchronously.
-    let pendingText: string | undefined
-    let textFrame = 0
-    const flushText = () => {
-      cancelAnimationFrame(textFrame); textFrame = 0
-      if (pendingText === undefined) return
-      const content = pendingText
-      pendingText = undefined
+    // Streamed text is applied a few times a second, less often while the chat is not on screen (lib/streamText);
+    // flushText() applies the rest synchronously.
+    const streamed = createTextThrottle(content => {
       if (requestActive()) setMessages(current => current.map(message => message.id === answer.id ? { ...message, content } : message))
-    }
-    const update = (content: string) => {
-      output = content
-      pendingText = content
-      if (!textFrame) textFrame = requestAnimationFrame(flushText)
-    }
+    }, () => streamTextInterval(chatViewRef.current))
+    const flushText = streamed.flush
+    const update = (content: string) => { output = content; streamed.push(content) }
     try {
       if (recovery) {
         const current = await api.get({ assets: false })
@@ -496,10 +553,15 @@ export function Companion({ visible = true }: { visible?: boolean }) {
         setSelectedModel(recovery.model)
       }
       if (!requestActive()) return
-      followOutput.current = true
-      setMessages(current => [...current, ...(!recovery ? [user] : []), answer])
+      followOutput.current = true; setAwayFromLatest(false)
+      setMessages(current => {
+        if (!again) return [...current, ...(!recovery ? [user] : []), answer]
+        // Regenerate: the question stays, the answers after it give way to the new one.
+        const at = current.findIndex(message => message.id === user.id)
+        return at < 0 ? [...current, answer] : [...current.slice(0, at + 1), answer]
+      })
       answerAdded = true
-      if (!recovery && spoken === undefined) { setInput(''); setAttachment(null) }
+      if (composed) { setInput(''); setAttachments([]) }
       const freeModel = requestModel.startsWith('opencode-free/')
       if (engine === 'claude' && freeModel) throw new Error(copy.claudeModelsOnly)
       const ids = freeModel ? [] : await loadModels(request.signal)
@@ -554,7 +616,8 @@ export function Companion({ visible = true }: { visible?: boolean }) {
           const identity = chatWorkspaceIdentity(current, workspace, model, systemPrompt, engine)
           const saved = live.current.conversation
           const result = await workspaceAgent.execute({ ...workspace, model, prompt: task, systemPrompt, history, ...(engine === 'claude' ? { engine } : {}),
-            sessionId: saved?.agentWorkspaceAccess === identity ? saved.agentSessionId || '' : '' }, { signal, onUpdate: value => {
+            // A regenerated answer starts a new agent session from the text history: the old one holds the replaced answer.
+            sessionId: !again && saved?.agentWorkspaceAccess === identity ? saved.agentSessionId || '' : '' }, { signal, onUpdate: value => {
             if (value.sessionId) setConversation(item => item?.conversationId === conversationId ? { ...item, ...workspaceStateFields(workspace), agentSessionId: value.sessionId, agentWorkspaceAccess: identity } : item)
           } })
           if (result.error) throw new Error(result.error)
@@ -597,7 +660,8 @@ export function Companion({ visible = true }: { visible?: boolean }) {
         // The session identity (`access`) keeps the base system prompt, so terminal rules never start a new session.
         systemPrompt: terminalTurn ? [systemPrompt, terminalTurn.system].filter(Boolean).join('\n\n') : systemPrompt,
         ...(terminalTurn ? { terminalGrant: terminalTurn.grant } : {}),
-        sessionId: conversation?.agentWorkspaceAccess === access ? conversation.agentSessionId || '' : '',
+        // A regenerated answer starts a new agent session from the text history: the old one holds the replaced answer.
+        sessionId: !again && conversation?.agentWorkspaceAccess === access ? conversation.agentSessionId || '' : '',
       }, {
         signal: request.signal,
         onUpdate: value => {
@@ -630,6 +694,7 @@ export function Companion({ visible = true }: { visible?: boolean }) {
       flushText()
       if (requestActive()) {
         const message = error instanceof Error ? error.message : String(error)
+        failed = true
         setContinuousPaused(true)
         if (answerAdded) setMessages(items => items.map(item => item.id === answer.id ? { ...item, error: message } : item))
         else showError(message)
@@ -637,8 +702,19 @@ export function Companion({ visible = true }: { visible?: boolean }) {
     } finally {
       flushText()
       if (mounted.current && controller.current === request) {
-        if (!output) setMessages(current => current.filter(message => message.id !== answer.id || message.error || message.tools?.length))
+        // Stop (or Esc) keeps the answer, marked as stopped, even before its first word: the question keeps a visible
+        // outcome and can be regenerated. Other replies that ended without text, an error or tools are dropped.
+        if (request.signal.aborted && answerAdded) setMessages(current => current.map(message => message.id === answer.id ? { ...message, status: 'stopped' } : message))
+        else if (!output) setMessages(current => current.filter(message => message.id !== answer.id || message.error || message.tools?.length))
         setBusy(false); setModelVerifying(false)
+        // Finished while another view or page was shown: mark the Chat tab and the sidebar, and notify
+        // when the window is in the background (the main process skips the notification while it is focused).
+        const unseen = unseenReply({ chatShown: chatViewRef.current, aborted: request.signal.aborted, answered: answerAdded, failed })
+        if (unseen) {
+          setChatUnseen(unseen)
+          void window.electronAPI.supervisor?.notify(liveSettings.current.name || copy.title, t('companion.page.background.' + unseen))
+            .catch(error => console.error('[Companion] Background reply notification:', error))
+        }
       }
       if (controller.current === request) { busyRef.current = false; controller.current = null }
     }
@@ -771,12 +847,66 @@ export function Companion({ visible = true }: { visible?: boolean }) {
   const replyPhase = busy && workspaceAgent.running ? workspaceAgent.snapshot?.phase : undefined
   // A terminal send waiting for the user is the usual reason a turn stands still; say so instead of "waiting for a reply".
   const pendingApproval = brain.approvals.find(request => request.conversationId === conversation?.conversationId)
+  const pendingPermission = workspaceAgent.running && !!workspaceAgent.snapshot?.permissions.length
+  const chatActivity = assistantActivity({ busy, waiting: !!pendingApproval || pendingPermission, unseen: chatUnseen })
+  // The Chat tab marks a reply only while another view is shown; in the chat the reply itself shows its progress.
+  const chatTabActivity: ActivityState = chatView ? 'idle' : chatActivity
+  const setSidebarActivity = useAssistantActivity(state => state.setState)
+  useEffect(() => { setSidebarActivity(chatActivity) }, [chatActivity, setSidebarActivity])
+  useEffect(() => () => setSidebarActivity('idle'), [setSidebarActivity])
+  // Shown above the composer, and above Work or Terminal while the reply runs in the background.
+  const approvalCards = <>
+    {pendingPermission && <WorkspaceAgentStatus snapshot={{ ...workspaceAgent.snapshot!, tools: [] }} onReply={workspaceAgent.reply} />}
+    {brain.approvals.filter(request => request.conversationId === conversation?.conversationId).map(request => <TerminalApprovalCard key={request.id} request={request} onDecide={decision => brain.approve(request.id, decision)} />)}
+  </>
   const waitingText = pendingApproval ? t('terminalBrain.approval.waiting', { ref: pendingApproval.terminal.ref })
     : modelVerifying ? t('companion.page.verifyingModel')
     : replyPhase === 'thinking' ? t('companion.page.thinking')
     : replyPhase === 'tool' ? t('companion.page.runningTools')
     : replyPhase === 'responding' ? t('companion.page.generating') : copy.waiting
   const locked = busy || voice.recording || voice.transcribing || connecting || savingControl || historyBusy || !conversation
+  /** Regenerate on the last answer: its question is answered again with the model selected now. */
+  const regenerate = () => {
+    if (locked) return
+    if (messages[messages.length - 1]?.role !== 'assistant') return
+    let question: CompanionMessage | undefined
+    for (let index = messages.length - 2; index >= 0 && !question; index--) if (messages[index].role === 'user') question = messages[index]
+    if (!question) return
+    setNotice('')
+    void send(undefined, undefined, undefined, { question })
+  }
+  /** Edit on a question: it goes back into the composer, and it and the messages after it leave the chat. */
+  const editMessage = async (id: string) => {
+    if (locked || busyRef.current || switching.current) return
+    const index = messages.findIndex(message => message.id === id)
+    const message = messages[index]
+    if (!message || message.role !== 'user') return
+    const later = messages.length - index - 1
+    // Its own answer is expected to go; later turns and an unsent draft are worth a question first.
+    const removes = later > 1, replaces = !!input.trim() || attachments.length > 0
+    const warning = removes && replaces ? t('companion.message.editRemovesBoth', { count: later })
+      : removes ? t('companion.message.editRemovesLater', { count: later }) : replaces ? t('companion.message.editReplacesDraft') : ''
+    if (warning && !await confirm(warning)) return
+    if (!mounted.current || busyRef.current || switching.current || !live.current.messages.some(item => item.id === id)) return
+    const { text, files } = splitAttachedFiles(message.content)
+    clearToolRecovery(); workspaceAgent.reset()
+    setContinuous(false); voice.stop()
+    followOutput.current = true; setAwayFromLatest(false)
+    setMessages(current => { const at = current.findIndex(item => item.id === id); return at < 0 ? current : current.slice(0, at) })
+    setInput(text)
+    setAttachments(files.slice(0, MAX_ATTACHMENTS).map(file => ({ ...file, size: new TextEncoder().encode(file.content).length })))
+    // The agent's own session still holds the removed turns: the next message starts a new one from the text history.
+    setConversation(current => current ? { ...current, agentSessionId: '', agentWorkspaceAccess: '' } : current)
+    setError(''); setNotice('')
+    focusComposer()
+  }
+  // Stable for the memoized messages; they call the current handlers.
+  const regenerateRef = useRef(regenerate)
+  regenerateRef.current = regenerate
+  const editRef = useRef(editMessage)
+  editRef.current = editMessage
+  const onRegenerate = useCallback(() => regenerateRef.current(), [])
+  const onEdit = useCallback((id: string) => { void editRef.current(id) }, [])
   const avatarVisible = settings.avatarVisible !== false
   const speechEnabled = settings.speechEnabled !== false
   const prepareWorkTerminal = async (model: string) => {
@@ -789,14 +919,39 @@ export function Companion({ visible = true }: { visible?: boolean }) {
     if (!result.ok) throw new Error(result.error || t('companion.page.verificationFailed'))
   }
   const showView = (view: 'chat' | 'agent' | 'terminal') => {
-    if (view !== 'chat') { clearToolRecovery(); controller.current?.abort(); if (workspaceAgent.running) void workspaceAgent.cancel().catch(error => showError(String(error))) }
-    if (view !== 'chat') { setContinuous(false); voice.stop() }
+    // A running reply continues in the background; its progress shows on the Chat tab. A retry offer is withdrawn.
+    if (view !== 'chat') { clearToolRecovery(); setContinuous(false); voice.stop() }
     setError(''); setNotice('')
     setTerminalOpen(view === 'terminal')
     if (view !== 'terminal') setMode(view)
     saveView(view)
   }
   const openFolders = () => { setContinuous(false); voice.stop(); setFoldersOpen(true) }
+  /** Adds files after those already attached (at most MAX_ATTACHMENTS); the same file twice is kept once. */
+  const addAttachments = (files: ComposerFile[]) => {
+    const merged = [...live.current.attachments, ...files].filter((file, index, all) => all.findIndex(other => other.name === file.name && other.content === file.content) === index)
+    if (merged.length > MAX_ATTACHMENTS) setNotice(t('companion.page.attachLimit', { count: MAX_ATTACHMENTS }))
+    const next = merged.slice(0, MAX_ATTACHMENTS)
+    live.current = { ...live.current, attachments: next }
+    setAttachments(next)
+  }
+  /** Files from the picker, a drop or the clipboard: UTF-8 text up to 512 KiB each. Others are named in one notice. */
+  const attachFiles = async (files: File[]) => {
+    const accepted: ComposerFile[] = [], refused: string[] = []
+    for (const file of files) {
+      const name = file.name || t('companion.page.pastedFile')
+      if (file.type.startsWith('image/')) { refused.push(t('companion.page.attachImage', { name })); continue }
+      if (file.size > ATTACHMENT_BYTES) { refused.push(t('companion.page.attachTooLarge', { name })); continue }
+      try {
+        const content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(await file.arrayBuffer())
+        if (content.includes('\0')) throw new Error('binary')
+        accepted.push({ name, content, size: file.size })
+      } catch { refused.push(t('companion.page.attachNotText', { name })) }
+    }
+    if (!mounted.current) return
+    if (accepted.length) addAttachments(accepted)
+    if (refused.length) setNotice(refused.join(' '))
+  }
   const chooseChatWorkspace = (selection: ChatWorkspaceSelection) => {
     if (busyRef.current || switching.current) return
     if (recoveryRef.current) { clearToolRecovery(); setNotice(t('companion.page.workspaceChanged')) }
@@ -883,14 +1038,34 @@ export function Companion({ visible = true }: { visible?: boolean }) {
     </div>
   </>
 
-  const drop = useFolderDrop(!!snapshot && (!chatView || foldersOpen) && !dropped && !settingsOpen && !groupsOpen && !openCodeOpen, paths => {
+  // Alt+1–3 switch views (also from a terminal); Ctrl+N, Ctrl+H and Esc act on the chat. See the shortcut list (Ctrl+/).
+  const tabsDisabled = voice.transcribing || historyBusy || !conversation
+  useShortcuts(visible, [
+    { keys: 'Alt+1', inTerminal: true, run: () => { if (!tabsDisabled) showView('chat') } },
+    { keys: 'Alt+2', inTerminal: true, run: () => { if (!tabsDisabled) showView('agent') } },
+    { keys: 'Alt+3', inTerminal: true, run: () => { if (!tabsDisabled) showView('terminal') } },
+    { keys: 'Mod+N', when: () => chatView, run: () => { if (!locked) void switchConversation(undefined, true) } },
+    { keys: 'Mod+H', when: () => chatView, run: () => { if (!locked) void openHistory() } },
+    // Not from another field: Esc there belongs to that field (it cancels the Daily Todo task editor).
+    { keys: 'Escape', when: event => chatView && (busy || voice.speaking || voice.transcribing) && !popoverOpen() && !inOtherField(event.target, composer.current), run: () => stop() },
+  ])
+  // The model menu's groups, shared by the menu's "Recent" group and the model search beside it.
+  const modelMenuDisabled = workView ? !snapshot || !work.ready : locked || !snapshot
+  const modelGroups: ModelGroup[] = [
+    { label: copy.proxyModels, options: models.filter(model => !isKiloFreeModel(model) && !configuredFree.includes(model)).map(model => ({ value: model, label: model })) },
+    { label: copy.freeModels, options: [...configuredFree.map(model => ({ value: model, label: (modelNames[model] || model) + ' · Free' })), ...freeCatalogue.models.map(model => ({ value: model.id, label: model.name + ' · Free' }))] },
+    { label: t('freeModels.kilo'), options: models.filter(isKiloFreeModel).map(model => ({ value: model, label: modelNames[model] || model })) },
+  ]
+  const recentModels = recentOptions(recentModelIds, modelGroups)
+  // Folders open the folder dialog everywhere; files dropped on the chat become attachments.
+  const drop = useFolderDrop(!!snapshot && !dropped && !settingsOpen && !groupsOpen && !openCodeOpen && !historyOpen && !browserId, paths => {
     setContinuous(false); voice.stop()
     setDropped({ paths, target: terminalOpen && !foldersOpen ? 'terminal' : 'workspace' })
     setFoldersOpen(false)
-  }, showError)
+  }, showError, chatView && !foldersOpen ? files => { void attachFiles(files) } : undefined)
 
   return <div {...drop.handlers} ref={page} className={'companion-page' + (!chatView ? ' is-work' : '') + (!chatView && compactHeader ? ' is-header-collapsed' : '') + (focusMode.active ? ' is-focus-mode' : '')} data-companion-ready={!!snapshot && !!conversation && !historyBusy}>
-    {drop.dragging && <div className="folder-drop-overlay" role="status"><Folder size={30} /><span>{t('companion.page.dropOverlay')}</span></div>}
+    {drop.dragging && <div className="folder-drop-overlay" role="status"><Folder size={30} /><span>{t(chatView && !foldersOpen ? 'companion.page.dropOverlayChat' : 'companion.page.dropOverlay')}</span></div>}
     <PageHeader icon={Sparkles} title={copy.title} description={copy.subtitle} actions={<><button type="button" role="switch" aria-checked={speechEnabled} aria-label={t('companion.page.readRepliesAloud')} className="companion-speech-switch" disabled={savingControl || !snapshot} onClick={() => { void toggleSpeech() }}>{speechEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}{speechEnabled ? t('companion.page.readAloudOn') : t('companion.page.readAloudOff')}</button>
       {chatView && <Button variant="outline" size="sm" disabled={locked || !snapshot} onClick={() => { void control(() => api.saveSettings({ ...settings, avatarVisible: !avatarVisible })) }}>{avatarVisible ? <EyeOff className="mr-2 h-3.5 w-3.5" /> : <Eye className="mr-2 h-3.5 w-3.5" />}{avatarVisible ? t('companion.page.hideAvatar') : t('companion.page.showAvatar')}</Button>}
       <Button variant="outline" size="sm" disabled={locked || !snapshot} onClick={() => { setContinuous(false); voice.stop(); setSettingsOpen(true) }}><Settings2 className="mr-2 h-3.5 w-3.5" />{copy.settings}</Button></>} />
@@ -904,7 +1079,7 @@ export function Companion({ visible = true }: { visible?: boolean }) {
         <div className="companion-stage-header"><span className="companion-eyebrow" aria-hidden="true"><span className="companion-online" /></span><button className="companion-icon-button" title={copy.avatar + ' · ' + copy.avatarHint} aria-label={copy.avatar} disabled={locked || !snapshot} onClick={() => { void control(() => settings.avatarMode === '3d' ? api.pickAvatarModel() : api.pickAvatar()) }}><Sparkles size={16} /></button><button className="companion-icon-button" aria-label={t('companion.page.resetAvatar')} title={t('companion.page.resetAvatar')} disabled={locked || !snapshot} onClick={async () => { if (await confirm(t('companion.page.resetAvatarConfirm'))) void control(() => settings.avatarMode === '3d' ? api.resetAvatarModel() : api.resetAvatar()) }}><RefreshCw size={16} /></button></div>
         <Avatar state={state} image={snapshot?.avatarUrl || ''} name={settings.name} level={voice.level} avatarMode={settings.avatarMode} modelUrl={snapshot?.avatarModelUrl || ''} />
         <h2 className="companion-name flex max-w-full items-center justify-center gap-2"><span className="min-w-0 break-words">{settings.name}</span><button type="button" className="companion-icon-button shrink-0" aria-label={t('companion.page.editName')} title={copy.name} disabled={locked || !snapshot} onClick={() => { setContinuous(false); voice.stop(); setSettingsOpen(true) }}><Pencil size={14} /></button></h2>
-        <div className={'companion-status ' + (state !== 'idle' ? 'companion-active' : '')}><div className="companion-voice-bars"><span /><span /><span /></div>{snapshot ? copy[state] : copy.loading}</div>
+        <div className={'companion-status ' + (state !== 'idle' ? 'companion-active' : '')}><div className="companion-voice-bars"><span /><span /><span /></div>{snapshot ? voice.preparing ? copy.preparingRecognition : copy[state] : copy.loading}</div>
         <details className="companion-stage-options" open={stageOptionsOpen} onToggle={event => saveStageOptions(event.currentTarget.open)}>
           <summary>{t('companion.page.avatarAndReading')}</summary>
         <div className="mt-2 flex flex-wrap items-center justify-center gap-2"><select aria-label={t('companion.page.avatarMode')} className="companion-select" value={settings.avatarMode} disabled={locked} onChange={event => { void control(() => api.saveSettings({ ...settings, avatarMode: event.target.value as Settings['avatarMode'] })) }}><option value="2d">2D</option><option value="3d">3D</option></select>
@@ -914,21 +1089,23 @@ export function Companion({ visible = true }: { visible?: boolean }) {
         <div className="mt-5 w-full">{voiceControls}</div>
         </details>
       </section>}
-      {dailyTodo.visible && <DailyTodoNote key={chatWorkspace.workspaceId || 'personal'} model={dailyTodo} />}
+      {dailyTodo.visible && <DailyTodoNote key={chatWorkspace.workspaceId || 'personal'} model={dailyTodo} home={snapshot?.home} />}
       </aside>}
       <section className="companion-chat">
-        <div className="companion-chat-header"><div className="companion-tabs" role="tablist" aria-label={copy.title} onKeyDown={event => { if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return; const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]; const index = buttons.indexOf(document.activeElement as HTMLButtonElement); const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length; event.preventDefault(); buttons[next]?.focus(); buttons[next]?.click() }}>{(['chat', 'agent'] as const).map(item => <button role="tab" aria-selected={!terminalOpen && mode === item} key={item} disabled={busy || voice.transcribing || historyBusy || !conversation} {...(item === 'agent' ? activityDescription(workActivity) : {})} title={copy[item]} onClick={() => showView(item)}>{item === 'chat' ? <Bot size={14} /> : <Briefcase size={14} />}<span className="companion-tab-label">{copy[item]}</span>{item === 'agent' && <ActivityMark state={workActivity} announce={false} />}</button>)}<button role="tab" aria-selected={terminalOpen} disabled={busy || voice.transcribing || historyBusy || !conversation} {...activityDescription(terminalActivity)} title={t('companion.page.terminal')} onClick={() => showView('terminal')}><Terminal size={14} /><span className="companion-tab-label">{t('companion.page.terminal')}</span><ActivityMark state={terminalActivity} announce={false} /></button></div>
-          <div className="companion-session-controls flex min-w-0 flex-wrap items-center gap-1"><select className="companion-select companion-model-select" aria-label={copy.model} title={workView && work.active ? t('companion.page.sessionModel') : undefined} value={shownModel} disabled={workView ? !snapshot || !work.ready : locked || !snapshot} onChange={event => chooseModel(event.target.value)}><option value="" disabled>{copy.model}</option>
+        <div className="companion-chat-header"><div className="companion-tabs" role="tablist" aria-label={copy.title} onKeyDown={event => { if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return; const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]; const index = buttons.indexOf(document.activeElement as HTMLButtonElement); const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length; event.preventDefault(); buttons[next]?.focus(); buttons[next]?.click() }}>{(['chat', 'agent'] as const).map(item => <button role="tab" aria-selected={!terminalOpen && mode === item} key={item} disabled={voice.transcribing || historyBusy || !conversation} {...activityDescription(item === 'agent' ? workActivity : chatTabActivity)} title={copy[item] + ' (' + shortcutLabel(item === 'chat' ? 'Alt+1' : 'Alt+2') + ')'} onClick={() => showView(item)}>{item === 'chat' ? <Bot size={14} /> : <Briefcase size={14} />}<span className="companion-tab-label">{copy[item]}</span><ActivityMark state={item === 'agent' ? workActivity : chatTabActivity} announce={false} /></button>)}<button role="tab" aria-selected={terminalOpen} disabled={voice.transcribing || historyBusy || !conversation} {...activityDescription(terminalActivity)} title={t('companion.page.terminal') + ' (' + shortcutLabel('Alt+3') + ')'} onClick={() => showView('terminal')}><Terminal size={14} /><span className="companion-tab-label">{t('companion.page.terminal')}</span><ActivityMark state={terminalActivity} announce={false} /></button></div>
+          <div className="companion-session-controls flex min-w-0 flex-wrap items-center gap-1"><select className="companion-select companion-model-select" aria-label={copy.model} title={workView && work.active ? t('companion.page.sessionModel') : undefined} value={shownModel} disabled={modelMenuDisabled} onChange={event => { recordRecentModel(event.target.value); chooseModel(event.target.value) }}><option value="" disabled>{copy.model}</option>
             {shownModel && !models.includes(shownModel) && !freeCatalogue.models.some(item => item.id === shownModel) && <option value={shownModel}>{shownModel}</option>}
+            {!!recentModels.length && <optgroup label={t('modelSearch.recent')}>{recentModels.map(option => <option key={'recent:' + option.value} value={option.value}>{option.label}</option>)}</optgroup>}
             <optgroup label={copy.proxyModels}>{models.filter(model => !isKiloFreeModel(model) && !configuredFree.includes(model)).map(model => <option key={model} value={model}>{model}</option>)}</optgroup>
             <optgroup label={copy.freeModels}>{configuredFree.map(model => <option key={model} value={model}>{modelNames[model] || model} · Free</option>)}{freeCatalogue.models.map(model => <option key={model.id} value={model.id}>{model.name} · Free</option>)}</optgroup>
             {!!models.some(isKiloFreeModel) && <optgroup label={t('freeModels.kilo')}>{models.filter(isKiloFreeModel).map(model => <option key={model} value={model}>{modelNames[model] || model}</option>)}</optgroup>}
           </select>
+          <ModelSearch groups={modelGroups} value={shownModel} onChange={chooseModel} disabled={modelMenuDisabled} />
           <ModelCheckBadge state={modelCheck} onRecheck={modelCheck.recheck} className="shrink-0 whitespace-nowrap" />
-          <button className="companion-icon-button" aria-label="OpenCode" title="OpenCode" onClick={() => { setContinuous(false); voice.stop(); setOpenCodeOpen(true) }}><Settings2 size={15} /></button>
+          <button className="companion-icon-button" aria-label="OpenCode" title={t('companion.page.openCodeTitle')} onClick={() => { setContinuous(false); voice.stop(); setOpenCodeOpen(true) }}><CodeXml size={15} /></button>
             <button className="companion-icon-button" title={copy.refresh} aria-label={copy.refresh} disabled={locked || !snapshot} onClick={() => void refreshModels()}><RefreshCw size={14} className={connecting ? 'animate-spin' : ''} /></button>
-            {chatView && <><button className="companion-icon-button" title={copy.history} aria-label={copy.history} disabled={locked} onClick={() => { void openHistory() }}><History size={16} /></button>
-            <button className="companion-icon-button" title={copy.newChat} aria-label={copy.newChat} disabled={locked} onClick={() => { void switchConversation(undefined, true) }}><Plus size={17} /></button></>}
+            {chatView && <><button className="companion-icon-button" title={copy.history + ' (' + shortcutLabel('Mod+H') + ')'} aria-label={copy.history} aria-keyshortcuts="Control+H" disabled={locked} onClick={() => { void openHistory() }}><History size={16} /></button>
+            <button className="companion-icon-button" title={copy.newChat + ' (' + shortcutLabel('Mod+N') + ')'} aria-label={copy.newChat} aria-keyshortcuts="Control+N" disabled={locked} onClick={() => { void switchConversation(undefined, true) }}><Plus size={17} /></button></>}
             {/* In Chat the workspace chip of the context row manages folders; the header keeps no second entry. */}
             {!chatView && <Button variant="outline" size="sm" className="companion-folder-button" aria-label={copy.folderAccess} title={activeInfo ? activeInfo.paths.join('\n') : copy.folderAccessHint} disabled={!snapshot} onClick={openFolders}><FolderCog size={15} className="mr-1.5 shrink-0" /><span className="truncate">{workView ? folderSummary : String(snapshot?.workspaces.length || 0)}</span></Button>}
           </div>
@@ -942,6 +1119,7 @@ export function Companion({ visible = true }: { visible?: boolean }) {
                   ? t('companion.page.freeChatHint')
                   : copy.freeReadOnly
                 : undefined} />
+            {chatView && <button type="button" className="companion-icon-button" aria-pressed={dailyTodo.visible} aria-label={dailyTodo.visible ? t('dailyTodo.hide') : t('dailyTodo.show')} title={dailyTodo.visible ? t('dailyTodo.hide') : t('dailyTodo.show')} disabled={!snapshot} onClick={() => dailyTodo.visible ? dailyTodo.hide() : dailyTodo.show()}><ListTodo size={16} aria-hidden="true" /></button>}
             {terminalOpen && <div ref={setTerminalToolsSlot} className="companion-terminal-tools" />}
             {(workView || terminalOpen) && <button ref={focusMode.button} type="button" className="companion-icon-button companion-focus-toggle" aria-pressed={focusMode.active}
               aria-label={focusMode.active ? t('companion.page.focus.exitLabel') : t('companion.page.focus.enterLabel')}
@@ -961,6 +1139,11 @@ export function Companion({ visible = true }: { visible?: boolean }) {
         {historyError && <div className="companion-error" role="alert"><AlertCircle size={15} className="mt-0.5 shrink-0" /><span className="flex-1">{copy.historyLoadFailed} <ErrorText error={historyError} /></span><Button size="sm" variant="outline" disabled={historyBusy || busy} onClick={() => { void initialize() }}>{historyBusy ? <LoaderCircle size={13} className="mr-1 animate-spin" /> : null}{copy.retry}</Button></div>}
         {workView && notice && <p className="companion-notice" role="status">{notice}</p>}
         {(workView || terminalOpen) && !browserId && !historyOpen && error && <div className="companion-error" role="alert"><AlertCircle size={15} className="mt-0.5 shrink-0" /><span className="flex-1"><ErrorText error={error} /></span><button aria-label={copy.cancel} onClick={() => setError('')}><X size={13} /></button></div>}
+        {/* A chat reply running in the background that needs the user is answered here, without going back to the chat. */}
+        {!chatView && chatActivity === 'waiting' && <section className="companion-background-approvals" aria-label={t('companion.page.background.waiting')}>
+          <p className="companion-background-approvals-title"><ActivityMark state="waiting" announce={false} />{t('companion.page.background.waiting')}</p>
+          {approvalCards}
+        </section>}
         {snapshot && <WorkSessions onActivity={setWorkActivity} work={work} snapshot={snapshot} copy={copy} models={[...models, ...freeCatalogue.models.map(item => item.id)]} visible={visible && workView} screenReaderMode={!!snapshot.accessibilitySupportEnabled} prepare={prepareWorkTerminal}
           loadHistory={async id => (await companionHistory.get(id))?.messages.filter(message => (message.role === 'user' || message.role === 'assistant') && message.content.trim()).map(({ role, content }) => ({ role: role as 'user' | 'assistant', content }))}
           onFolders={openFolders} onAddFolder={() => { void control(() => api.addWorkspace()) }} onError={showError} />}
@@ -976,11 +1159,8 @@ export function Companion({ visible = true }: { visible?: boolean }) {
             {/* The shared terminals stay next to their access button and scroll sideways rather than taking another line. */}
             <div className="companion-terminal-group">{terminalAccess.enabled && <TerminalStatusStrip terminals={brain.shared} watch={terminalAccess.watch} onWatch={toggleWatch} onMention={terminal => setInput(current => (current && !current.endsWith(' ') ? current + ' ' : current) + '@' + terminal.ref + ' ')} />}
             <ChatTerminalAccess access={terminalAccess} terminals={brain.terminals} disabled={locked || voice.speaking || !brain.available} onChange={chooseTerminalAccess} /></div>
-          </div><div ref={messageList} className="companion-messages" aria-busy={busy} onScroll={event => { const list = event.currentTarget; followOutput.current = list.scrollHeight - list.scrollTop - list.clientHeight < 80 }}>
-          {messages.length === 0 && <div className="companion-empty"><Sparkles className="mb-2 text-[var(--companion-accent)]" size={24} /><h2>{copy.greeting}</h2><div className="mt-3 grid w-full gap-2">{[copy.suggestion1, copy.suggestion2, copy.suggestion3].map(text => <button key={text} className="companion-suggestion" onClick={() => setInput(text)}>{text}<ArrowUpRight className="ml-auto shrink-0" size={14} /></button>)}</div>
-            {models.length === 0 && <Button variant="outline" size="sm" disabled={connecting || !snapshot} onClick={() => void refreshModels()}>{connecting ? <LoaderCircle size={14} className="mr-2 animate-spin" /> : null}{copy.connect}</Button>}
-          </div>}
-          {messages.map((message, index) => {
+          </div><div ref={attachMessageList} className="companion-messages" aria-busy={busy} onScroll={event => followMessageList(event.currentTarget)}>
+          <div className="companion-message-stack">{messages.map((message, index) => {
             const last = index === messages.length - 1
             const placeholder = message.content || message.error ? undefined
               : message.tools?.length && (!busy || !last) ? t('companion.page.noText')
@@ -1003,24 +1183,31 @@ export function Companion({ visible = true }: { visible?: boolean }) {
               </>}
             </div> : undefined
             return <CompanionMessageItem key={message.id} message={message} name={settings.name} copy={copy} locale={i18n.language} retrySource={retrySource} placeholder={placeholder}
-              speakDisabled={busy || voice.recording || !speechEnabled} onSpeak={speakMessage} onReply={workspaceAgent.reply} footer={footer} />
-          })}
+              speakDisabled={busy || voice.recording || !speechEnabled} onSpeak={speakMessage} onReply={workspaceAgent.reply} footer={footer}
+              canRegenerate={last && message.role === 'assistant' && !busy && messages.some(item => item.role === 'user')} canEdit={message.role === 'user' && !busy}
+              actionsDisabled={locked} onRegenerate={onRegenerate} onEdit={onEdit} />
+          })}</div>
+          {messages.length === 0 && <div className="companion-empty"><Sparkles className="mb-2 text-[var(--companion-accent)]" size={24} /><h2>{copy.greeting}</h2><div className="mt-3 grid w-full gap-2">{[copy.suggestion1, copy.suggestion2, copy.suggestion3].map(text => <button key={text} className="companion-suggestion" onClick={() => { setInput(text); focusComposer() }}>{text}<ArrowUpRight className="ml-auto shrink-0" size={14} /></button>)}</div>
+            {models.length === 0 && <div className="mt-3 flex flex-wrap items-center justify-center gap-3"><Button variant="outline" size="sm" disabled={connecting || !snapshot} onClick={() => void refreshModels()}>{connecting ? <LoaderCircle size={14} className="mr-2 animate-spin" /> : null}{copy.connect}</Button><JumpLink to="/connections/providers" className="text-sm">{t('chat.addModels')}</JumpLink></div>}
+          </div>}
+          {/* Sticks to the bottom edge of the list while the reader is away from the newest message. */}
+          {awayFromLatest && messages.length > 0 && <div className="companion-jump-latest"><button type="button" onClick={jumpToLatest}><ArrowDown size={14} aria-hidden="true" />{t('companion.message.jumpToLatest')}</button></div>}
         </div>
         {notice && <div className="companion-notice" role="status"><span>{notice}</span><button aria-label={copy.cancel} onClick={() => setNotice('')}><X size={13} /></button></div>}
         {!browserId && !historyOpen && error && <div className="companion-error" role="alert"><AlertCircle size={15} className="mt-0.5 shrink-0" /><span className="flex-1"><ErrorText error={error} /></span><button aria-label={copy.cancel} onClick={() => setError('')}><X size={13} /></button></div>}
         <div className="companion-composer">
-          {workspaceAgent.running && !!workspaceAgent.snapshot?.permissions.length && <WorkspaceAgentStatus snapshot={{ ...workspaceAgent.snapshot, tools: [] }} onReply={workspaceAgent.reply} />}
-          {brain.approvals.filter(request => request.conversationId === conversation?.conversationId).map(request => <TerminalApprovalCard key={request.id} request={request} onDecide={decision => brain.approve(request.id, decision)} />)}
+          {approvalCards}
           {terminalAccess.enabled && /(?:^|\s)@$/.test(input) && !!brain.shared.length && <div className="terminal-brain-strip mb-2" role="listbox" aria-label={t('terminalBrain.terminals')}>
             {brain.shared.map(terminal => <button key={terminal.id} type="button" role="option" aria-selected="false" className="terminal-brain-chip px-2 py-0.5" onClick={() => setInput(current => current.replace(/@$/, '@' + terminal.ref + ' '))}>
               <span className="font-mono">{terminal.ref}</span>&nbsp;<span className="truncate">{terminal.name}</span></button>)}
           </div>}
-          {attachment && <div className="mb-2 flex items-center gap-2 text-xs text-[var(--companion-accent)]"><FileText size={12} />{attachment.name}<button aria-label={copy.removeAttachment} onClick={() => setAttachment(null)}><X size={12} /></button></div>}
-          <textarea aria-label={copy.placeholder} placeholder={copy.placeholder} rows={2} value={voice.partial ? joinSpeech(input, voice.partial) : input} readOnly={!!voice.partial} data-live-partial={voice.partial ? 'true' : undefined} disabled={historyBusy} onChange={event => setInput(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); void send() } }} />
+          {!!attachments.length && <div className="companion-attachments">{attachments.map((file, index) => <span key={file.name + ':' + index} className="companion-attachment" title={file.name + ' · ' + formatBytes(file.size)}><FileText size={12} aria-hidden="true" /><span className="truncate">{file.name}</span><button type="button" aria-label={t('companion.page.removeAttachmentNamed', { name: file.name })} onClick={() => setAttachments(current => current.filter((_, position) => position !== index))}><X size={12} /></button></span>)}</div>}
+          <textarea ref={composer} aria-label={copy.placeholder} placeholder={copy.placeholder} rows={2} value={voice.partial ? joinSpeech(input, voice.partial) : input} readOnly={!!voice.partial} data-live-partial={voice.partial ? 'true' : undefined} disabled={historyBusy} onChange={event => setInput(event.target.value)} onPaste={event => { const pasted = Array.from(event.clipboardData.files); /* Text copied with a picture of itself (spreadsheet cells, slides) pastes as text. */ if (!pasted.length || event.clipboardData.getData('text/plain')) return; event.preventDefault(); void attachFiles(pasted) }} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); void send() } }} />
           <div className="companion-composer-footer"><span className="companion-composer-note" /><div className="flex gap-2">
-            <button className="companion-icon-button" aria-label={t('companion.page.attachFile')} title={t('companion.page.attachFile')} disabled={!snapshot || historyBusy} onClick={openFolders}><FileText size={17} /></button>
+            <input ref={filePicker} type="file" multiple hidden tabIndex={-1} aria-hidden="true" onChange={event => { const picked = Array.from(event.currentTarget.files || []); event.currentTarget.value = ''; if (picked.length) void attachFiles(picked) }} />
+            <button className="companion-icon-button" aria-label={t('companion.page.attachFile')} title={t('companion.page.attachFileTitle')} disabled={!snapshot || historyBusy || attachments.length >= MAX_ATTACHMENTS} onClick={() => filePicker.current?.click()}><Paperclip size={17} /></button>
             <button className={'companion-icon-button ' + (voice.recording ? '!text-danger' : '')} aria-label={voice.recording ? copy.finishRecord : copy.record} title={voice.recording ? copy.finishRecord : copy.recordHint} disabled={busy || voice.transcribing || !snapshot} onClick={() => { setError(''); setContinuousPaused(false); if (voice.recording) voice.finishRecording(); else void voice.startRecording() }}>{voice.transcribing ? <LoaderCircle size={17} className="animate-spin" /> : <Mic size={17} />}</button>
-            {busy || voice.speaking || voice.transcribing ? <Button size="sm" variant="outline" onClick={() => stop()}><Square size={13} className="mr-1" />{copy.stop}</Button> : <Button size="sm" disabled={!input.trim() || voice.recording || !snapshot} onClick={() => void send()}><Send size={13} className="mr-1" />{copy.send}</Button>}
+            {busy || voice.speaking || voice.transcribing ? <Button size="sm" variant="outline" onClick={() => stop()}><Square size={13} className="mr-1" />{copy.stop}</Button> : <Button size="sm" disabled={(!input.trim() && !attachments.length) || voice.recording || !snapshot} onClick={() => { void send(); focusComposer() }}><Send size={13} className="mr-1" />{copy.send}</Button>}
           </div></div>
         </div>
         </>}
@@ -1045,7 +1232,7 @@ export function Companion({ visible = true }: { visible?: boolean }) {
       setFileBusy(true)
       try {
         const content = await api.readFile(browserId, file.relativePath)
-        setAttachment({ name: file.name, content, size: new TextEncoder().encode(content).length }); setBrowserId(''); showView('chat')
+        addAttachments([{ name: file.name, content, size: new TextEncoder().encode(content).length }]); setBrowserId(''); showView('chat')
       } catch (error) { showError(String(error)); setBrowserId('') } finally { setFileBusy(false) }
     }}>{file.directory ? <Folder size={14} /> : <FileText size={14} />}<span className="flex-1 break-all">{file.name}</span>{!file.directory && <span className="text-[var(--text-muted)]">{copy.attach}</span>}</button>) : <p className="p-3 text-xs">{copy.noFiles}</p>}</div></DialogContent></Dialog>
   </div>

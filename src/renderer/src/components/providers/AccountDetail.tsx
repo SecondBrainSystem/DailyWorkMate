@@ -25,10 +25,15 @@ import {
   Trash2,
   ArrowLeft,
   TrendingUp,
-  Coins
+  Coins,
+  FileText,
+  Snowflake,
 } from 'lucide-react'
 import type { Account, AccountStatus, Provider } from '@/types/electron'
 import { cn } from '@/lib/utils'
+import { useGuardedNavigate } from '@/components/layout/navigationGuard'
+import { accountRests, useAccountHealthPolling, useAccountHealthStore } from '@/stores/accountHealthStore'
+import { ClearCooldownButton, CooldownBadge, useNow } from './CooldownBadge'
 
 interface AccountDetailProps {
   account: Account
@@ -86,6 +91,12 @@ export function AccountDetail({
   } | null>(null)
   const [isLoadingCredits, setIsLoadingCredits] = useState(false)
   const [trendData, setTrendData] = useState<{ date: string; total: number; info: number; warn: number; error: number }[]>([])
+  const navigate = useGuardedNavigate()
+  useAccountHealthPolling()
+  const now = useNow()
+  const rests = accountRests(useAccountHealthStore(state => state.rests), account.id, now)
+  // Account only: a request this account failed may have been answered by another provider's account.
+  const requestsLink = `/monitor/requests?${new URLSearchParams({ account: account.id }).toString()}`
 
   useEffect(() => {
     const fetchTrendData = async () => {
@@ -227,6 +238,10 @@ export function AccountDetail({
           }
           actions={
             <>
+              <Button variant="outline" size="sm" onClick={() => navigate(requestsLink)} data-account-requests={account.id}>
+                <FileText className="mr-2 h-4 w-4" />
+                {t('providers.health.viewRequests')}
+              </Button>
               <Button
                 variant="outline"
                 size="sm"
@@ -261,6 +276,24 @@ export function AccountDetail({
             <p className="text-sm font-medium text-danger">{t('common.error')}</p>
             <p className="mt-1 break-words text-sm text-muted-foreground">{account.errorMessage}</p>
           </div>
+        </div>
+      )}
+
+      {rests.length > 0 && (
+        <div role="status" data-account-cooldowns={rests.length} className="space-y-3 rounded-xl border border-warning/30 bg-warning/5 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="flex items-center gap-2 text-sm font-medium text-warning"><Snowflake className="h-4 w-4" />{t('providers.health.title')}</p>
+            <ClearCooldownButton accountId={account.id} />
+          </div>
+          <ul className="space-y-2">
+            {rests.map(rest => (
+              <li key={`${rest.model || ''}:${rest.hard}`} className="space-y-1">
+                <CooldownBadge rest={rest} />
+                {rest.message && <p className="break-words text-xs text-muted-foreground">{rest.message}</p>}
+              </li>
+            ))}
+          </ul>
+          <p className="text-xs text-muted-foreground">{t('providers.health.detailHint')}</p>
         </div>
       )}
 

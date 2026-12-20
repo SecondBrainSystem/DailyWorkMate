@@ -33,8 +33,9 @@ const testOne = async (id, model, operation) => {
   updated(id,{ollamaModels:{...node.ollamaModels,[model]:metadata}})
   return metadata
 }
+const configListeners = new Set()
 let config = {
-  proxyHost: '127.0.0.1', proxyPort: 11434, apiKeys: [], enableApiKey: false,
+  proxyHost: '127.0.0.1', proxyPort: 11434, additionalProxyListeners: [], retryCount: 3, requestTimeout: 60000, apiKeys: [], enableApiKey: false,
   theme: 'light', language: 'en-US', loadBalanceStrategy: 'round-robin',
   modelMappings: { 'disabled-model': { requestModel: 'disabled-model', actualModel: 'disabled-model', preferredProviderId: 'node-a' } },
   ollamaRouting: { forceModel: false, model: 'qwen3:8b', autoSelectUrl: false, providerId: 'node-a' },
@@ -52,10 +53,18 @@ let nodes = [{
 }]
 const updated = (id, updates) => { nodes = nodes.map(node => node.id === id ? {...node,...updates} : node); return nodes.find(node => node.id === id) }
 contextBridge.exposeInMainWorld('electronAPI', {
+  // Like the main process, a saved change is broadcast to every page (the Header and the Ollama page listen).
   config: { get: async () => config, update: async updates => {
     saveCount++; await delay(300); if(failSave) throw new Error('QA save failed')
-    config={...config,...updates};return true
-  }, onConfigChanged: () => () => {} },
+    config={...config,...updates}
+    for (const listener of configListeners) listener(config)
+    return true
+  }, onConfigChanged: listener => { configListeners.add(listener); return () => configListeners.delete(listener) } },
+  // One configured API provider: its model can be forced with scope "any".
+  providers: {
+    getAll: async () => [{ id: 'api-qa', name: 'QA API', type: 'custom', upstreamKind: 'api', enabled: true, supportedModels: ['deepseek-chat'] }],
+    getEffectiveModels: async id => id === 'api-qa' ? [{ displayName: 'deepseek-chat', actualModelId: 'deepseek-chat', isCustom: false }] : [],
+  },
   store: { get: async key => key === 'config' ? config : [], set: async () => {} },
   proxy: { getStatus: async () => ({isRunning:true,port:11434,host:'127.0.0.1'}), onStatusChanged: () => () => {} },
   statistics: { get: async () => ({dailyStats:{},accountUsage:{}}) },

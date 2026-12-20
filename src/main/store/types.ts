@@ -13,8 +13,8 @@ import deepseekConfig from '../providers/builtin/deepseek.ts'
 // Shared with the renderer: the canonical definitions live in src/shared/types.ts.
 import type { RoutingGroup } from '../../shared/routingGroups'
 export type { RoutingGroup } from '../../shared/routingGroups'
-import type { AccountStatus, ProviderType, UpstreamKind, OllamaEndpoint, VisionSupport, OllamaModelMetadata, OllamaAuthType, OllamaAuthInput, OllamaRoutingConfig, AuthType, CredentialField } from '../../shared/types'
-export type { AccountStatus, ProviderType, UpstreamKind, OllamaEndpoint, VisionSupport, OllamaModelMetadata, OllamaAuthType, OllamaAuthInput, OllamaRoutingConfig, AuthType, CredentialField } from '../../shared/types'
+import type { AccountStatus, ProviderType, UpstreamKind, OllamaEndpoint, VisionSupport, OllamaModelMetadata, OllamaAuthType, OllamaAuthInput, OllamaRoutingConfig, AuthType, CredentialField, RequestAttempt } from '../../shared/types'
+export type { AccountStatus, ProviderType, UpstreamKind, OllamaEndpoint, VisionSupport, OllamaModelMetadata, OllamaAuthType, OllamaAuthInput, OllamaRoutingConfig, AuthType, CredentialField, RequestAttempt, AccountRest, ForcedModelScope } from '../../shared/types'
 
 /**
  * Built-in Provider Configuration Interface
@@ -367,6 +367,10 @@ export interface LogEntry {
 export interface RequestLogEntry {
   /** Log ID */
   id: string
+  /** Proxy request ID; application log entries of the same request carry it too (absent in older logs). */
+  requestId?: string
+  /** Upstream attempts in order: accounts tried, group members, failures (absent in older logs). */
+  attempts?: RequestAttempt[]
   /** Timestamp */
   timestamp: number
   /** Request status */

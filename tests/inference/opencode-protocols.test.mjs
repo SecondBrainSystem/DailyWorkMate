@@ -2,6 +2,7 @@
 // round trips for all three protocols, and the real public proxy routes in front of them.
 import test, { before, after } from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdir, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -18,18 +19,24 @@ const models = {
 }
 const PROTOCOLS = Object.keys(models)
 const URLS = {
-  'chat-completions': 'https://opencode.ai/inference/v1/chat/completions',
-  responses: 'https://opencode.ai/inference/v1/responses',
-  messages: 'https://opencode.ai/inference/v1/messages',
+  'chat-completions': 'https://opencode.ai/inference/openai/v1/chat/completions',
+  responses: 'https://opencode.ai/inference/openai/v1/responses',
+  messages: 'https://opencode.ai/inference/anthropic/v1/messages?beta=true',
 }
-const wireOptions = { homeDirectory: '/home/qa', platform: 'linux', isGitRepo: () => false }
+const NOW = Date.UTC(2026, 11, 7, 12)
+const wireOptions = { homeDirectory: '/home/qa', platform: 'linux', now: NOW }
 const tool = name => ({ type: 'function', function: { name, description: 'Caller tool', parameters: { type: 'object', properties: { file: { type: 'string' } } } } })
 const request = (protocol, extra) => ({ model: models[protocol].id, messages: [{ role: 'user', content: 'hello' }], ...extra })
-const PLACEHOLDERS = ['bash', 'edit', 'glob', 'grep', 'read']
+/** The official tools added to every shaped body, in wire order. */
+const OFFICIAL = ['edit', 'glob', 'grep', 'patch', 'question', 'read', 'shell', 'skill', 'subagent', 'todowrite', 'webfetch', 'websearch', 'write']
+/** The opaque handle a caller tool travels under. */
+const H = name => 'mcp_' + createHash('sha256').update(name).digest('hex').slice(0, 12)
+// The HTTP route test stubs the global fetch; the OpenCode lane would otherwise send through a real Bun child.
+process.env.DAILYWORKMATE_OPENCODE_TRANSPORT = 'node'
 
 before(async () => {
   await mkdir(path.dirname(output), { recursive: true })
-  await build({ stdin: { contents: ['opencodeTransport', 'opencodeEnvironment'].map(name => `export * from './src/main/inference/${name}.ts'`).join('\n'), resolveDir: process.cwd() },
+  await build({ stdin: { contents: ['opencodeTransport', 'opencodeEnvironment', 'opencodeShape'].map(name => `export * from './src/main/inference/${name}.ts'`).join('\n'), resolveDir: process.cwd() },
     outfile: output, bundle: true, platform: 'node', format: 'esm', packages: 'external' })
   api = await import(pathToFileURL(output))
 })
@@ -136,34 +143,29 @@ async function collect(result) {
 // Wire shape
 // ---------------------------------------------------------------------------
 
-test('each protocol is proxied at its plugin path; Messages authenticates with x-api-key and anthropic-version', () => {
-  const headers = { authorization: 'Bearer local-only' }
-  const session = api.openCodeProxySession(request('responses'), headers)
-  const identity = { 'Content-Type': 'application/json', Accept: 'text/event-stream', 'User-Agent': 'opencode/latest/2.0.26/cli',
-    'x-opencode-client': 'cli', 'x-opencode-project': 'global',
-    'x-opencode-session': session, 'x-opencode-session-id': session, 'x-session-affinity': session, 'x-session-id': session }
+test('each protocol is proxied at its client path with the 2.2.3 identity; Messages adds the client beta flag', () => {
+  const headers = { authorization: 'Bearer local-only', 'anthropic-beta': 'caller-beta', 'anthropic-version': '2023-01-01' }
+  const session = api.openCodeWireSession(request('responses'), headers)
+  assert.equal(api.isOfficialSessionId(session), true)
   for (const protocol of PROTOCOLS) {
     assert.equal(api.supportsOpenCodeProxy(models[protocol]), true)
     const wire = api.buildOpenCodeWire(request(protocol), models[protocol], headers, wireOptions)
     assert.equal(wire.url, URLS[protocol])
     assert.ok(!JSON.stringify(wire).includes('local-only'))
+    assert.ok(!JSON.stringify(wire).includes('caller-beta'))
     assert.equal(typeof wire.transformPacket, 'function'); assert.equal(typeof wire.finalize, 'function')
     assert.equal(typeof wire.responseTransform, protocol === 'chat-completions' ? 'undefined' : 'function')
-    assert.deepEqual(wire.headers, protocol === 'messages'
-      ? { ...identity, 'x-api-key': 'public', 'anthropic-version': '2023-06-01' }
-      : { ...identity, Authorization: 'Bearer public' })
-  }
-  // The caller's Anthropic version and betas reach the Messages upstream, as the plugin sends them; malformed ones are refused.
-  const forwarded = api.buildOpenCodeWire(request('messages'), models.messages, { 'anthropic-version': '2023-01-01', 'anthropic-beta': 'interleaved-thinking-2025-05-14, fine-grained-tool-streaming-2025-05-14' }, wireOptions)
-  assert.equal(forwarded.headers['anthropic-version'], '2023-01-01')
-  assert.equal(forwarded.headers['anthropic-beta'], 'interleaved-thinking-2025-05-14, fine-grained-tool-streaming-2025-05-14')
-  assert.equal(api.buildOpenCodeWire(request('responses'), models.responses, { 'anthropic-beta': 'x' }, wireOptions).headers['anthropic-beta'], undefined)
-  for (const bad of [{ 'anthropic-version': 'latest' }, { 'anthropic-beta': 'a;b' }, { 'anthropic-beta': 'x'.repeat(1025) }, { 'anthropic-version': 5 }]) {
-    assert.throws(() => api.buildOpenCodeWire(request('messages'), models.messages, bad, wireOptions), error => error.status === 400 && /header/.test(error.message))
+    const { b3, traceparent, ...fixed } = wire.headers
+    assert.match(traceparent, /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/)
+    assert.equal(b3.split('-')[0], traceparent.split('-')[1])
+    assert.deepEqual(fixed, { Authorization: 'Bearer public', 'Content-Type': 'application/json', 'User-Agent': 'opencode/latest/2.2.3/cli',
+      ...(protocol === 'messages' ? { 'anthropic-beta': 'interleaved-thinking-2025-05-14' } : {}),
+      'x-opencode-client': 'cli', 'x-opencode-project': api.projectIdFor(session),
+      'x-opencode-session': session, 'x-opencode-session-id': session, 'x-session-affinity': session, 'x-session-id': session })
   }
 })
 
-test('Responses body: system prompt and environment in instructions, Responses-shaped tools and placeholders, bounded output', () => {
+test('Responses body: official prompt before the caller instructions, caller tools as handles, official tools appended, bounded output', () => {
   const input = request('responses', {
     messages: [{ role: 'system', content: 'You are an agent.\n<cwd>/work/repo</cwd>' }, { role: 'user', content: 'hello' },
       { role: 'assistant', content: null, tool_calls: [{ id: 'old', type: 'function', function: { name: 'read_file', arguments: '{"file":"a"}' } }] },
@@ -178,35 +180,36 @@ test('Responses body: system prompt and environment in instructions, Responses-s
   assert.equal(body.tool_choice, 'auto')
   assert.deepEqual(body.reasoning, { effort: 'medium', summary: 'auto' })
   for (const key of ['messages', 'stream_options', 'max_tokens', 'seed', 'reasoning_effort']) assert.equal(body[key], undefined, key)
-  assert.equal(body.instructions, 'You are an agent.\n<cwd>/work/repo</cwd>\n\n' + api.environmentBlock('/work/repo', { platform: 'linux', isGitRepo: false }))
+  assert.ok(body.instructions.startsWith(api.OFFICIAL_PROMPT_MARKER))
+  assert.ok(body.instructions.includes('Model: qa-free\n<env>\n  Working directory: /work/repo\n  Workspace root folder: /work/repo\n  Platform: linux\n'))
+  assert.ok(body.instructions.endsWith('\n\nYou are an agent.\n<cwd>/work/repo</cwd>\n\n' + api.placeholderNote(OFFICIAL)))
   assert.deepEqual(body.input, [
     { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] },
-    { type: 'function_call', call_id: 'old', name: 'read_file', arguments: '{"file":"a"}' },
+    { type: 'function_call', call_id: 'old', name: H('read_file'), arguments: '{"file":"a"}' },
     { type: 'function_call_output', call_id: 'old', output: 'contents' },
   ])
-  assert.deepEqual(body.tools.map(entry => entry.name), ['read_file', ...PLACEHOLDERS])
-  for (const entry of body.tools) { assert.equal(entry.type, 'function'); assert.equal(entry.function, undefined) }
-  for (const entry of body.tools.slice(1)) {
-    assert.equal(entry.description, 'Not available. Never call this tool.')
-    assert.equal(entry.parameters.additionalProperties, false)
-  }
-  assert.deepEqual(body.tools.slice(1).map(entry => Object.keys(entry.parameters.properties)[0]), ['command', 'filePath', 'pattern', 'pattern', 'filePath'])
-  assert.doesNotMatch(JSON.stringify(body), /protocol placeholders|Answer directly/)
+  assert.deepEqual(body.tools.map(entry => entry.name), [H('read_file'), ...OFFICIAL])
+  assert.equal(body.tools[0].description, 'Caller\u00a0tool')
+  assert.deepEqual(body.tools[0].parameters, tool('read_file').function.parameters)
+  for (const entry of body.tools.slice(1)) { assert.equal(entry.type, 'function'); assert.equal(entry.function, undefined); assert.equal(entry.strict, undefined) }
+  assert.deepEqual(body.tools.find(entry => entry.name === 'shell'), api.officialTool('flat', 'shell', 'linux'))
+  assert.match(body.tools.find(entry => entry.name === 'shell').description, /Commands run on Linux using bash\./)
+  assert.ok(!JSON.stringify(body).includes('read_file'), 'the caller vocabulary never reaches the wire')
   // Deterministic for the same input, so prompt caching still hits.
   assert.deepEqual(api.buildOpenCodeWire(input, models.responses, {}, wireOptions).body, body)
 })
 
-test('Responses environment: instructions created once, never duplicated, and later system turns stay in input', () => {
-  const block = dir => api.environmentBlock(dir, { platform: 'linux', isGitRepo: false })
+test('Responses instructions: prompt and note added once, an existing official prompt kept, later system turns stay in input', () => {
   const bare = api.buildOpenCodeWire(request('responses'), models.responses, {}, wireOptions).body
-  assert.equal(bare.instructions, block('/home/qa'))
+  assert.equal(bare.instructions, api.officialSystemPrompt('qa-free', { directory: '/home/qa', platform: 'linux', now: NOW }) + '\n\n' + api.placeholderNote(OFFICIAL))
   assert.equal(bare.reasoning, undefined)
-  // Already present (OpenCode's own prompt): left exactly as sent.
-  const own = 'OpenCode prompt\n' + block('/srv/app')
-  assert.equal(api.buildOpenCodeWire(request('responses', { messages: [{ role: 'system', content: own }, { role: 'user', content: 'hi' }] }), models.responses, {}, wireOptions).body.instructions, own)
-  // A system turn after the conversation began stays a developer item; the block still goes into instructions.
+  // Already present (OpenCode's own prompt): not prepended again.
+  const own = api.OFFICIAL_PROMPT_MARKER + ' Own prompt.'
+  const kept = api.buildOpenCodeWire(request('responses', { messages: [{ role: 'system', content: own }, { role: 'user', content: 'hi' }] }), models.responses, {}, wireOptions).body.instructions
+  assert.ok(kept.startsWith(own + '\n\n'))
+  // A system turn after the conversation began stays a developer item; the stated directory still counts.
   const late = api.buildOpenCodeWire(request('responses', { messages: [{ role: 'user', content: 'Working directory: /stated/dir' }, { role: 'system', content: 'late note' }] }), models.responses, {}, wireOptions).body
-  assert.equal(late.instructions, block('/stated/dir'))
+  assert.ok(late.instructions.includes('  Working directory: /stated/dir\n'))
   assert.deepEqual(late.input[1], { type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'late note' }] })
   // Thinking disabled: effort none and no summary request.
   assert.deepEqual(api.buildOpenCodeWire(request('responses', { enable_thinking: false }), models.responses, {}, wireOptions).body.reasoning, { effort: 'none' })
@@ -214,7 +217,7 @@ test('Responses environment: instructions created once, never duplicated, and la
   assert.throws(() => api.buildOpenCodeWire(request('responses', { stop: ['END'] }), models.responses, {}, wireOptions), error => error.status === 400 && /stop/.test(error.message))
 })
 
-test('Messages body: system carries the prompt and environment, Anthropic-shaped tools and placeholders, thinking and choice', () => {
+test('Messages body: system carries the prompt, caller system and note; Anthropic-shaped handles and official tools, thinking and choice', () => {
   const input = request('messages', {
     messages: [{ role: 'system', content: 'You are an agent.' }, { role: 'user', content: 'hello' },
       { role: 'assistant', content: null, tool_calls: [{ id: 'old', type: 'function', function: { name: 'read_file', arguments: '{"file":"a"}' } }] },
@@ -229,79 +232,76 @@ test('Messages body: system carries the prompt and environment, Anthropic-shaped
   assert.deepEqual(body.thinking, { type: 'enabled', budget_tokens: 1024 })
   assert.deepEqual(body.tool_choice, { type: 'any' })
   assert.ok(Object.values(body).every(value => value !== undefined), 'no undefined fields reach the wire')
-  assert.equal(body.system, 'You are an agent.\n\n' + api.environmentBlock('/home/qa', { platform: 'linux', isGitRepo: false }))
+  const prompt = api.officialSystemPrompt('qa-free', { directory: '/home/qa', platform: 'linux', now: NOW })
+  assert.equal(body.system, prompt + '\n\nYou are an agent.\n\n' + api.placeholderNote(OFFICIAL))
   assert.deepEqual(body.messages, [
     { role: 'user', content: [{ type: 'text', text: 'hello' }] },
-    { role: 'assistant', content: [{ type: 'tool_use', id: 'old', name: 'read_file', input: { file: 'a' } }] },
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'old', name: H('read_file'), input: { file: 'a' } }] },
     { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'old', content: 'contents' }] },
   ])
-  assert.deepEqual(body.tools.map(entry => entry.name), ['read_file', ...PLACEHOLDERS])
-  for (const entry of body.tools.slice(1)) {
-    assert.deepEqual(Object.keys(entry).sort(), ['description', 'input_schema', 'name'])
-    assert.equal(entry.description, 'Not available. Never call this tool.')
-    assert.equal(entry.input_schema.additionalProperties, false)
-  }
-  assert.deepEqual(body.tools.slice(1).map(entry => Object.keys(entry.input_schema.properties)[0]), ['command', 'filePath', 'pattern', 'pattern', 'filePath'])
-  // No system message: the environment block alone is the system prompt; an existing one is not repeated.
+  assert.deepEqual(body.tools.map(entry => entry.name), [H('read_file'), ...OFFICIAL])
+  for (const entry of body.tools.slice(1)) assert.deepEqual(Object.keys(entry).sort(), ['description', 'input_schema', 'name'])
+  // No system message: the prompt and note alone are the system prompt.
   const bare = api.buildOpenCodeWire(request('messages', { enable_thinking: false, temperature: 0.3 }), models.messages, {}, wireOptions).body
-  assert.equal(bare.system, api.environmentBlock('/home/qa', { platform: 'linux', isGitRepo: false }))
+  assert.equal(bare.system, prompt + '\n\n' + api.placeholderNote(OFFICIAL))
   assert.deepEqual(bare.thinking, { type: 'disabled' }); assert.equal(bare.temperature, 0.3); assert.equal(bare.tool_choice, undefined)
-  const own = 'OpenCode prompt\n' + api.environmentBlock('/srv/app', { platform: 'linux', isGitRepo: false })
-  assert.equal(api.buildOpenCodeWire(request('messages', { messages: [{ role: 'system', content: own }, { role: 'user', content: 'hi' }] }), models.messages, {}, wireOptions).body.system, own)
-  // An explicit tool is named (tool_choice none is covered below).
-  assert.deepEqual(api.buildOpenCodeWire(request('messages', { tools: [tool('read_file')], tool_choice: { type: 'function', function: { name: 'read_file' } } }), models.messages, {}, wireOptions).body.tool_choice, { type: 'tool', name: 'read_file' })
+  // An explicit tool is named by its handle (tool_choice none is covered below).
+  assert.deepEqual(api.buildOpenCodeWire(request('messages', { tools: [tool('read_file')], tool_choice: { type: 'function', function: { name: 'read_file' } } }), models.messages, {}, wireOptions).body.tool_choice, { type: 'tool', name: H('read_file') })
   // A non-reasoning model sends no thinking field at all.
   assert.equal(api.buildOpenCodeWire(request('messages', { enable_thinking: false }), { ...models.messages, reasoning: false }, {}, wireOptions).body.thinking, undefined)
 })
 
-test('tool_choice none withholds client tools on every protocol, offers only placeholders and keeps history', async () => {
+test('tool_choice none withholds client tools on every protocol, offers only the official set and keeps history', async () => {
   const names = (protocol, body) => protocol === 'chat-completions' ? body.tools.map(entry => entry.function.name) : body.tools.map(entry => entry.name)
   const history = [{ role: 'user', content: 'hello' },
     { role: 'assistant', content: null, tool_calls: [{ id: 'old', type: 'function', function: { name: 'read_file', arguments: '{"file":"a"}' } }] },
     { role: 'tool', tool_call_id: 'old', content: 'contents' }, { role: 'user', content: 'now answer' }]
   for (const protocol of PROTOCOLS) {
-    // Same-name client tool (stub style): the stub placeholder is offered instead of the client definition.
     const input = request(protocol, { tools: [tool('read_file'), tool('read')], tool_choice: 'none', messages: history })
     const { body } = api.buildOpenCodeWire(input, models[protocol], {}, wireOptions)
-    assert.deepEqual(names(protocol, body), PLACEHOLDERS, protocol)
-    assert.equal(body.tool_choice, undefined, protocol)
-    assert.ok(!JSON.stringify(body.tools).includes('Caller tool'), protocol)
+    assert.deepEqual(names(protocol, body), OFFICIAL, protocol)
+    // The Responses wire always names a choice, as the client does.
+    assert.equal(body.tool_choice, protocol === 'responses' ? 'auto' : undefined, protocol)
+    assert.ok(!JSON.stringify(body.tools).includes('Caller'), protocol)
     const serialized = JSON.stringify(body)
-    assert.ok(serialized.includes('read_file') && serialized.includes('contents'), `${protocol}: history kept`)
+    assert.ok(serialized.includes('contents'), `${protocol}: history kept`)
     // The model answers: a normal reply, not a 502.
     const answered = await forward(protocol, { stream: false, tools: [tool('read_file')], tool_choice: 'none', messages: history }, turn(protocol, { text: 'answer' }))
     assert.equal(answered.result.success, true, answered.result.error)
     assert.equal(answered.result.body.choices[0].message.content, 'answer')
-    assert.deepEqual(names(protocol, answered.seen[0].body), PLACEHOLDERS, protocol)
-    // A placeholder call is still dropped and ends with stop.
+    assert.deepEqual(names(protocol, answered.seen[0].body), OFFICIAL, protocol)
+    // A call to an official tool is dropped and ends with stop.
     const dropped = await forward(protocol, { stream: true, tools: [tool('read_file')], tool_choice: 'none' }, turn(protocol, { calls: [{ name: 'read', arguments: '{"filePath":"x"}' }] }))
     const completion = await collect(dropped.result)
     assert.equal(completion.choices[0].finish_reason, 'stop', protocol)
     assert.equal(completion.choices[0].message.content, api.OPENCODE_PLACEHOLDER_NOTE, protocol)
   }
-  // Without tool_choice none, client tools are still offered alongside the missing placeholders.
-  assert.deepEqual(names('responses', api.buildOpenCodeWire(request('responses', { tools: [tool('read_file')] }), models.responses, {}, wireOptions).body), ['read_file', ...PLACEHOLDERS])
+  // Without tool_choice none, client tools are offered (as handles) before the official set.
+  assert.deepEqual(names('responses', api.buildOpenCodeWire(request('responses', { tools: [tool('read_file')] }), models.responses, {}, wireOptions).body), [H('read_file'), ...OFFICIAL])
 })
 
-test('verbatim tool style renames colliding client tools on every protocol and restores them in the reply', async () => {
+test('a caller tool named like an official one travels as a handle on every protocol and is restored in the reply', async () => {
   const input = { tools: [tool('read')], tool_choice: { type: 'function', function: { name: 'read' } },
     messages: [{ role: 'assistant', content: null, tool_calls: [{ id: 'old', type: 'function', function: { name: 'read', arguments: '{}' } }] },
       { role: 'tool', content: 'previous', tool_call_id: 'old' }, { role: 'user', content: 'hello' }] }
-  const verbatim = { ...wireOptions, toolStyle: 'verbatim' }
-  const responses = api.buildOpenCodeWire(request('responses', input), models.responses, {}, verbatim).body
-  assert.deepEqual(responses.tools.map(entry => entry.name), ['read_client', 'read', 'shell'])
-  assert.deepEqual(responses.tool_choice, { type: 'function', name: 'read_client' })
-  assert.equal(responses.input.find(item => item.type === 'function_call').name, 'read_client')
-  const messages = api.buildOpenCodeWire(request('messages', input), models.messages, {}, verbatim).body
-  assert.deepEqual(messages.tools.map(entry => entry.name), ['read_client', 'read', 'shell'])
-  assert.deepEqual(messages.tool_choice, { type: 'tool', name: 'read_client' })
-  for (const protocol of ['responses', 'messages']) {
+  const responses = api.buildOpenCodeWire(request('responses', input), models.responses, {}, wireOptions).body
+  assert.deepEqual(responses.tools.map(entry => entry.name), [H('read'), ...OFFICIAL])
+  assert.deepEqual(responses.tool_choice, { type: 'function', name: H('read') })
+  assert.equal(responses.input.find(item => item.type === 'function_call').name, H('read'))
+  const messages = api.buildOpenCodeWire(request('messages', input), models.messages, {}, wireOptions).body
+  assert.deepEqual(messages.tools.map(entry => entry.name), [H('read'), ...OFFICIAL])
+  assert.deepEqual(messages.tool_choice, { type: 'tool', name: H('read') })
+  for (const protocol of PROTOCOLS) {
     const result = await api.forwardOpenCodeCompletion(request(protocol, { ...input, stream: false }), {}, undefined, 5000, {
-      resolve: async () => models[protocol], wire: verbatim,
-      fetch: async () => new Response(turn(protocol, { calls: [{ name: 'read_client', arguments: '{"file":"a.txt"}' }] })) })
+      resolve: async () => models[protocol], wire: wireOptions,
+      fetch: async () => new Response(turn(protocol, { calls: [{ name: H('read'), arguments: '{"file":"a.txt"}' }] })) })
     assert.equal(result.success, true, result.error)
-    assert.equal(result.body.choices[0].message.tool_calls[0].function.name, 'read')
+    assert.equal(result.body.choices[0].message.tool_calls[0].function.name, 'read', protocol)
   }
+  // A declaration that is exactly the official definition keeps the official name and is not added twice.
+  const official = api.buildOpenCodeWire(request('chat-completions', { tools: [api.officialTool('chat', 'read', 'linux')] }), models['chat-completions'], {}, wireOptions).body
+  assert.deepEqual(official.tools.map(entry => entry.function.name), ['read', ...OFFICIAL.filter(name => name !== 'read')])
+  assert.ok(official.messages[0].content.endsWith(api.placeholderNote(OFFICIAL.filter(name => name !== 'read'))))
 })
 
 // ---------------------------------------------------------------------------
@@ -322,29 +322,29 @@ test('streaming and non-streaming: text, reasoning and usage arrive as Chat on e
   }
 })
 
-test('client tool calls are restored; placeholder-only turns end with stop and a note; undeclared tools fail with 502', async () => {
+test('client tool calls are restored; official-only turns end with stop and a note; undeclared tools fail with 502', async () => {
   for (const protocol of PROTOCOLS) for (const stream of [false, true]) {
     const label = `${protocol} stream=${stream}`
-    const called = await forward(protocol, { stream, tools: [tool('read_file')] }, turn(protocol, { calls: [{ name: 'read_file', arguments: '{"file":"a.txt"}' }] }))
+    const called = await forward(protocol, { stream, tools: [tool('read_file')] }, turn(protocol, { calls: [{ name: H('read_file'), arguments: '{"file":"a.txt"}' }] }))
     assert.equal(called.result.success, true, label)
     const completion = await collect(called.result)
     assert.equal(completion.choices[0].finish_reason, 'tool_calls', label)
     assert.deepEqual(completion.choices[0].message.tool_calls.map(call => [call.function.name, call.function.arguments]), [['read_file', '{"file":"a.txt"}']], label)
     assert.ok(completion.choices[0].message.tool_calls[0].id, label)
-    // Mixed placeholder and client calls: only the client call survives.
+    // Mixed official and client calls: only the client call survives.
     const mixed = await collect((await forward(protocol, { stream, tools: [tool('read_file')] },
-      turn(protocol, { calls: [{ name: 'bash', arguments: '{"command":"ls"}' }, { name: 'read_file', arguments: '{"file":"b"}' }] }))).result)
+      turn(protocol, { calls: [{ name: 'shell', arguments: '{"command":"ls"}' }, { name: H('read_file'), arguments: '{"file":"b"}' }] }))).result)
     assert.deepEqual(mixed.choices[0].message.tool_calls.map(call => call.function.name), ['read_file'], label)
-    // Placeholder only, no text: finish becomes stop with the bilingual note.
-    const dropped = await collect((await forward(protocol, { stream }, turn(protocol, { calls: [{ name: 'bash', arguments: '{"command":"ls"}' }] }))).result)
+    // Official tools only, no text: finish becomes stop with the bilingual note.
+    const dropped = await collect((await forward(protocol, { stream }, turn(protocol, { calls: [{ name: 'shell', arguments: '{"command":"ls"}' }] }))).result)
     assert.equal(dropped.choices[0].finish_reason, 'stop', label)
     assert.equal(dropped.choices[0].message.tool_calls, undefined, label)
     assert.equal(dropped.choices[0].message.content, api.OPENCODE_PLACEHOLDER_NOTE, label)
     // Placeholder after text: stop without the note.
     const quiet = await collect((await forward(protocol, { stream }, turn(protocol, { text: 'Partial', calls: [{ name: 'grep', arguments: '{"pattern":"x"}' }] }))).result)
     assert.equal(quiet.choices[0].finish_reason, 'stop', label); assert.equal(quiet.choices[0].message.content, 'Partial', label)
-    // Undeclared non-placeholder tool: 502, no tool executed.
-    const failure = await forward(protocol, { stream, tools: [tool('read_file')] }, turn(protocol, { calls: [{ name: 'shell', arguments: '{"command":"rm"}' }] }))
+    // A tool neither the caller nor the official set declares: 502, no tool executed.
+    const failure = await forward(protocol, { stream, tools: [tool('read_file')] }, turn(protocol, { calls: [{ name: 'other_tool', arguments: '{"command":"rm"}' }] }))
     if (stream) await assert.rejects(async () => { for await (const _chunk of failure.result.stream) {} }, /undeclared tool/, label)
     else { assert.equal(failure.result.success, false, label); assert.equal(failure.result.status, 502, label); assert.match(failure.result.error, /undeclared tool/, label) }
   }
@@ -479,8 +479,8 @@ test('real /v1/models, /v1/chat/completions and /v1/messages routes reach Respon
       assert.ok(!JSON.stringify(init.headers).includes(proxy.key), 'Local API key must not reach upstream')
       const protocol = url === URLS.responses ? 'responses' : url === URLS.messages ? 'messages' : assert.fail('Unexpected upstream ' + url)
       const body = JSON.parse(init.body)
-      const wantsTool = JSON.stringify(body.tools || []).includes('read_file')
-      return new Response(chunked(turn(protocol, wantsTool ? { calls: [{ name: 'read_file', arguments: '{"file":"x"}' }] } : { text: '回答 OK', reasoning: 'thought' })))
+      const wantsTool = JSON.stringify(body.tools || []).includes(H('read_file'))
+      return new Response(chunked(turn(protocol, wantsTool ? { calls: [{ name: H('read_file'), arguments: '{"file":"x"}' }] } : { text: '回答 OK', reasoning: 'thought' })))
     })
     const call = (route, body, headers = {}) => local(proxy.endpoint + route, { method: body ? 'POST' : 'GET',
       headers: { Authorization: 'Bearer ' + proxy.key, 'Content-Type': 'application/json', ...headers }, ...(body ? { body: JSON.stringify(body) } : {}) })
@@ -501,8 +501,9 @@ test('real /v1/models, /v1/chat/completions and /v1/messages routes reach Respon
         else { const body = JSON.parse(text); assert.equal(body.choices[0].message.content, '回答 OK'); assert.equal(body.choices[0].message.reasoning_content, 'thought'); assert.equal(body.usage.total_tokens, 8) }
         const upstream = calls.at(-1)
         assert.equal(upstream.url, URLS[protocol])
-        if (protocol === 'responses') { assert.match(upstream.body.instructions, /^Agent\n\nHere is some useful information/); assert.equal(upstream.headers.Authorization, 'Bearer public') }
-        else { assert.match(upstream.body.system, /^Agent\n\nHere is some useful information/); assert.equal(upstream.headers['x-api-key'], 'public'); assert.equal(upstream.headers.Authorization, undefined) }
+        const system = protocol === 'responses' ? upstream.body.instructions : upstream.body.system
+        assert.ok(system.startsWith('You are an AI agent running in OpenCode'), protocol); assert.ok(system.includes('\n\nAgent\n\n'), protocol)
+        assert.equal(upstream.headers.Authorization, 'Bearer public'); assert.equal(upstream.headers['x-api-key'], undefined)
 
         // Anthropic client (for example Claude Code) with its own version and beta headers.
         const messages = await call('/v1/messages', { model, max_tokens: 64, stream, system: 'Claude agent', messages: [{ role: 'user', content: 'hello' }],
@@ -514,8 +515,9 @@ test('real /v1/models, /v1/chat/completions and /v1/messages routes reach Respon
         else { const body = JSON.parse(reply); assert.equal(body.stop_reason, 'tool_use'); assert.deepEqual(body.content.find(block => block.type === 'tool_use').input, { file: 'x' }) }
         const sent = calls.at(-1)
         assert.equal(sent.url, URLS[protocol])
-        if (protocol === 'messages') { assert.equal(sent.headers['anthropic-beta'], 'fine-grained-tool-streaming-2025-05-14'); assert.equal(sent.headers['anthropic-version'], '2023-06-01') }
-        else assert.equal(sent.headers['anthropic-beta'], undefined)
+        // The client's own beta flag, never the caller's.
+        assert.equal(sent.headers['anthropic-beta'], protocol === 'messages' ? 'interleaved-thinking-2025-05-14' : undefined)
+        assert.equal(sent.headers['anthropic-version'], undefined)
       }
     }
     const log = proxy.api.state.requests.at(-1)

@@ -1,4 +1,5 @@
 import { safeConsole } from '../../../shared/safeConsole.ts'
+import { utf8Decoder } from './utf8.ts'
 import { buildQwenAiConversation } from './providerModelOptions'
 
 /**
@@ -326,8 +327,6 @@ export class QwenAiAdapter {
 
     safeConsole.log('[QwenAI] Sending request to /api/v2/chat/completions...')
     safeConsole.log('[QwenAI] Request URL:', url)
-    safeConsole.log('[QwenAI] Request payload:', JSON.stringify(payload, null, 2))
-    safeConsole.log('[QwenAI] Request headers:', JSON.stringify(this.getHeaders(chatId), null, 2))
 
     const response = await this.axiosInstance.post(url, payload, {
       headers: {
@@ -713,7 +712,8 @@ export class QwenAiStreamHandler {
         },
       })
 
-      stream.on('data', (buffer: Buffer) => parser.feed(buffer.toString()))
+      const decode = utf8Decoder()
+      stream.on('data', (buffer: Buffer) => parser.feed(decode(buffer)))
       stream.once('error', (err: Error) => {
         safeConsole.error('[QwenAI] Non-stream error:', err)
         rejectOnce(err)

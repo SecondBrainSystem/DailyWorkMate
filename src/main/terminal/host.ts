@@ -1,11 +1,11 @@
 import path from 'node:path'
 import os from 'node:os'
 import { existsSync } from 'node:fs'
-import { copyFile, mkdir, readFile, writeFile, rename, realpath, stat } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, writeFile, rename, realpath, stat, unlink } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
-import { DEFAULT_TERMINAL_PREFERENCES, validateTerminalCreate, validateTerminalPreferences, terminalId } from '../../shared/terminal'
-import type { TerminalCreateInput, TerminalSession, TerminalPreferences, TerminalOutput, TerminalState, ShellKind } from '../../shared/terminal'
+import { DEFAULT_TERMINAL_PREFERENCES, MAX_CLOSED_TERMINALS, SCREEN_CHARS, SCREEN_LINES, validateTerminalCreate, validateTerminalPreferences, terminalId } from '../../shared/terminal'
+import type { ClosedTerminal, TerminalCreateInput, TerminalSession, TerminalPreferences, TerminalOutput, TerminalState, ShellKind } from '../../shared/terminal'
 import type { WorkspaceGrant, WorkspaceGroup } from '../../shared/companion'
 import type { ProxyConnection } from '../companion/opencodeConfig'
 import type { ModelConnection } from '../../shared/modelConnection'
@@ -15,6 +15,7 @@ import { findPowerShell } from './shells'
 import { TerminalMirror } from './mirror'
 import { READ_CHARS_MAX, READ_LINES_MAX, type TerminalReadMode, type TerminalReadResult, type TerminalLiveInfo } from '../../shared/terminalBrain'
 import { MAX_PANES, normalizeTabs, panesOf, removePane, siblingPane, splitPane, tabOf, validateLayout, type TerminalTab } from '../../shared/terminalTabs'
+import { SCREEN_TO_SCROLLBACK } from '../../shared/terminalRestore.ts'
 
 export interface TerminalContext {
   workspaces: WorkspaceGrant[]; groups: WorkspaceGroup[]; persona: string; executable: string
@@ -23,13 +24,48 @@ export interface TerminalContext {
   modelConnections?: Record<string, ModelConnection>
   modelConnectionErrors?: Record<string, string>
 }
-interface Live { session: TerminalSession; output: OutputBuffer; resume: boolean; pty?: TerminalProcess; cwdPending?: string; mirror?: TerminalMirror }
+/** The last lines of a terminal as plain text; `command` was still running when they were kept. */
+interface Screen { text: string; savedAt: number; command?: string }
+/**
+ * `restored`: lines from before (the last exit, or a reopened closed terminal); `banner` is set until they are shown
+ * at the top of the terminal's output when its shell starts.
+ */
+interface Live { session: TerminalSession; output: OutputBuffer; resume: boolean; pty?: TerminalProcess; cwdPending?: string; mirror?: TerminalMirror; restored?: Screen; banner?: boolean }
 /** Pushed to attached clients over their lease (see entry.ts). */
 export type TerminalHostEvent = { type: 'info'; id: string; info: TerminalLiveInfo } | { type: 'input'; id: string; at: number } | { type: 'sessions' }
 export interface TerminalInspectOptions { mode: TerminalReadMode; lines: number; maxChars?: number; markerKey?: string }
 // `tabs` is optional: files from before split panes load as one pane per tab.
 interface Saved { version: 1; preferences: TerminalPreferences; activeId: string; sessions: Array<{ session: TerminalSession; output: string; resume: boolean }>; tabs?: TerminalTab[] }
 const LIMIT = 1024 * 1024
+interface SavedScreens { version: 1; screens: Array<Screen & { id: string }> }
+/** Written once on exit, read and removed on the next start: 16 terminals of SCREEN_CHARS each, with room for JSON escaping. */
+const SCREENS_LIMIT = 16 * SCREEN_CHARS * 6 + 4096
+// Saved text is replayed into the terminal: control characters (escape sequences included) never survive.
+const plainText = (value: string) => value.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '')
+const oneLine = (value: string) => plainText(value).replace(/\s+/g, ' ').trim().slice(0, 500)
+/** The last SCREEN_LINES lines, within SCREEN_CHARS characters, starting at a line. */
+function clip(text: string): string {
+  let lines = text.replace(/\s+$/, '').split('\n').slice(-SCREEN_LINES)
+  while (lines.length > 1 && lines.join('\n').length > SCREEN_CHARS) lines = lines.slice(1)
+  return lines.join('\n').slice(-SCREEN_CHARS)
+}
+const pad = (value: number) => String(value).padStart(2, '0')
+const stamp = (at: number) => { const date = new Date(at); return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes()) }
+// The host does not know the interface language; the mark under restored lines carries both.
+const separator = (at: number) => '── 恢复的内容 · restored · ' + stamp(at) + ' ──'
+/**
+ * Restored lines, dimmed, just above the new shell's first prompt: moved into the scrollback before the shell
+ * starts, because ConPTY positions the cursor as if its screen started empty (see terminalRestore.ts).
+ */
+const banner = (screen: Screen) => '\x1b[2m' + screen.text.split('\n').join('\r\n') + '\r\n' + separator(screen.savedAt) + '\x1b[0m\r\n' + SCREEN_TO_SCROLLBACK
+function readScreen(value: unknown): Screen | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const item = value as Record<string, unknown>
+  if (typeof item.text !== 'string' || item.text.length > SCREEN_CHARS || typeof item.savedAt !== 'number' || !Number.isFinite(item.savedAt)) return undefined
+  const text = clip(plainText(item.text)), command = typeof item.command === 'string' ? oneLine(item.command) : ''
+  return text.trim() ? { text, savedAt: item.savedAt, ...(command ? { command } : {}) } : undefined
+}
+const missingOk = (error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error }
 const label: Record<ShellKind, string> = { powershell: 'PowerShell', cmd: 'CMD', wsl: 'WSL', opencode: 'OpenCode' }
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
 
@@ -37,6 +73,8 @@ export class TerminalHost {
   private sessions = new Map<string, Live>()
   private tabs: TerminalTab[] = []
   private preferences = { ...DEFAULT_TERMINAL_PREFERENCES }
+  /** Closed during this run, newest first, with their last lines: memory only, so reopening writes nothing to disk. */
+  private closed: Array<ClosedTerminal & { screen?: Screen }> = []
   private activeId = ''
   private ready = false
   private stopping = false
@@ -51,9 +89,11 @@ export class TerminalHost {
   }
   constructor(readonly home: string, private readonly helper: string, private readonly ptyModule: string) {}
   private file() { return path.join(this.home, 'sessions.json') }
+  private screensFile() { return path.join(this.home, 'screens.json') }
   async initialize() {
     await mkdir(this.home, { recursive: true })
     await this.restoreSaved()
+    await this.restoreScreens()
     const system = process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows'
     const windows = process.platform === 'win32'
     const wsl = path.join(system, 'System32', 'wsl.exe')
@@ -114,6 +154,26 @@ export class TerminalHost {
     this.activeId = sessions.has(saved.activeId) ? saved.activeId : tabs[0]?.focused || ''
     this.tabs = tabs.map(tab => panesOf(tab.layout).includes(this.activeId) ? { ...tab, focused: this.activeId } : tab)
   }
+  /**
+   * Lines kept at the last exit (see saveScreens) are shown once, when their terminal starts again. The file is removed
+   * right away: a crash later must not bring them back, and the next exit writes a new one.
+   */
+  private async restoreScreens() {
+    let raw: string
+    try { raw = await readFile(this.screensFile(), 'utf8') }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.error('[Terminal host] Could not read saved terminal screens:', message(error)); return }
+    try {
+      if (raw.length > SCREENS_LIMIT) throw new Error('Saved terminal screens are too large')
+      const saved = JSON.parse(raw) as SavedScreens
+      if (!saved || saved.version !== 1 || !Array.isArray(saved.screens)) throw new Error('Invalid saved terminal screens')
+      if (this.preferences.restoreOnStartup && this.preferences.restoreScreen !== false) for (const item of saved.screens) {
+        const live = item && typeof item.id === 'string' ? this.sessions.get(item.id) : undefined
+        const screen = readScreen(item)
+        if (live && screen && live.resume) this.sessions.set(item.id, { ...live, restored: screen, banner: true })
+      }
+    } catch (error) { console.error('[Terminal host] Ignored saved terminal screens:', message(error)) }
+    await unlink(this.screensFile()).catch(error => console.error('[Terminal host] Could not remove saved terminal screens:', message(error)))
+  }
   async sync(context: TerminalContext) {
     if (!context || !Array.isArray(context.workspaces) || typeof context.executable !== 'string') throw new Error('Invalid terminal context')
     const openCode = !!context.executable && existsSync(context.executable) && context.workspaces.length > 0
@@ -125,7 +185,12 @@ export class TerminalHost {
     return this.state()
   }
   state(): TerminalState {
-    return { defaultDirectory: os.homedir(), preferences: { ...this.preferences }, sessions: [...this.sessions.values()].map(live => ({ ...live.session, ...(live.mirror ? { info: live.mirror.info() } : {}) })), activeId: this.activeId, shells: this.shells.map(shell => ({ ...shell })), tabs: this.tabs }
+    return { defaultDirectory: os.homedir(), preferences: { ...this.preferences }, sessions: [...this.sessions.values()].map(live => ({ ...this.shown(live), ...(live.mirror ? { info: live.mirror.info() } : {}) })), activeId: this.activeId, shells: this.shells.map(shell => ({ ...shell })), tabs: this.tabs,
+      closed: this.closed.map(({ screen: _screen, ...item }) => ({ ...item })) }
+  }
+  /** The session as clients see it: with what it continues from before, which is never saved in sessions.json. */
+  private shown(live: Live): TerminalSession {
+    return { ...live.session, ...(live.restored ? { previous: { savedAt: live.restored.savedAt, ...(live.restored.command ? { command: live.restored.command } : {}) } } : {}) }
   }
   private live(id: string) {
     const live = this.sessions.get(terminalId(id))
@@ -141,15 +206,20 @@ export class TerminalHost {
   }
   async create(value: TerminalCreateInput) {
     if (this.stopping) throw new Error('Terminal host is stopping')
-    const { split, ...input } = validateTerminalCreate(value)
+    const { split, reopen, ...requested } = validateTerminalCreate(value)
+    // Reopening takes the closed terminal's shell, folder and name, and shows its last lines again.
+    const closed = reopen ? this.closed.find(item => item.id === reopen) : undefined
+    if (reopen && !closed) throw new Error('这个终端已无法重新打开。 / This closed terminal can no longer be reopened.')
+    const input = closed ? { ...requested, kind: closed.kind, directory: closed.directory } : requested
     if (input.kind === 'opencode') throw new Error('OpenCode 请在“工作”标签中打开。 / OpenCode opens in a Work tab.')
     if (this.sessions.size >= 16) throw new Error('At most 16 terminals can be open')
     if (this.sessions.has(input.id)) throw new Error('Terminal already exists')
     const target = split && tabOf(this.tabs, split.beside)
     if (split && !target) throw new Error('The pane to split was closed')
     if (target && panesOf(target.layout).length >= MAX_PANES) throw new Error('At most ' + MAX_PANES + ' panes fit in one tab')
-    const session: TerminalSession = { ...input, title: label[input.kind], status: 'starting', error: '', createdAt: Date.now() }
-    this.sessions.set(input.id, { session, output: emptyOutput(), resume: true })
+    const session: TerminalSession = { ...input, title: label[input.kind], ...(closed?.name ? { name: closed.name } : {}), status: 'starting', error: '', createdAt: Date.now() }
+    this.sessions.set(input.id, { session, output: emptyOutput(), resume: true, ...(closed?.screen ? { restored: closed.screen, banner: true } : {}) })
+    if (closed) this.closed = this.closed.filter(item => item !== closed)
     // A new tab is identified by its first session's ID.
     this.tabs = split && target ? this.tabs.map(tab => tab === target ? { ...tab, layout: splitPane(tab.layout, split.beside, input.id, split.direction), focused: input.id } : tab)
       : [...this.tabs, { id: input.id, layout: { pane: input.id }, focused: input.id }]
@@ -215,7 +285,9 @@ export class TerminalHost {
     const pty = spawn(file, args, { name: 'xterm-256color', cols: live.session.cols, rows: live.session.rows, cwd: directory, env, useConptyDll: process.platform === 'win32' })
     live.mirror?.dispose()
     const mirror = new TerminalMirror({ cols: live.session.cols, rows: live.session.rows, shellPrompts: true, onChange: info => this.emit({ type: 'info', id, info }) })
-    this.sessions.set(id, { ...live, pty, mirror, session: { ...live.session, status: 'running' } })
+    // Restored lines go to the display only, never to the mirror: old prompts and agent screens there are not activity.
+    const output = live.banner && live.restored ? appendOutput(live.output, banner(live.restored), LIMIT) : live.output
+    this.sessions.set(id, { ...live, pty, mirror, output, banner: false, session: { ...live.session, status: 'running' } })
     this.emit({ type: 'sessions' })
     pty.onData(data => this.receive(id, pty, data))
     pty.onExit(({ exitCode }) => {
@@ -260,7 +332,7 @@ export class TerminalHost {
     const live = this.live(id)
     if (!Number.isSafeInteger(cursor) || cursor < 0) throw new Error('Invalid terminal cursor')
     const { data, reset } = readOutput(live.output, cursor, LIMIT)
-    return { data, cursor: live.output.cursor, reset, session: { ...live.session } }
+    return { data, cursor: live.output.cursor, reset, session: this.shown(live) }
   }
   /** `brain`: typed by the terminal supervisor; `command` is the exact command it entered, for the command record. */
   write(id: string, data: string, source: 'user' | 'brain' = 'user', command?: string) {
@@ -271,6 +343,11 @@ export class TerminalHost {
     if (live.session.status !== 'running') throw new Error('Reconnect this terminal before typing')
     live.mirror?.input(data, source, command)
     live.pty?.write(data)
+    // Any command run here (the offered one included) withdraws the offer to run the old one again.
+    if (live.restored?.command && data.includes('\r')) {
+      const { command: _command, ...restored } = live.restored
+      this.sessions.set(live.session.id, { ...live, restored })
+    }
     if (source === 'brain') this.emit({ type: 'input', id: live.session.id, at: Date.now() })
   }
   /** Plain-text view of a terminal for the supervisor. Waits until output received so far is rendered. */
@@ -334,7 +411,15 @@ export class TerminalHost {
     await closeTerminalProcesses(running.map(live => live.pty))
   }
   async close(id: string) {
+    const closing = this.live(id)
+    // Closing cancels a pending startup at once, before anything is awaited.
+    this.starting.delete(id)
+    // Kept before the shell stops, so a command still running is known; memory only (see `closed`).
+    const screen = await this.capture(closing).catch(error => { console.error('[Terminal host] Could not keep the lines of a closed terminal:', message(error)); return undefined })
     await this.stop(id)
+    const { session } = closing
+    this.closed = [{ id, kind: session.kind, directory: session.directory, ...(session.name ? { name: session.name } : {}), closedAt: Date.now(),
+      ...(screen?.command ? { command: screen.command } : {}), ...(screen ? { screen } : {}) }, ...this.closed.filter(item => item.id !== id)].slice(0, MAX_CLOSED_TERMINALS)
     this.sessions.get(id)?.mirror?.dispose()
     this.sessions.delete(id)
     this.emit({ type: 'sessions' })
@@ -353,20 +438,57 @@ export class TerminalHost {
     await this.stop(id)
     const live = this.live(id)
     live.mirror?.dispose()
-    this.sessions.set(id, { ...live, output: emptyOutput(), cwdPending: '', resume: true, mirror: undefined })
+    this.sessions.set(id, { ...live, output: emptyOutput(), cwdPending: '', resume: true, mirror: undefined, restored: undefined, banner: false })
     await this.start(id)
     await this.save(); return this.state()
   }
   async setPreferences(value: TerminalPreferences) { this.preferences = validateTerminalPreferences(value); await this.save(); return this.state() }
   /** Terminals never outlive the application: the last client leaving ends every shell. */
-  async detach() { try { await this.stopAll() } finally { await this.save() } }
+  async detach() {
+    try { await this.saveScreens(); await this.stopAll() } finally { await this.save() }
+  }
   async shutdown() {
     const failures: unknown[] = []
+    // Usually already done by detach(); after an abrupt client loss this is the only chance.
+    await this.saveScreens()
     try { await this.stopAll() } catch (error) { failures.push(error) }
     // Also retries shells whose first stop failed, and processes from startups that did not finish.
     try { await closeAllTerminalProcesses() } catch (error) { failures.push(error) }
     await this.save()
     if (failures.length) throw new AggregateError(failures, 'Terminal processes did not stop')
+  }
+  /** The last lines of a terminal, after the lines it was restored with, and the command still running there. */
+  private async capture(live: Live): Promise<Screen | undefined> {
+    if (!live.mirror) return live.restored
+    await live.mirror.flushed()
+    const recent = plainText(live.mirror.read({ mode: 'tail', lines: SCREEN_LINES, maxChars: SCREEN_CHARS }).text).replace(/\s+$/, '')
+    const info = live.mirror.info()
+    // A command typed at a prompt that has not come back yet; an old one not run again stays offered.
+    const running = live.pty && info.lastCommand && !info.lastCommand.endedAt && !info.atPrompt ? oneLine(info.lastCommand.text) : live.restored?.command || ''
+    const earlier = live.restored ? live.restored.text + '\n' + separator(live.restored.savedAt) : ''
+    const text = clip([earlier, recent].filter(Boolean).join('\n'))
+    return text.trim() ? { text, savedAt: Date.now(), ...(running ? { command: running } : {}) } : undefined
+  }
+  /**
+   * On exit, once and before the shells stop: the terminals restored next time, as plain text (TerminalPreferences
+   * .restoreScreen). Nothing is written while terminals run, and nothing at all when restoring or the option is off.
+   */
+  private async saveScreens() {
+    if (this.stopping) return
+    const file = this.screensFile()
+    try {
+      const screens: SavedScreens['screens'] = []
+      if (this.preferences.restoreOnStartup && this.preferences.restoreScreen !== false) {
+        for (const live of this.sessions.values()) {
+          if (!live.resume) continue
+          const screen = await this.capture(live)
+          if (screen) screens.push({ id: live.session.id, ...screen })
+        }
+      }
+      if (!screens.length) { await unlink(file).catch(missingOk); return }
+      const temporary = file + '.' + randomUUID() + '.tmp'
+      await writeFile(temporary, JSON.stringify({ version: 1, screens } satisfies SavedScreens), { mode: 0o600 }); await rename(temporary, file)
+    } catch (error) { console.error('[Terminal host] Could not keep terminal screens:', message(error)) }
   }
   private scheduleSave() { if (!this.saveTimer) this.saveTimer = setTimeout(() => { this.saveTimer = undefined; void this.save().catch(error => console.error('[Terminal] Save failed:', error.message)) }, 1500) }
   async save() {

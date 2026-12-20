@@ -30,7 +30,7 @@ export const IpcChannels = {
     saveWorkspaceGroup: 'companion:saveWorkspaceGroup', deleteWorkspaceGroup: 'companion:deleteWorkspaceGroup',
     listFiles: 'companion:listFiles', readFile: 'companion:readFile', transcribe: 'companion:transcribe', synthesize: 'companion:synthesize',
     readTodo: 'companion:readTodo', setTodoTask: 'companion:setTodoTask', copyTodoToday: 'companion:copyTodoToday',
-    editTodoTask: 'companion:editTodoTask',
+    editTodoTask: 'companion:editTodoTask', createDailyTodoFolder: 'companion:createDailyTodoFolder',
     cancelSpeech: 'companion:cancelSpeech', startAgent: 'companion:startAgent', pollAgent: 'companion:pollAgent',
     stopAgent: 'companion:stopAgent', replyPermission: 'companion:replyPermission',
   },
@@ -95,6 +95,10 @@ export const IpcChannels = {
   ACCOUNTS_VALIDATE_TOKEN: 'accounts:validateToken',
   ACCOUNTS_GET_CREDITS: 'accounts:getCredits',
   ACCOUNTS_CLEAR_CHATS: 'accounts:clearChats',
+  /** Running cooldowns of every account (AccountRest[]). */
+  ACCOUNTS_HEALTH: 'accounts:health',
+  /** Lift every cooldown of one account. */
+  ACCOUNTS_CLEAR_HEALTH: 'accounts:clearHealth',
 
   OAUTH_START_LOGIN: 'oauth:startLogin',
   OAUTH_CANCEL_LOGIN: 'oauth:cancelLogin',

@@ -6,6 +6,10 @@ import { PanelLeftClose, PanelLeftOpen } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { useNavigationStore } from '@/stores/navigationStore'
+import { useAssistantActivity } from '@/stores/assistantActivityStore'
+import { useChatActivity } from '@/stores/chatActivityStore'
+import { selectCoolingAccountCount, useAccountHealthPolling, useAccountHealthStore } from '@/stores/accountHealthStore'
+import { ActivityMark } from '@/components/companion/ActivityMark'
 import logoIcon from '@/assets/icons/icons.png'
 import { navGroups, type NavItem } from './navigation'
 import { useGuardedNavigate } from './navigationGuard'
@@ -35,14 +39,26 @@ export function Sidebar() {
   const hasBlockers = useNavigationStore(state => state.blockers.length > 0)
   const guardedNavigate = useGuardedNavigate()
   const location = useLocation()
+  const assistantActivity = useAssistantActivity(state => state.state)
+  const chatActivity = useChatActivity(state => state.state)
+  // Accounts resting after failures are shown on Model connections from every page.
+  useAccountHealthPolling()
+  const coolingAccounts = useAccountHealthStore(selectCoolingAccountCount)
 
   const renderNavButton = (item: NavItem) => {
+    // The Assistant's and AI Chat's replies keep running on other pages; their entries show working, waiting or an unseen result.
+    const activity = location.pathname === item.href ? 'idle' : item.href === '/' ? assistantActivity : item.href === '/chat' ? chatActivity : 'idle'
+    const activityText = activity === 'idle' ? '' : t('companion.page.background.' + activity)
     const title = t(item.titleKey)
+    const cooling = item.href === '/connections' ? coolingAccounts : 0
+    const coolingText = cooling ? t('nav.coolingAccounts', { count: cooling }) : ''
+    const label = [title, activityText, coolingText].filter(Boolean).join(' · ')
     const link = (
       <NavLink
         to={item.href}
         end={item.href === '/'}
-        aria-label={collapsed ? title : undefined}
+        aria-label={collapsed || activityText || coolingText ? label : undefined}
+        title={(activityText || coolingText) && !collapsed ? label : undefined}
         onClick={(e) => {
           // With unsaved changes the shared guard dialog decides whether to leave.
           if (hasBlockers && location.pathname !== item.href) {
@@ -60,10 +76,12 @@ export function Sidebar() {
       >
         <item.icon className="flex-shrink-0" />
         {!collapsed && <span className="truncate">{title}</span>}
+        {activity !== 'idle' && <span className="sidebar-activity" data-assistant-activity={activity}><ActivityMark state={activity} announce={false} /></span>}
+        {cooling > 0 && <span className="sidebar-badge" data-cooling-accounts={cooling} aria-hidden="true">{cooling}</span>}
       </NavLink>
     )
 
-    return collapsed ? <Tooltip label={title}>{link}</Tooltip> : link
+    return collapsed ? <Tooltip label={label}>{link}</Tooltip> : link
   }
 
   return (

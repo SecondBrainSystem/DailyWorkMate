@@ -62,3 +62,36 @@ test('redraw jumps to the bottom and nudges the PTY one row so ConPTY and the pr
   await redrawTerminal(terminal, async (cols, rows) => { calls.push(cols + 'x' + rows) }, 0)
   assert.deepEqual(calls, ['bottom', '120x29', '120x30', 'refresh 0-29'])
 })
+
+test('restored lines move into the scrollback, so ConPTY input drawn at absolute row 1 lands on the new prompt', async () => {
+  const { default: headless } = await import('@xterm/headless')
+  const { keepRestoredLines } = await import('../../src/renderer/src/lib/terminalDisplay.ts')
+  const { SCREEN_TO_SCROLLBACK } = await import('../../src/shared/terminalRestore.ts')
+  const rows = 10
+  // ConPTY starts from an empty screen: the prompt, then PSReadLine redraws the typed line with CSI 1;<col>H.
+  const conpty = 'PS work> \x1b[?25l\x1b[1;10Hecho typed\x1b[1;20H\x1b[?25h'
+  const run = async (lines: number, handled: boolean) => {
+    const terminal = new headless.Terminal({ cols: 60, rows, allowProposedApi: true })
+    const handler = handled ? keepRestoredLines(terminal) : undefined
+    const old = Array.from({ length: lines }, (_, index) => 'old line ' + index).join('\r\n')
+    const write = (data: string) => new Promise<void>(resolve => terminal.write(data, resolve))
+    await write('\x1b[2m' + old + '\r\n── restored ──\x1b[0m\r\n' + SCREEN_TO_SCROLLBACK)
+    await write(conpty)
+    const buffer = terminal.buffer.active
+    const text = (row: number) => buffer.getLine(row)?.translateToString(true) ?? ''
+    const screen = Array.from({ length: rows }, (_, row) => text(buffer.baseY + row))
+    const history = Array.from({ length: buffer.baseY }, (_, row) => text(row))
+    handler?.dispose(); terminal.dispose()
+    return { screen, history, erase: terminal.options.scrollOnEraseInDisplay }
+  }
+  for (const lines of [3, 25]) {
+    const { screen, history, erase } = await run(lines, true)
+    assert.equal(screen[0], 'PS work> echo typed', 'typed input is on the prompt line, ' + lines + ' old lines')
+    assert.deepEqual(screen.slice(1).filter(Boolean), [], 'nothing from before stays on the live screen')
+    assert.equal(history.at(-1), '── restored ──', 'the mark sits right above the new screen, without blank lines')
+    assert.equal(history.filter(line => line.startsWith('old line')).length, lines, 'every old line is kept in the scrollback')
+    assert.equal(erase, false, 'erasing the screen drops its lines again afterwards')
+  }
+  const plain = await run(3, false)
+  assert.equal(plain.screen[0], 'PS work> echo typed', 'a viewer without the handler still lines up with ConPTY')
+})

@@ -69,7 +69,9 @@ export function Dashboard() {
         <section className="usage-kpi">
           <span><Activity />{t('dashboard.totalRequests')}</span>
           <strong>{summary.availableDays ? format(summary.totalRequests) : '—'}</strong>
-          <small>{summary.availableDays ? t('monitor.failed', { count: summary.failedRequests }) : '—'}</small>
+          <small>{summary.availableDays ? summary.failedRequests > 0
+            ? <button type="button" className="underline underline-offset-2 hover:text-[var(--usage-accent)]" data-failed-requests-link="" title={t('monitor.viewFailed')} onClick={() => navigate('/monitor/requests?status=error')}>{t('monitor.failed', { count: summary.failedRequests })}</button>
+            : t('monitor.failed', { count: summary.failedRequests }) : '—'}</small>
           <div className="usage-request-pulse" aria-hidden="true">{summary.days.map(day => <i key={day.date} data-available={day.available} style={{ height: `${day.requests / peakRequests * 100}%` }} />)}</div>
         </section>
         <section className="usage-kpi"><span><CheckCircle2 />{t('dashboard.successRate')}</span><strong>{summary.successRate === null ? '—' : summary.successRate.toFixed(1) + '%'}</strong><small>{t('monitor.active', { count: summary.activeDays })}</small><div className="usage-success-meter" aria-hidden="true"><i style={{ width: `${summary.successRate ?? 0}%` }} /></div></section>

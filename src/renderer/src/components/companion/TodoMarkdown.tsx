@@ -1,13 +1,21 @@
-import { Children, createContext, isValidElement, useContext, useMemo } from 'react'
+import { Children, createContext, isValidElement, useContext, useMemo, type ComponentProps, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Pencil, Trash2 } from 'lucide-react'
-import Markdown, { type Components } from 'react-markdown'
+import Markdown, { type Components, type ExtraProps } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { isTodoTaskStatus, TODO_TASK_STATUSES, todoMarkdownSource, type MarkdownTask, type TodoTaskStatus } from '@shared/todoMarkdown'
+import { isTodoTaskStatus, markdownHeadings, TODO_TASK_STATUSES, todoMarkdownSource, type MarkdownHeading, type MarkdownTask, type TodoTaskStatus } from '@shared/todoMarkdown'
 
+const REMARK_PLUGINS = [remarkGfm]
+/** Links and images may only point to web addresses. */
+const webUrlOnly = (url: string) => /^https?:\/\//i.test(url) ? url : ''
 const TaskContext = createContext<MarkdownTask | undefined>(undefined)
+const HeadingControlsContext = createContext<((heading: MarkdownHeading) => ReactNode) | undefined>(undefined)
 const ControlsContext = createContext({ disabled: true, onChange: (_line: number, _status: TodoTaskStatus) => {},
   onEdit: (_task: MarkdownTask) => {}, onDelete: (_task: MarkdownTask) => {} })
+
+function HeadingControls({ heading }: { heading: MarkdownHeading }) {
+  return useContext(HeadingControlsContext)?.(heading)
+}
 
 function TaskCheckbox({ checked }: { checked?: boolean }) {
   const task = useContext(TaskContext), controls = useContext(ControlsContext)
@@ -40,12 +48,20 @@ function TaskActions() {
 }
 
 /** React escapes raw HTML; links and images are restricted to web URLs. No file URLs or executable HTML. */
-export function TodoMarkdown({ content, tasks, disabled, onChange, onEdit, onDelete }: {
+export function TodoMarkdown({ content, tasks, disabled, onChange, onEdit, onDelete, renderHeadingControls }: {
   content: string; tasks: MarkdownTask[]; disabled: boolean; onChange: (line: number, status: TodoTaskStatus) => void
   onEdit: (task: MarkdownTask) => void; onDelete: (task: MarkdownTask) => void
+  renderHeadingControls?: (heading: MarkdownHeading) => ReactNode
 }) {
   const source = useMemo(() => todoMarkdownSource(content, tasks), [content, tasks])
+  const headings = useMemo(() => markdownHeadings(content), [content])
   const components = useMemo<Components>(() => ({
+    ...Object.fromEntries((['h1', 'h2', 'h3', 'h4', 'h5', 'h6'] as const).map(Tag => [Tag,
+      ({ node, children }: ComponentProps<'h1'> & ExtraProps) => {
+        const heading = headings.find(item => item.line === (node?.position?.start.line || 0) - 1)
+        return <><Tag>{children}</Tag>{heading && <HeadingControls heading={heading} />}</>
+      },
+    ])),
     li: ({ node, children, className }) => {
       const task = tasks.find(item => item.line === (node?.position?.start.line || 0) - 1)
       const parts = Children.toArray(children), nested = (child: typeof parts[number]) => isValidElement(child) && (child.type === 'ul' || child.type === 'ol')
@@ -57,10 +73,12 @@ export function TodoMarkdown({ content, tasks, disabled, onChange, onEdit, onDel
     table: ({ children }) => <div className="daily-todo-table"><table>{children}</table></div>,
     a: ({ href, children }) => href ? <a href={href} target="_blank" rel="noreferrer">{children}</a> : <span>{children}</span>,
     img: ({ src, alt }) => src ? <a href={src} target="_blank" rel="noreferrer"><img src={src} alt={alt || ''} loading="lazy" /></a> : <span>{alt}</span>,
-  }), [tasks])
-  return <ControlsContext.Provider value={{ disabled, onChange, onEdit, onDelete }}><div className="daily-todo-markdown">
-    <Markdown remarkPlugins={[remarkGfm]} components={components} urlTransform={url => /^https?:\/\//i.test(url) ? url : ''}>
-      {source}
-    </Markdown>
-  </div></ControlsContext.Provider>
+  }), [tasks, headings])
+  // The note is parsed once per text, not on every render of the page around it: react-markdown does not remember
+  // its result, and the page renders for every streamed piece of a reply.
+  const rendered = useMemo(() => <Markdown remarkPlugins={REMARK_PLUGINS} components={components} urlTransform={webUrlOnly}>{source}</Markdown>, [source, components])
+  const controls = useMemo(() => ({ disabled, onChange, onEdit, onDelete }), [disabled, onChange, onEdit, onDelete])
+  return <ControlsContext.Provider value={controls}><HeadingControlsContext.Provider value={renderHeadingControls}><div className="daily-todo-markdown">
+    {rendered}
+  </div></HeadingControlsContext.Provider></ControlsContext.Provider>
 }

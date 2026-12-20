@@ -50,13 +50,58 @@ export interface OllamaImportResult {
   nodes: OllamaNodeSummary[]
 }
 
+/**
+ * Where a forced global model is served. `ollama` (also the meaning of an absent value in older
+ * configs) holds the model to Ollama nodes and the node choice; `any` routes it like a client
+ * request: providers, mappings and load balancing. Free pools and routing groups ignore it.
+ */
+export type ForcedModelScope = 'ollama' | 'any'
+export const FORCED_MODEL_SCOPES: readonly ForcedModelScope[] = ['ollama', 'any']
+
 export interface OllamaRoutingConfig {
+  /** API requests (not AI Chat) use `model` instead of the model the client asked for. */
   forceModel: boolean
   /** Route the client's model to Ollama without applying the global model override. */
   routeOriginalModel?: boolean
   model: string
+  /** See ForcedModelScope; absent means `ollama`. */
+  forceModelScope?: ForcedModelScope
   autoSelectUrl: boolean
   providerId: string
+}
+
+/** A running cooldown of an account, or of one of its models (`model` set). */
+export interface AccountRest {
+  accountId: string
+  /** The model that rests on its own (lower case); absent when the whole account rests. */
+  model?: string
+  /** Failure kind that caused the rest (see src/main/proxy/failureClass.ts). */
+  kind: string
+  /** Hard rests keep the account out of selection; soft rests only move it to the back. */
+  hard: boolean
+  /** When the rest ends (epoch milliseconds). */
+  until: number
+  /** The upstream's error text, redacted and shortened. */
+  message?: string
+}
+
+/** One upstream attempt of a request, in the order they were made. */
+export interface RequestAttempt {
+  providerId?: string
+  providerName?: string
+  accountId?: string
+  accountName?: string
+  /** Model sent upstream (after mapping), or the model that found no account. */
+  model: string
+  /** The routing-group member this attempt served, when the request went to a group. */
+  member?: string
+  success: boolean
+  status?: number
+  /** Failure kind from classifyFailure; absent on success. */
+  failureKind?: string
+  error?: string
+  /** Milliseconds from the start of the attempt to its answer (first output for streams). */
+  durationMs: number
 }
 
 export interface OllamaRoutingTestResult {

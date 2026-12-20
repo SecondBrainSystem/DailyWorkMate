@@ -1,6 +1,6 @@
 import { useShallow } from 'zustand/react/shallow'
 import { useTranslation } from 'react-i18next'
-import { Sun, Moon, Monitor, Languages, Play, Pause, Loader2, PanelLeft, Sparkles, Bot } from 'lucide-react'
+import { Sun, Moon, Monitor, Languages, Play, Pause, Loader2, PanelLeft, Sparkles, Bot, Crosshair, Keyboard } from 'lucide-react'
 import { useLocation } from 'react-router-dom'
 import { useGuardedNavigate } from './navigationGuard'
 import { useTheme } from '@/hooks/useTheme'
@@ -10,7 +10,10 @@ import { cn } from '@/lib/utils'
 import { useEffect, useState } from 'react'
 import { useSettingsStore, type Theme } from '@/stores/settingsStore'
 import { toast } from '@/hooks/use-toast'
-import type { ProxyStatus } from '@shared/types'
+import { ToastAction } from '@/components/ui/toast'
+import { shortcutLabel, useShortcutHelp } from '@/lib/shortcuts'
+import type { AppConfig, ProxyStatus } from '@shared/types'
+import { FORCED_MODEL_SETTING, forcedTarget } from '@/lib/forcedModel'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -19,6 +22,8 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+
+const AUTO_START_ASKED = 'dailyworkmate.proxy.autoStartAsked'
 
 const themeOptions = [
   { value: 'light', labelKey: 'settings.themeLight', icon: Sun },
@@ -48,6 +53,17 @@ export function Header() {
   const [port, setPort] = useState(11434)
   const [host, setHost] = useState('127.0.0.1')
   const [serviceCount, setServiceCount] = useState(0)
+  // API requests that are forced onto one model; shown next to the proxy so it is never a surprise.
+  const [forcedModel, setForcedModel] = useState<string | undefined>()
+
+  useEffect(() => {
+    if (!window.electronAPI?.config?.get) return
+    let disposed = false
+    const accept = (config: AppConfig) => { if (!disposed) setForcedModel(forcedTarget(config?.ollamaRouting)?.id) }
+    void window.electronAPI.config.get().then(accept).catch(error => console.error('[Header] Configuration:', error))
+    const unsubscribe = window.electronAPI.config.onConfigChanged?.(accept)
+    return () => { disposed = true; unsubscribe?.() }
+  }, [])
 
   useEffect(() => {
     if (!window.electronAPI?.proxy?.onStatusChanged) return
@@ -80,6 +96,7 @@ export function Header() {
         if (!await window.electronAPI.proxy.stop()) throw new Error(t('header.proxyStopFailed'))
       } else {
         if (!await window.electronAPI.proxy.start()) throw new Error(t('header.proxyStartFailed'))
+        offerAutoStart()
       }
     } catch (error) {
       console.error('Failed to toggle proxy:', error)
@@ -91,6 +108,22 @@ export function Header() {
     } finally {
       setProxyLoading(false)
     }
+  }
+
+  // After a manual start, offer once to start the local service with the app (Settings → General has the same switch).
+  const offerAutoStart = () => {
+    const { autoStartProxy, updateConfig } = useSettingsStore.getState()
+    let asked = false
+    try { asked = localStorage.getItem(AUTO_START_ASKED) === 'true'; localStorage.setItem(AUTO_START_ASKED, 'true') } catch (error) { console.warn('[Header] Auto-start prompt:', error) }
+    if (autoStartProxy || asked) return
+    toast({
+      title: t('header.autoStartTitle'),
+      description: t('header.autoStartDescription'),
+      action: <ToastAction altText={t('header.autoStartEnable')} onClick={() => {
+        void updateConfig({ autoStartProxy: true }).then(saved => { if (!saved) throw new Error(t('header.autoStartFailed')) })
+          .catch(error => toast({ title: t('common.error'), description: error instanceof Error ? error.message : String(error), variant: 'destructive' }))
+      }}>{t('header.autoStartEnable')}</ToastAction>,
+    })
   }
 
   const toggleLanguage = () => {
@@ -156,9 +189,25 @@ export function Header() {
           )}
         </button>
       </div>
+      {forcedModel && (
+        <button type="button" className="inline-flex h-7 min-w-0 max-w-[16rem] items-center gap-1.5 rounded-full border border-warning/40 bg-warning/10 px-3 text-xs font-medium text-warning transition-colors hover:bg-warning/15" data-forced-model-pill={forcedModel}
+          title={t('header.forcedModelHint', { model: forcedModel })} onClick={() => guardedNavigate(FORCED_MODEL_SETTING)}>
+          <Crosshair className="h-3 w-3 shrink-0" aria-hidden="true" />
+          <span className="truncate">{t('header.forcedModel', { model: forcedModel })}</span>
+        </button>
+      )}
       </div>
 
       <div className="flex shrink-0 items-center gap-1">
+        <button
+          onClick={() => useShortcutHelp.getState().setOpen(true)}
+          className="topbar-icon-btn"
+          title={t('shortcuts.title') + ' (' + shortcutLabel('Mod+/') + ')'}
+          aria-label={t('shortcuts.title')}
+          aria-keyshortcuts="Control+/"
+        >
+          <Keyboard />
+        </button>
         <button
           onClick={toggleLanguage}
           className="topbar-icon-btn"

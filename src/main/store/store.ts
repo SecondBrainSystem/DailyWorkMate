@@ -2,6 +2,7 @@ import { normalizeModelFeatureDefaults } from '../../shared/modelFeatures'
 import { normalizeTypography, validateTypography } from '../../shared/typography'
 import { accountUsageDate, normalizeAccountDailyUsage } from './accountUsage'
 import { isOllamaModelUsable } from '../../shared/ollamaAvailability'
+import { isPlaintextStore } from './storeFormat'
 
 /**
  * Credential Storage Module - Core Storage Implementation
@@ -447,8 +448,9 @@ export class StoreManager {
    */
   private getEncryptionKey(): string | undefined {
     const file = join(this.getStoragePath(), 'data.json')
-    // Detect the legacy plaintext file independently of OS keyring availability.
-    if (existsSync(file) && readFileSync(file, 'utf8').trimStart().startsWith('{')) return undefined
+    // Detect the legacy plaintext file independently of OS keyring availability, by its content: an encrypted
+    // file can begin with "{" by chance (see storeFormat).
+    if (existsSync(file) && isPlaintextStore(readFileSync(file))) return undefined
     // Legacy encryption identity must remain stable for existing account files.
     return 'chat2api-fixed-encryption-key-v1'
   }
@@ -1227,7 +1229,7 @@ export class StoreManager {
   /**
    * Get Request Logs
    */
-  getRequestLogs(limit?: number, filter?: { status?: 'success' | 'error'; providerId?: string; keyword?: string; offset?: number; summaryOnly?: boolean }): RequestLogEntry[] {
+  getRequestLogs(limit?: number, filter?: { status?: 'success' | 'error'; providerId?: string; accountId?: string; keyword?: string; offset?: number; summaryOnly?: boolean }): RequestLogEntry[] {
     this.ensureInitialized()
     return this.getRequestLogManager().getRequestLogs(limit, filter)
   }
@@ -1731,8 +1733,9 @@ export class StoreManager {
       })
     }
     
-    this.store!.set('sessions', remainingSessions)
-    
+    // Only a change is written: this runs every minute, and each write encrypts and replaces the whole data file.
+    if (removedCount > 0) this.store!.set('sessions', remainingSessions)
+
     return removedCount
   }
 

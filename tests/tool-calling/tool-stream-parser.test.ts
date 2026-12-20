@@ -114,3 +114,56 @@ test('generated call IDs stay stable between emitted chunks and final state', ()
   assert.equal(emittedId, 'call_0')
   assert.deepEqual(parser.flush(baseChunk), [])
 })
+
+const contentOf = (chunks: any[]) => chunks.map(chunk => chunk.choices[0].delta.content || '').join('')
+
+test('a chunk that ends like the start of a marker does not hold back the rest of the reply', () => {
+  for (const [protocol, pieces] of [
+    ['managed_xml', ['if (a <', ' b) return\n', 'const list: Array<', 'string> = []\n', 'done']],
+    ['managed_bracket', ['items[', '0] and more [', 'text] here']],
+    ['codex_responses', ['function run() {', '\n  return 1\n}', ' end']],
+  ] as const) {
+    const parser = new ToolStreamParser(plan(protocol))
+    let shown = ''
+    for (const [index, piece] of pieces.entries()) {
+      shown += contentOf(parser.push(piece, baseChunk))
+      // Everything but a possible marker beginning at the very end has reached the client.
+      const sent = pieces.slice(0, index + 1).join('')
+      assert.ok(sent.startsWith(shown) && sent.length - shown.length <= 2, `${protocol}: "${shown}" of "${sent}"`)
+    }
+    shown += contentOf(parser.flush(baseChunk))
+    assert.equal(shown, pieces.join(''), protocol)
+    assert.equal(parser.isBuffering(), false)
+    assert.equal(parser.hasEmittedToolCall(), false)
+  }
+})
+
+test('a tool call after such a false start is still recognized, and the text before it is kept', () => {
+  const parser = new ToolStreamParser(plan('managed_xml'))
+  let shown = contentOf(parser.push('compare a <', baseChunk))
+  shown += contentOf(parser.push(' b first. ', baseChunk))
+  const chunks = [...parser.push('<tool_', baseChunk), ...parser.push('calls><invoke name="default_api:read_file"><parameter name="filePath">/tmp/a</parameter></invoke></tool_calls>', baseChunk)]
+  shown += contentOf(chunks)
+  assert.equal(shown, 'compare a < b first. ')
+  assert.equal(chunks.at(-1)?.choices[0].delta.tool_calls[0].function.name, 'default_api:read_file')
+  assert.equal(parser.isBuffering(), false)
+})
+
+test('a marker quoted in a code block is text, and a real call after the block is found', () => {
+  const parser = new ToolStreamParser(plan('managed_xml'))
+  const quoted = 'Example:\n```xml\n<tool_calls><invoke name="default_api:read_file"></invoke></tool_calls>\n```\nNow for real: '
+  const chunks = parser.push(quoted + '<tool_calls><invoke name="default_api:read_file"><parameter name="filePath">/tmp/a</parameter></invoke></tool_calls>', baseChunk)
+  assert.equal(contentOf(chunks), quoted)
+  assert.equal(chunks.filter(chunk => chunk.choices[0].delta.tool_calls).length, 1)
+})
+
+test('one large chunk is searched in linear time', () => {
+  const parser = new ToolStreamParser(plan('managed_xml'))
+  // 400 KB of text full of angle brackets: this size used to block the main process for minutes.
+  const text = 'a < b && c > d; '.repeat(25_000)
+  const started = performance.now()
+  const chunks = parser.push(text, baseChunk)
+  const elapsed = performance.now() - started
+  assert.equal(contentOf(chunks), text)
+  assert.ok(elapsed < 500, `took ${Math.round(elapsed)} ms`)
+})

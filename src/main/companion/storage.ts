@@ -149,6 +149,16 @@ export class CompanionStorage {
       return { ...state, workspaces: [...state.workspaces, { id: randomUUID(), path: directory, name: path.basename(directory) || directory, writable: false }] }
     })
   }
+  /** Grants a folder the app created for the user (Daily Todo); an existing grant keeps the access the user chose. */
+  async authorizeCreatedFolder(selected: string, writable: boolean) {
+    const directory = await realpath(selected)
+    if (!(await stat(directory)).isDirectory()) throw new Error('Select a folder')
+    await this.update(state => {
+      if (state.workspaces.some(grant => path.relative(grant.path, directory) === '')) return state
+      if (state.workspaces.length >= 32) throw new Error('最多可授权 32 个文件夹。 / At most 32 folders can be authorized.')
+      return { ...state, workspaces: [...state.workspaces, { id: randomUUID(), path: directory, name: path.basename(directory) || directory, writable }] }
+    })
+  }
   async inspectFolders(paths: string[]): Promise<DroppedFolder[]> {
     if (!Array.isArray(paths) || !paths.length || paths.length > 32) throw new Error('一次请选择 1–32 个文件夹。 / Select 1–32 folders at a time.')
     const directories = await Promise.all(paths.map(localDirectory))

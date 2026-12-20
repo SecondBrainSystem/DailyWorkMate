@@ -108,7 +108,7 @@ async function newChat() {
   await waitFor(`${ready} && ${backup}.conversationId !== ${JSON.stringify(id)}`, 'new conversation saved')
 }
 async function clearChat(answer = 'Confirm') {
-  await click(button('Clear chat'))
+  await click(button('Delete chat'))
   await waitFor(`!!document.querySelector('[role="dialog"]')`, 'clear confirmation opened')
   if (answer === 'Escape') window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' })
   else await click(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent.trim() === ${JSON.stringify(answer)})`)
@@ -140,7 +140,8 @@ async function typeMessage(text) {
   await delay(40)
 }
 async function selectFeature(label, value) {
-  await click(`document.getElementById([...document.querySelectorAll('label')].find(el => el.textContent === ${JSON.stringify(label)}).htmlFor)`)
+  // AI Chat stays mounted (hidden) on other pages, so only a label that is shown counts.
+  await click(`document.getElementById([...document.querySelectorAll('label')].find(el => el.textContent === ${JSON.stringify(label)} && el.getClientRects().length > 0).htmlFor)`)
   await waitFor(`document.querySelector('[role="option"]') !== null`, 'select options')
   await click(`[...document.querySelectorAll('[role="option"]')].find(el => el.textContent.trim() === ${JSON.stringify(value)})`)
 }

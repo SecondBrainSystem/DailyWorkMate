@@ -75,6 +75,7 @@ backup/
 /deliverables/
 *.har
 /companion/.cache/
+/companion/DailyTodo/
 
 # Internal planning, bug/update records and local development documentation
 /update/

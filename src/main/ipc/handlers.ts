@@ -33,13 +33,14 @@ import { QwenAiAdapter } from '../proxy/adapters/qwen-ai'
 import { ZaiAdapter } from '../proxy/adapters/zai'
 import { OllamaNodeManager } from '../ollama/manager'
 import { testOllamaRouting } from '../ollama/routingTest'
-import type { Provider, Account, ProxyStatus, ProviderCheckResult, OAuthResult, AuthType, CredentialField, LogLevel, LogEntry, ProviderVendor, AppConfig, OllamaAuthInput } from '../../shared/types'
+import type { Provider, Account, ProxyStatus, ProviderCheckResult, OAuthResult, AuthType, CredentialField, LogLevel, LogEntry, ProviderVendor, AppConfig, OllamaAuthInput, AccountRest } from '../../shared/types'
 import type { SystemPrompt, SessionConfig, SessionRecord, ManagementApiConfig, PersistentStatistics } from '../store/types'
 import type { ProviderType } from '../oauth/types'
 import { readStartupOptions, saveStartupOptions, type StartupOptions } from '../startupOptions'
 import { addApiProvider, refreshApiModels, updateApiProvider } from '../providers/apiProviders'
 import { apiProviderStore } from '../providers/apiProviderStore'
 import type { ApiProviderInput, ApiProviderResult, ApiProviderUpdate, ApiProviderUpdateResult } from '../../shared/apiProviders'
+import { TrayManager } from '../tray/TrayManager'
 
 const updaterManager = UpdaterManager.getInstance()
 
@@ -580,6 +581,17 @@ export async function registerIpcHandlers(mainWindow: BrowserWindow | null): Pro
     return result.valid
   })
 
+  ipcMain.handle(IpcChannels.ACCOUNTS_HEALTH, async (): Promise<AccountRest[]> => loadBalancer.healthSnapshot())
+
+  ipcMain.handle(IpcChannels.ACCOUNTS_CLEAR_HEALTH, async (_, accountId: unknown): Promise<boolean> => {
+    if (typeof accountId !== 'string' || !accountId.trim() || accountId.length > 200) throw new Error('账户 ID 无效。 / Invalid account ID.')
+    if (!storeManager.getAccountById(accountId)) throw new Error('账户不存在或已删除。 / The account does not exist or was deleted.')
+    // An explicit user action: a failure is reported to the UI instead of being logged and ignored.
+    loadBalancer.clearAccountCooldowns(accountId)
+    storeManager.addLog('info', 'Cleared account cooldowns: cleared by the user', { accountId })
+    return true
+  })
+
   ipcMain.handle(IpcChannels.ROUTING_GROUPS_GET, async (): Promise<RoutingGroup[]> => {
     return readRoutingGroups(storeManager.getConfig().routingGroups).groups
   })
@@ -740,6 +752,7 @@ export async function registerIpcHandlers(mainWindow: BrowserWindow | null): Pro
   ipcMain.handle(IpcChannels.LOGS_GET, async (_, filter?: {
     level?: LogLevel | 'all'
     providerId?: string
+    requestId?: string
     keyword?: string
     startTime?: number
     endTime?: number
@@ -781,6 +794,7 @@ export async function registerIpcHandlers(mainWindow: BrowserWindow | null): Pro
     summaryOnly?: boolean
     status?: 'success' | 'error'
     providerId?: string
+    accountId?: string
     limit?: number
   }) => {
     return storeManager.getRequestLogs(filter?.limit, filter)
@@ -871,6 +885,7 @@ export async function registerIpcHandlers(mainWindow: BrowserWindow | null): Pro
     const config = storeManager.getConfig()
     if (config.minimizeToTray) {
       mainWindow?.hide()
+      TrayManager.getInstance().notifyHiddenOnce()
     } else {
       app.quit()
     }

@@ -97,3 +97,17 @@ test('AppLogManager applies filters, pagination, stats, and trend data', async (
 
   manager.flushSync()
 })
+
+test('AppLogManager filters the entries of one proxy request by its request ID', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'app-log-manager-request-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const manager = new AppLogManager({ storageDir: root, maxEntries: 10 })
+  await manager.initialize()
+  const now = Date.now()
+  manager.addLog({ ...createLog('1', now), requestId: 'chatcmpl-a' })
+  manager.addLog({ ...createLog('2', now + 1), requestId: 'chatcmpl-b' })
+  manager.addLog({ ...createLog('3', now + 2), requestId: 'chatcmpl-a' })
+  manager.addLog(createLog('4', now + 3))
+  assert.deepEqual(manager.getLogs({ requestId: 'chatcmpl-a' }).map(entry => entry.id), ['3', '1'])
+  assert.equal(manager.getLogs().length, 4)
+})

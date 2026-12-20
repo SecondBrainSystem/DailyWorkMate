@@ -3,6 +3,9 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import { startFreeProxy } from '../fixtures/free-proxy.cjs'
 
+// These tests stub the global fetch; the OpenCode lane would otherwise send through a real Bun child.
+process.env.DAILYWORKMATE_OPENCODE_TRANSPORT = 'node'
+
 const transportFetch = globalThis.fetch
 const models = [
   { id: 'kilo-free/test/free', apiModel: 'test/free', name: 'Kilo Test', parameters: ['tools','max_tokens','reasoning'] },
@@ -19,7 +22,7 @@ before(async () => {
     })
   }
   test.mock.method(globalThis, 'fetch', async (url, init) => {
-    assert.ok(['https://api.kilo.ai/api/gateway/chat/completions','https://opencode.ai/inference/v1/chat/completions'].includes(url))
+    assert.ok(['https://ai-gateway.kilo.ai/api/v1/chat/completions','https://opencode.ai/inference/openai/v1/chat/completions'].includes(url))
     const body = JSON.parse(init.body)
     calls.push({ url, body, headers: init.headers, signal: init.signal })
     assert.ok(!JSON.stringify(init.headers).includes(proxy.key), 'Local API key must not reach upstream')

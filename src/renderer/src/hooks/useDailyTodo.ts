@@ -1,13 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { CompanionAPI, CompanionMessage, TodoCopyMode, WorkspaceGrant } from '@shared/companion'
+import type { CompanionAPI, CompanionMessage, CompanionSnapshot, TodoCopyMode, WorkspaceGrant } from '@shared/companion'
 import { DAILY_NOTE_LIMIT, dailyChatDraft, dailySourceId, discoverDailyTodos, mentionsDailyTodo, parseDailyMemo, rankDailySources, type DailyMemo, type DailyTodoDiscovery } from '@/lib/dailyTodo'
 import { editMarkdownTask, setMarkdownTask, type TodoTaskEdit, type TodoTaskStatus } from '@shared/todoMarkdown'
 
 const emptyDiscovery: DailyTodoDiscovery = { sources: [], matched: false, errors: [], limited: false }
+// Global (every workspace): the user closed the note, or chose to add a Daily Todo folder later.
+const HIDDEN_KEY = 'dailyworkmate.dailyTodo.hidden'
+const FOLDER_SETUP_KEY = 'dailyworkmate.dailyTodo.folderSetup'
+const readFlag = (key: string, value: string) => { try { return localStorage.getItem(key) === value } catch { return false } }
+const writeFlag = (key: string, value: string | null) => {
+  try { if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, value) }
+  catch (error) { console.warn('[DailyTodo] Save preference:', error) }
+}
 
-export function useDailyTodo({ api, workspaces, messages, workspaceId, active, busy }: {
+export function useDailyTodo({ api, workspaces, messages, workspaceId, active, busy, onSnapshot }: {
   api: CompanionAPI | undefined; workspaces: WorkspaceGrant[]; messages: CompanionMessage[]
   workspaceId: string; active: boolean; busy: boolean
+  /** The folder grants changed (a Daily Todo folder was created and authorized). */
+  onSnapshot: (snapshot: CompanionSnapshot) => void
 }) {
   const key = 'dailyworkmate.dailyTodo.v1:' + (workspaceId || 'personal')
   const [stored, setStored] = useState<{ key: string; value: DailyMemo } | null>(null)
@@ -22,17 +32,24 @@ export function useDailyTodo({ api, workspaces, messages, workspaceId, active, b
   const operating = useRef(false)
   const [revision, setRevision] = useState(0)
   const [loading, setLoading] = useState(false)
+  const [hidden, setHidden] = useState(() => readFlag(HIDDEN_KEY, 'true'))
+  const [folderLater, setFolderLater] = useState(() => readFlag(FOLDER_SETUP_KEY, 'later'))
+  const [folderSetup, setFolderSetup] = useState<{ busy: '' | 'pick' | 'app'; error: string; created: string }>({ busy: '', error: '', created: '' })
   // Snapshot refreshes create new arrays. Only real authorization changes restart discovery.
   const grantsIdentity = JSON.stringify(workspaces.map(({ id, name, path, writable }) => ({ id, name, path, writable })))
   const grants = useMemo<WorkspaceGrant[]>(() => JSON.parse(grantsIdentity), [grantsIdentity])
-  const found = discovery.identity === grantsIdentity ? discovery.value : emptyDiscovery
-  const sources = rankDailySources(found.sources, workspaceId)
+  const scanned = discovery.identity === grantsIdentity
+  const found = scanned ? discovery.value : emptyDiscovery
+  const sources = useMemo(() => rankDailySources(found.sources, workspaceId), [found.sources, workspaceId])
   const source = memo?.sourceId === 'personal' ? undefined : sources.find(item => item.id === memo?.sourceId) || sources[0]
   const writable = !source || grants.some(grant => grant.id === source.workspaceId && grant.writable)
   const context = key + grantsIdentity + (source?.id || '')
   const currentContext = useRef(context)
   currentContext.current = context
-  const mentioned = useMemo(() => messages.some(message => mentionsDailyTodo(message.content)), [messages])
+  // Looked for when a message is added or removed and when a reply ends, not for every streamed piece of the
+  // reply: the search reads the whole conversation.
+  const mentioned = useMemo(() => messages.some(message => mentionsDailyTodo(message.content)),
+    [messages.length, messages[0]?.id, messages[messages.length - 1]?.id, busy]) // eslint-disable-line react-hooks/exhaustive-deps
   const draft = useMemo(() => busy ? '' : dailyChatDraft(messages), [messages, busy])
 
   useEffect(() => {
@@ -57,38 +74,47 @@ export function useDailyTodo({ api, workspaces, messages, workspaceId, active, b
     save({ ...memo, enabled: true, text: draft })
   }, [draft, memo, save])
 
+  // Folders are looked through and the note is read again only while the note can be seen: not once it was
+  // closed, and not while the window is hidden. A repeat that finds nothing new changes no state, so the page is
+  // not rendered again every few seconds for it.
+  const offScreen = () => typeof document !== 'undefined' && document.hidden
   useEffect(() => {
-    if (!api || !active) return
+    if (!api || !active || hidden) return
     let cancelled = false, timer: ReturnType<typeof setTimeout>
-    const scan = async () => {
-      setLoading(true)
+    const scan = async (first: boolean) => {
+      if (!first && offScreen()) { timer = setTimeout(() => void scan(false), 15000); return }
+      if (first) setLoading(true)
       const value = await discoverDailyTodos(api, grants, () => cancelled)
       if (cancelled) return
-      setDiscovery({ identity: grantsIdentity, value }); setLoading(false)
-      timer = setTimeout(() => void scan(), 15000)
+      setDiscovery(current => current.identity === grantsIdentity && JSON.stringify(current.value) === JSON.stringify(value) ? current : { identity: grantsIdentity, value })
+      if (first) setLoading(false)
+      timer = setTimeout(() => void scan(false), 15000)
     }
-    void scan()
-    return () => { cancelled = true; clearTimeout(timer) }
-  }, [api, active, grants, grantsIdentity, revision])
+    void scan(true)
+    return () => { cancelled = true; clearTimeout(timer); setLoading(false) }
+  }, [api, active, hidden, grants, grantsIdentity, revision])
 
   useEffect(() => {
-    if (!api || !active || !source || operation) return
+    if (!api || !active || hidden || !source || operation) return
     const { id, workspaceId, relativePath } = source
     let cancelled = false, timer: ReturnType<typeof setTimeout>
-    const read = async () => {
+    const read = async (first: boolean) => {
+      if (!first && offScreen()) { timer = setTimeout(() => void read(false), 5000); return }
       const generation = mutation.current
-      setReading(current => current.id === id ? { ...current, loading: true } : { id, content: '', revision: '', error: '', loading: true })
+      // Only the first read shows the note as loading; the quiet repeats every five seconds do not.
+      if (first) setReading(current => current.id === id ? { ...current, loading: true } : { id, content: '', revision: '', error: '', loading: true })
       try {
-        const document = await api.readTodo(workspaceId, relativePath)
-        if (!cancelled && generation === mutation.current) setReading({ id, ...document, error: '', loading: false })
+        const file = await api.readTodo(workspaceId, relativePath)
+        if (!cancelled && generation === mutation.current) setReading(current => current.id === id && !current.loading && !current.error
+          && current.revision === file.revision && current.content === file.content ? current : { id, ...file, error: '', loading: false })
       } catch (error) {
-        if (!cancelled && generation === mutation.current) setReading(current => ({ ...current, id, error: String(error), loading: false }))
+        if (!cancelled && generation === mutation.current) setReading(current => current.id === id && !current.loading && current.error === String(error) ? current : { ...current, id, error: String(error), loading: false })
       }
-      if (!cancelled) timer = setTimeout(() => void read(), 5000)
+      if (!cancelled) timer = setTimeout(() => void read(false), 5000)
     }
-    void read()
+    void read(true)
     return () => { cancelled = true; clearTimeout(timer) }
-  }, [api, active, source?.id, grantsIdentity, revision, operation])
+  }, [api, active, hidden, source?.id, grantsIdentity, revision, operation])
 
   const personal = memo?.text || ''
   const content = source ? (reading.id === source.id ? reading.content : '') : memo?.edited ? personal : personal || draft
@@ -155,8 +181,32 @@ export function useDailyTodo({ api, workspaces, messages, workspaceId, active, b
       if (currentContext.current === context) setWriteError(String(error))
     } finally { operating.current = false; setOperation(''); setRevision(value => value + 1) }
   }
+  const createFolder = async (location: 'pick' | 'app') => {
+    if (!api || folderSetup.busy) return
+    setFolderSetup({ busy: location, error: '', created: '' })
+    try {
+      const result = await api.createDailyTodoFolder(location)
+      if (!result) { setFolderSetup({ busy: '', error: '', created: '' }); return }
+      // Show the new folder's note rather than a previously chosen personal note.
+      save({ enabled: true, text: memo?.text || '', ...(memo?.edited ? { edited: true } : {}) })
+      writeFlag(FOLDER_SETUP_KEY, null); setFolderLater(false)
+      onSnapshot(result.snapshot)
+      setFolderSetup({ busy: '', error: '', created: result.path })
+    } catch (error) {
+      console.warn('[DailyTodo] Create folder:', error)
+      setFolderSetup({ busy: '', error: error instanceof Error ? error.message : String(error), created: '' })
+    }
+  }
   return {
-    visible: mentioned || !!memo?.enabled || found.matched,
+    visible: !hidden && (mentioned || !!memo?.enabled || found.matched),
+    /** No authorized folder looks like a Daily Todo folder: ask before showing the note, unless the user chose "later". */
+    folderSetup: !scanned ? 'checking' as const : found.matched ? 'done' as const : folderLater ? 'later' as const : 'ask' as const,
+    folderBusy: folderSetup.busy, folderError: folderSetup.error, folderCreated: folderSetup.created,
+    createFolder: (location: 'pick' | 'app') => { void createFolder(location) },
+    postponeFolder: () => { writeFlag(FOLDER_SETUP_KEY, 'later'); setFolderLater(true); setFolderSetup({ busy: '', error: '', created: '' }) },
+    askFolder: () => { writeFlag(FOLDER_SETUP_KEY, null); setFolderLater(false) },
+    show: () => { writeFlag(HIDDEN_KEY, null); setHidden(false); save({ ...(memo || { text: '' }), enabled: true }) },
+    hide: () => { writeFlag(HIDDEN_KEY, 'true'); setHidden(true) },
     sources, source, content, personal, draft, writable, operation, writeError, copiedPath, changeTask, editTask, copyToday,
     identity: context,
     ready: !source || reading.id === source.id && !!reading.revision && !reading.error,

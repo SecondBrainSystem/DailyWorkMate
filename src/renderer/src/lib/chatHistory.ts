@@ -1,4 +1,5 @@
 import { normalizeChatWorkspace, restoreOmittedImages, type PersistedChatState } from './chatWorkspace.ts'
+import { showAttachedFiles } from './attachedFiles.ts'
 
 export const CHAT_HISTORY_DB = 'dailyworkmate.chat.history.v1'
 
@@ -31,12 +32,13 @@ export function createConversation(state: PersistedChatState, now = Date.now()):
 export function conversationSummary(state: ChatConversation): ChatHistorySummary | undefined {
   if (!state.messages.length && !state.draft?.trim() && !state.draftAttachments?.length) return undefined
   const first = state.messages.find(message => message.role === 'user')
-  const title = first?.content || first?.attachments?.[0]?.name || state.draft || state.draftAttachments?.[0]?.name || ''
+  // Assistant chat messages carry their text files inline; the list names the files instead of quoting them.
+  const title = showAttachedFiles(first?.content || '') || first?.attachments?.[0]?.name || state.draft || state.draftAttachments?.[0]?.name || ''
   const last = state.messages[state.messages.length - 1]
   return {
     id: state.conversationId,
     title: title.replace(/\s+/g, ' ').trim().slice(0, 80),
-    preview: (last?.content || last?.reasoning || state.draft || '').replace(/\s+/g, ' ').slice(0, 140),
+    preview: showAttachedFiles(last?.content || last?.reasoning || state.draft || '').replace(/\s+/g, ' ').slice(0, 140),
     model: state.model,
     promptId: state.promptId,
     messageCount: state.messages.length,

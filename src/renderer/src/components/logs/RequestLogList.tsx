@@ -9,11 +9,14 @@ import { toast } from '@/hooks/use-toast'
 import { RequestLogDetail } from './RequestLogDetail'
 import { useSearchParams } from 'react-router-dom'
 import { Input } from '@/components/ui/input'
-import { Trash2, RefreshCw } from 'lucide-react'
+import { Trash2, RefreshCw, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import type { RequestAttempt } from '@shared/types'
 
 interface RequestLogEntry {
   id: string
+  requestId?: string
+  attempts?: RequestAttempt[]
   timestamp: number
   status: 'success' | 'error'
   statusCode: number
@@ -40,7 +43,10 @@ interface RowProps {
   onSelectLog: (log: RequestLogEntry) => void
 }
 
-const ITEM_HEIGHT = 72
+const ITEM_HEIGHT = 84
+/** Free pools answer without a configured provider; they can still be filtered. */
+const FREE_POOLS = [{ id: 'opencode-free', name: 'OpenCode Free' }, { id: 'kilo-free', name: 'Kilo Free' }]
+const ALL = 'all'
 
 const SUCCESS_BADGE = 'border-[color-mix(in_srgb,var(--success)_30%,transparent)] bg-[color-mix(in_srgb,var(--success)_10%,transparent)] text-[var(--success)]'
 const WARNING_BADGE = 'border-[color-mix(in_srgb,var(--warning)_30%,transparent)] bg-[color-mix(in_srgb,var(--warning)_10%,transparent)] text-[var(--warning)]'
@@ -67,16 +73,32 @@ function formatLatency(ms: number) {
 
 export function RequestLogList() {
   const { t, i18n } = useTranslation()
-  const [params] = useSearchParams()
+  // Filters live in the URL (?q=&status=&provider=&account=), so they survive leaving the page and
+  // other pages can link to a filtered list.
+  const [params, setParams] = useSearchParams()
   const highlight = params.get('highlight')
-  const [keyword, setKeyword] = useState('')
+  const keyword = params.get('q') || ''
+  const statusParam = params.get('status')
+  const statusFilter: 'all' | 'success' | 'error' = statusParam === 'success' || statusParam === 'error' ? statusParam : 'all'
+  const providerFilter = params.get('provider') || ''
+  const accountFilter = params.get('account') || ''
+  const setFilter = useCallback((key: 'q' | 'status' | 'provider' | 'account', value: string) => {
+    setParams(current => {
+      const next = new URLSearchParams(current)
+      if (value && value !== ALL) next.set(key, value)
+      else next.delete(key)
+      next.delete('highlight')
+      return next
+    }, { replace: true })
+  }, [setParams])
+  const [providers, setProviders] = useState<{ id: string; name: string }[]>([])
+  const [accountNames, setAccountNames] = useState<Record<string, string>>({})
   const [page, setPage] = useState(0)
   const [hasMore, setHasMore] = useState(false)
   const [loadError, setLoadError] = useState('')
   const [logs, setLogs] = useState<RequestLogEntry[]>([])
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [selectedLog, setSelectedLog] = useState<RequestLogEntry | null>(null)
-  const [statusFilter, setStatusFilter] = useState<'all' | 'success' | 'error'>('all')
   const [isLoading, setIsLoading] = useState(true)
   const [showClearDialog, setShowClearDialog] = useState(false)
   const [isClearing, setIsClearing] = useState(false)
@@ -84,10 +106,26 @@ export function RequestLogList() {
   const containerRef = useRef<HTMLDivElement>(null)
   const [containerSize, setContainerSize] = useState({ width: 800, height: 400 })
 
+  useEffect(() => {
+    let active = true
+    void Promise.all([window.electronAPI.providers.getAll(), window.electronAPI.accounts.getAll()]).then(([list, accounts]) => {
+      if (!active) return
+      setProviders([...list.filter(provider => !FREE_POOLS.some(pool => pool.id === provider.id)).map(provider => ({ id: provider.id, name: provider.name })), ...FREE_POOLS])
+      setAccountNames(Object.fromEntries(accounts.map(account => [account.id, account.name])))
+    }).catch(error => { if (active) setLoadError(String(error)) })
+    return () => { active = false }
+  }, [])
+
+  const filterArgs = useMemo(() => ({
+    keyword,
+    ...(statusFilter === 'all' ? {} : { status: statusFilter }),
+    ...(providerFilter ? { providerId: providerFilter } : {}),
+    ...(accountFilter ? { accountId: accountFilter } : {}),
+  }), [keyword, statusFilter, providerFilter, accountFilter])
+
   const fetchLogs = useCallback(async () => {
     try {
-      const filter = statusFilter === 'all' ? {} : { status: statusFilter }
-      const result = await window.electronAPI?.requestLogs?.get({ ...filter, keyword, offset: page * 100, limit: 101, summaryOnly: true })
+      const result = await window.electronAPI?.requestLogs?.get({ ...filterArgs, offset: page * 100, limit: 101, summaryOnly: true })
       if (result) {
         setHasMore(result.length > 100)
         const entries = result.slice(0, 100)
@@ -99,9 +137,9 @@ export function RequestLogList() {
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : String(error))
     }
-  }, [statusFilter, keyword, page])
+  }, [filterArgs, page])
 
-  useEffect(() => { setPage(0) }, [statusFilter, keyword])
+  useEffect(() => { setPage(0) }, [filterArgs])
   useEffect(() => { if (highlight) void window.electronAPI.requestLogs.getById(highlight).then(log => { if (log) setSelectedLog(log) }).catch(error => setLoadError(String(error))) }, [highlight])
   const refreshLogs = useCallback(async () => {
     await fetchLogs()
@@ -182,7 +220,7 @@ export function RequestLogList() {
           onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelectLog(log) } }}
           onClick={() => onSelectLog(log)}
         >
-          <div className="flex h-[64px] cursor-pointer items-center gap-3 rounded-lg border border-transparent px-3 transition-colors hover:border-border hover:bg-muted/40">
+          <div className="flex h-[76px] cursor-pointer items-center gap-3 rounded-lg border border-transparent px-3 transition-colors hover:border-border hover:bg-muted/40">
             <Badge variant="outline" className={cn('min-w-[3.25rem] justify-center font-mono tabular-nums', getStatusColor(log.status, log.statusCode))}>
               {log.statusCode}
             </Badge>
@@ -202,7 +240,11 @@ export function RequestLogList() {
                     <span>{log.accountName}</span>
                   </>
                 )}
+                {(log.attempts?.length || 0) > 1 && <span className="rounded-full border px-1.5 tabular-nums" title={t('logs.attempts.title')}>{t('logs.attempts.count', { count: log.attempts!.length })}</span>}
               </div>
+              {log.status === 'error' && log.errorMessage && (
+                <p className="mt-0.5 truncate text-xs text-[var(--error)]" title={log.errorMessage} data-request-log-error="">{log.errorMessage}</p>
+              )}
             </div>
 
             <div className="flex items-center gap-4 text-xs text-muted-foreground flex-shrink-0">
@@ -213,7 +255,7 @@ export function RequestLogList() {
         </div>
       )
     },
-    [locale]
+    [locale, t]
   )
 
   const rowProps = useMemo<RowProps>(() => ({
@@ -225,8 +267,18 @@ export function RequestLogList() {
     <div className="flex flex-col h-full">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
-          <Input className="w-60" value={keyword} onChange={event => setKeyword(event.target.value)} aria-label={t('common.search')} placeholder={t('common.search')} />
-          <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as 'all' | 'success' | 'error')}>
+          <Input className="w-60" value={keyword} onChange={event => setFilter('q', event.target.value)} aria-label={t('common.search')} placeholder={t('logs.searchPlaceholder')} />
+          <Select value={providerFilter || ALL} onValueChange={value => setFilter('provider', value)}>
+            <SelectTrigger className="w-[12rem]" aria-label={t('logs.provider')}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL}>{t('logs.allProviders')}</SelectItem>
+              {providerFilter && !providers.some(provider => provider.id === providerFilter) && <SelectItem value={providerFilter}>{providerFilter}</SelectItem>}
+              {providers.map(provider => <SelectItem key={provider.id} value={provider.id}>{provider.name}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <Select value={statusFilter} onValueChange={value => setFilter('status', value)}>
             <SelectTrigger className="w-[9rem]" aria-label={t('logs.filter')}>
               <SelectValue placeholder={t('logs.filter')} />
             </SelectTrigger>
@@ -240,7 +292,7 @@ export function RequestLogList() {
         <div className="flex items-center gap-2">
           <Button variant="outline" size="sm" onClick={async () => {
             try {
-              const result = await window.electronAPI.requestLogs.get({ keyword, ...(statusFilter === 'all' ? {} : { status: statusFilter }) })
+              const result = await window.electronAPI.requestLogs.get(filterArgs)
               const url = URL.createObjectURL(new Blob([JSON.stringify(result, null, 2)], { type: 'application/json' }))
               const link = document.createElement('a'); link.href = url; link.download = 'dailyworkmate-request-logs.json'; link.click(); URL.revokeObjectURL(url)
             } catch (error) { setLoadError(String(error)) }
@@ -257,6 +309,17 @@ export function RequestLogList() {
       </div>
 
       {loadError && <p role="alert" className="mb-3 text-sm text-destructive">{loadError}</p>}
+      {accountFilter && (
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
+          <span className="text-muted-foreground">{t('common.filter')}:</span>
+          <Badge variant="secondary" className="gap-1" data-request-log-account-filter={accountFilter}>
+            {t('logs.account')}: {accountNames[accountFilter] || accountFilter}
+            <button type="button" className="rounded-sm opacity-70 hover:opacity-100" aria-label={`${t('common.reset')} ${t('logs.account')}`} onClick={() => setFilter('account', '')}>
+              <X className="h-3 w-3" />
+            </button>
+          </Badge>
+        </div>
+      )}
       <div ref={containerRef} className="flex-1">
         {isLoading ? (
           <div className="flex items-center justify-center h-32 text-muted-foreground">

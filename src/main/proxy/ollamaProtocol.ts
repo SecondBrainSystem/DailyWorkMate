@@ -2,6 +2,7 @@ import { Transform } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
 import { jsonSseTransform } from './jsonSseTransform.ts'
 import { createThinkTagStreamSplitter } from './protocol/thinkTags.ts'
+import { mergeToolName } from './protocol/toolName.ts'
 import type { ChatCompletionRequest, ChatMessage } from './types'
 import { ModelFeatureError, normalizeFeatureRequest, ollamaThinking } from './modelFeatures.ts'
 import { explicitThinking } from '../../shared/modelFeatures.ts'
@@ -686,6 +687,8 @@ function openAIUsageFromClaude(counts: ClaudeUsageCounts): Record<string, unknow
 }
 
 export function createClaudeToOpenAIStream(model: string): Transform {
+  /** Claude block indexes of tool calls whose arguments have started to arrive. */
+  const argued = new Set<number>()
   const completionId = id('chatcmpl')
   const created = Math.floor(Date.now() / 1000)
   const tools = new Map<number, number>()
@@ -718,16 +721,23 @@ export function createClaudeToOpenAIStream(model: string): Transform {
       if (block.type === 'tool_use') {
         const index = tools.size
         tools.set(data.index, index)
-        emit(target, { tool_calls: [{ index, id: block.id || id('call'), type: 'function', function: {
-          name: block.name, arguments: block.input && Object.keys(block.input).length ? JSON.stringify(block.input) : '',
-        } }] })
+        const input = block.input && Object.keys(block.input).length ? JSON.stringify(block.input) : ''
+        if (input) argued.add(data.index)
+        emit(target, { tool_calls: [{ index, id: block.id || id('call'), type: 'function', function: { name: block.name, arguments: input } }] })
       }
+    }
+    // A tool called without arguments streams no JSON at all. It is closed as an empty object: a Chat client would
+    // otherwise keep "arguments": "" in its history, which is not JSON.
+    if (data.type === 'content_block_stop' && tools.has(data.index) && !argued.has(data.index)) {
+      argued.add(data.index)
+      emit(target, { tool_calls: [{ index: tools.get(data.index), function: { arguments: '{}' } }] })
     }
     if (data.type === 'content_block_delta') {
       const delta = data.delta || {}
       if (delta.type === 'text_delta') emit(target, { content: delta.text })
       if (delta.type === 'thinking_delta') emit(target, { reasoning_content: delta.thinking })
       if (delta.type === 'input_json_delta' && tools.has(data.index)) {
+        if (delta.partial_json) argued.add(data.index)
         emit(target, { tool_calls: [{ index: tools.get(data.index), function: { arguments: delta.partial_json } }] })
       }
     }
@@ -771,7 +781,7 @@ export function createOpenAISseToOllamaStream(model: string): Transform {
     if (delta.content || delta.reasoning_content) emit(target, { content: delta.content || '', ...(delta.reasoning_content ? { thinking: delta.reasoning_content } : {}) })
     for (const call of delta.tool_calls || []) {
       const previous = tools.get(call.index || 0) || { name: '', arguments: '' }
-      tools.set(call.index || 0, { name: previous.name + (call.function?.name || ''), arguments: previous.arguments + (call.function?.arguments || '') })
+      tools.set(call.index || 0, { name: mergeToolName(previous.name, call.function?.name || ''), arguments: previous.arguments + (call.function?.arguments || '') })
     }
     if (choice.finish_reason) finishReason = choice.finish_reason
   }, finish)
@@ -835,7 +845,7 @@ export function createOpenAISseToClaudeStream(model: string): Transform {
     for (const call of delta.tool_calls || []) {
       const toolIndex = call.index || 0
       const previous = pendingTools.get(toolIndex) || { id: call.id || id('toolu'), name: '', arguments: '' }
-      pendingTools.set(toolIndex, { id: call.id || previous.id, name: previous.name + (call.function?.name || ''), arguments: previous.arguments + (call.function?.arguments || '') })
+      pendingTools.set(toolIndex, { id: call.id || previous.id, name: mergeToolName(previous.name, call.function?.name || ''), arguments: previous.arguments + (call.function?.arguments || '') })
     }
     if (choice.finish_reason) finishReason = choice.finish_reason
   }, finish)

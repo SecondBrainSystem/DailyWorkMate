@@ -4,6 +4,10 @@ const fs = require('node:fs/promises')
 const path = require('node:path')
 const { startFreeProxy } = require('../tests/fixtures/free-proxy.cjs')
 const directory = path.resolve('tmp/qa/free-proxy-live-' + Date.now())
+// The OpenCode free lane sends through Bun; outside the app, use the dev OpenCode runtime (a Bun executable).
+const devRuntime = path.resolve('companion/runtime/opencode-v2/node_modules/@opencode/cli/bin/opencode.exe')
+if (!process.env.DAILYWORKMATE_BUN && require('node:fs').existsSync(devRuntime)) process.env.DAILYWORKMATE_BUN = devRuntime
+delete process.env.DAILYWORKMATE_OPENCODE_TRANSPORT
 ;(async () => {
   const port = process.argv.includes('--port') ? Number(process.argv[process.argv.indexOf('--port') + 1]) : 0
   const forceRouting = process.argv.includes('--force-routing')
@@ -19,7 +23,10 @@ const directory = path.resolve('tmp/qa/free-proxy-live-' + Date.now())
     report.models = catalog.data.map(model => model.id)
     report.catalogue = { kilo: catalog.kilo, opencode: catalog.opencode }
     console.log(JSON.stringify({ endpoint: proxy.endpoint, models: report.models.length, catalogue: report.catalogue }))
-    const selected = ['opencode-free/deepseek-v4.1-flash-free', 'kilo-free/cohere/north-mini-code:free'].filter(model => !source || model.startsWith(source + '-free/'))
+    // Kilo's free list changes often: take its own free router when listed, else the first free model.
+    const kilo = report.models.includes('kilo-free/kilo-auto/free') ? 'kilo-free/kilo-auto/free' : report.models.find(model => model.startsWith('kilo-free/'))
+    const opencode = process.argv.includes('--model') ? process.argv[process.argv.indexOf('--model') + 1] : 'opencode-free/deepseek-v4.1-flash-free'
+    const selected = [opencode, kilo].filter(model => model && (!source || model.startsWith(source + '-free/')))
     for (const model of selected) {
       assert.ok(report.models.includes(model), 'Smoke model not in current free catalogue: ' + model)
       if (forceRouting) proxy.api.state.config = { ...proxy.api.state.config,

@@ -21,6 +21,8 @@ import type {
   OllamaImportResult,
   OllamaModelMetadata,
   OllamaNodeSummary,
+  AccountRest,
+  RequestAttempt,
 } from '../shared/types'
 
 const proxyAPI = {
@@ -229,6 +231,14 @@ const accountsAPI = {
 
   clearChats: (accountId: string): Promise<{ success: boolean; error?: string }> =>
     ipcRenderer.invoke(IpcChannels.ACCOUNTS_CLEAR_CHATS, accountId),
+
+  /** Running cooldowns of every account and account + model. */
+  health: (): Promise<AccountRest[]> =>
+    ipcRenderer.invoke(IpcChannels.ACCOUNTS_HEALTH),
+
+  /** Lift every cooldown of the account; rejects with a readable message when it cannot. */
+  clearHealth: (accountId: string): Promise<boolean> =>
+    ipcRenderer.invoke(IpcChannels.ACCOUNTS_CLEAR_HEALTH, accountId),
 }
 
 type ProviderType = ProviderVendor
@@ -297,6 +307,7 @@ const oauthAPI = {
 interface LogFilter {
   level?: LogLevel | 'all'
   providerId?: string
+  requestId?: string
   keyword?: string
   startTime?: number
   endTime?: number
@@ -351,6 +362,8 @@ const logsAPI = {
 
 interface RequestLogEntry {
   id: string
+  requestId?: string
+  attempts?: RequestAttempt[]
   timestamp: number
   status: 'success' | 'error'
   statusCode: number
@@ -358,6 +371,7 @@ interface RequestLogEntry {
   url: string
   model: string
   actualModel?: string
+  servedModel?: string
   providerId?: string
   providerName?: string
   accountId?: string
@@ -369,6 +383,7 @@ interface RequestLogEntry {
   responseStatus: number
   responsePreview?: string
   responseBody?: string
+  usage?: { input: number; output: number; cacheRead: number; cacheWrite: number; reasoning: number; total: number }
   latency: number
   isStream: boolean
   errorMessage?: string
@@ -381,6 +396,7 @@ interface RequestLogFilter {
   summaryOnly?: boolean
   status?: 'success' | 'error'
   providerId?: string
+  accountId?: string
   limit?: number
 }
 

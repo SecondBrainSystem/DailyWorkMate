@@ -3,6 +3,8 @@ import type { LogLevel } from '../store/types.ts'
 export interface AppLogFilter {
   level?: LogLevel | 'all'
   providerId?: string
+  /** Entries of one proxy request (the request log's requestId). */
+  requestId?: string
   keyword?: string
   startTime?: number
   endTime?: number

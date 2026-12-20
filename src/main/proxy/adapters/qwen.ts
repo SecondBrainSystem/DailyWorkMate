@@ -1,4 +1,5 @@
 import { safeConsole } from '../../../shared/safeConsole.ts'
+import { utf8Decoder } from './utf8.ts'
 /**
  * Qwen Adapter
  * Implements Qwen (Tongyi Qianwen) web API protocol
@@ -880,9 +881,10 @@ export class QwenStreamHandler {
       return transStream
     }
 
+    const decode = utf8Decoder()
     decompressStream.on('data', (bufferChunk: Buffer) => {
       if (streamEnded) return
-      buffer += bufferChunk.toString()
+      buffer += decode(bufferChunk)
       processBuffer()
     })
     decompressStream.once('error', (err: Error) => {
@@ -1133,9 +1135,10 @@ export class QwenStreamHandler {
         return
       }
 
+      const decode = utf8Decoder()
       decompressStream.on('data', (chunk: Buffer) => {
         if (resolved) return
-        buffer += chunk.toString()
+        buffer += decode(chunk)
         processBuffer()
       })
       decompressStream.once('error', (err: Error) => {

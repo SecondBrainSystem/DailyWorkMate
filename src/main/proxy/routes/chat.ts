@@ -48,6 +48,8 @@ router.post('/completions', async (ctx: Context) => {
   const { result, selection } = dispatched
   ctx.state.dispatchSelection = selection
   ctx.state.routedModel = dispatched.routedModel
+  ctx.state.requestId = requestId
+  ctx.state.requestAttempts = dispatched.attempts
   const free = freeModelSource(dispatched.routedModel || selection?.actualModel || request.model)
   const actualModel = selection?.actualModel || (free?.apiModel || request.model)
   const latency = Date.now() - startTime
@@ -55,6 +57,7 @@ router.post('/completions', async (ctx: Context) => {
   // Bodies can be up to 50MB; serialize them only when request logging keeps bodies.
   const keepBodies = Boolean(config.requestLogConfig?.enabled && config.requestLogConfig.includeBodies)
   const log = selection || free ? storeManager.addRequestLog({
+    requestId, attempts: dispatched.attempts,
     timestamp: startTime,
     status: result.success ? 'success' : 'error',
     statusCode: result.success ? 200 : result.status || 500,

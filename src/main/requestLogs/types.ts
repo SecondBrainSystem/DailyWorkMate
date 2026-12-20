@@ -8,6 +8,7 @@ export interface RequestLogFilter {
   summaryOnly?: boolean
   status?: 'success' | 'error'
   providerId?: string
+  accountId?: string
 }
 
 export interface RequestLogStats {

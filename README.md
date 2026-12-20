@@ -24,11 +24,17 @@ The sidebar groups related features into six destinations, with their settings o
 ![Assistant with a sample daily plan](docs/screenshots/assistant.png)
 
 - **Chat and plan:** streaming replies, conversation history and model selection, with an editable assistant name and persona.
-- **Todo notes:** a paper-style Markdown note can appear when you mention DailyTodo, Daily or Todo, or when a related document is found in an authorized workspace. Notes support headings, nested checklists, tables, quotes and code.
-- **Manage tasks directly:** add, edit and delete tasks with confirmation; switch between To do, Doing and Done. Edits preserve task details and subtasks, and saving checks for external file changes. Personal notes stay local; workspace notes follow folder permissions.
+- **Todo notes:** a paper-style Markdown note appears when you open it with the list button in the chat tab row, mention DailyTodo, Daily or Todo, or when a related document is found in an authorized workspace; the same button (or ✕ on the note) hides it again. Notes support headings, nested checklists, tables, quotes and code.
+- **A folder for daily notes:** when no authorized folder looks like a Daily Todo folder, the note first asks where to keep them: **Choose location…** creates `DailyTodo` in a folder you pick, **Create in the app folder** creates it next to the assistant's data, and **Add later** uses a blank note for now (its **Create folder** button asks again). The new folder is authorized for editing and starts with today's empty note.
+- **Manage tasks directly:** each Markdown section heading has an **Add task** button that opens an inline form and inserts the new task directly below that heading. The bottom button still appends to the note. Edit and delete tasks with confirmation; switch between To do, Doing and Done. Edits preserve task details and subtasks, and saving checks for external file changes. Personal notes stay local; workspace notes follow folder permissions.
 - **Carry plans forward:** **Copy latest** duplicates the complete note. **Copy unfinished** carries over open tasks and unfinished subtasks. Copies use today's date and leave the original intact.
 - **Voice and character:** microphone input with live local transcription (text appears while you speak; a sentence starting or ending with "send"/"发送" or "run"/"运行" is sent without pressing Send), an optional spoken-reply switch, full or summarized reading, system voices, optional local speech and compatible speech APIs. Choose the included octopus, a custom image or a supported GLB/GLTF avatar.
+- **Attachments:** the paperclip opens the system file picker; text files can also be dropped on the chat or pasted with Ctrl+V (up to 5 files, 512 KiB each). Files can be sent without text, and messages show them by name. Images go to AI Chat, which accepts them.
+- **Redo an answer:** the last reply offers **Regenerate**, optionally after picking another model, and this also retries a failed or stopped reply. Each question offers **Edit and send again**, which puts its text and files back in the composer; you are asked first when that would remove later turns or replace an unsent draft. A stopped reply keeps what was written and is marked **Stopped**.
+- **Keep your place:** coming back from Work, Terminal or another page, the chat is where you left it; **Jump to latest** appears when you scroll up. The composer grows with your text.
+- **New chats keep your setup:** a new chat keeps the workspace, engine and terminal access of the current one.
 - **Move from discussion to action:** with a workspace connected and a tool-capable model, hand file tasks to a workspace agent.
+- **Keep working while it works:** a running reply, including tool calls, workspace tasks and terminal tools, continues while you switch to Work, Terminal or another page; only **Stop** ends it. The Chat tab and the sidebar's Assistant entry show it running, waiting for your approval (the request also appears above Work and Terminal), finished or failed. A reply that finishes while the window is in the background raises a system notification.
 
 ## Workspaces: agents working in authorized folders
 
@@ -39,6 +45,7 @@ Drop folders into the app or choose **Add folder**, then grant read-only or edit
 - **Native agent sessions:** use OpenCode or a locally installed Claude Code CLI. Each Work tab has its own folder or group, with its model, engine and access scope visible.
 - **Parallel tasks:** keep several Work sessions open while switching to chat or other pages.
 - **Files and task progress:** browse authorized text files, attach their contents, follow responses, tools, errors and permission requests, and stop tasks when needed.
+- **Resume last time's sessions when you need them:** after a restart, Work tabs from last time show **Session from last time**. Looking at them starts no OpenCode or Claude Code process and checks no model; **Resume session** connects and loads the conversation. Sessions opened in this run, including ones from Recent sessions, connect at once.
 - **History and recovery:** reopen conversations from Recent sessions. If a display disconnects, reattach to its still-running service. Once the service stops, an explicit restart can restore conversation history; it does not automatically resume the old process.
 - **Permission changes:** affected tasks stop until explicitly started again with new permissions; unrelated folder sessions keep running.
 - **Focus mode:** work fullscreen with session tabs and controls available. Fold away the title and keep model selection, tips and terminal options in one row.
@@ -53,6 +60,7 @@ The terminal uses a real PTY. On Windows, it supports **PowerShell, CMD and inst
 
 - **Tabs and split panes:** use up to four independent shells per tab and drag dividers to resize them.
 - **Restore directories and layouts:** save unclosed tabs, panes, shell types and working directories. Restarting the app starts fresh shells as needed; switching pages while the app runs keeps existing processes alive.
+- **Pick up where you left off:** on exit, each terminal's last 200 lines (at most 16 KB) are saved once as plain text and kept dimmed in the scrollback right above the new prompt when that terminal opens again (scroll up to see them); the new shell starts on a clean screen, so typing is never drawn over them. A command that was still running (such as `npm run dev`) is offered with **Run again**, never run on its own. The file is deleted once read, and the terminal options can turn this off. Terminals closed during a run are kept in memory only and reopen with their last lines from **Recently closed** or the empty view (Ctrl+Shift+T reopens the latest).
 - **Visible activity:** running tasks show an animated indicator, completion a check, waiting for approval/input a pause, and errors an alert. Codex's explicit completion clears activity immediately; typing acknowledges a result. Reattaching restores live work without replaying old completions. See [terminal activity](docs/terminal-activity.md).
 - **Directory shortcuts:** drop a folder to open a terminal there. The footer follows `cd` changes and opens the current directory in your file manager.
 - **Output controls:** selection copying, adjustable scrollback, display redraw and fullscreen focus mode.
@@ -75,7 +83,8 @@ The terminal uses a real PTY. On Windows, it supports **PowerShell, CMD and inst
 - **Model distribution:** a stacked share strip and ranked, expandable model list show token totals and percentages. Dark and light themes support narrow windows.
 - **13-week activity heatmap:** explore active dates, daily usage and the period's peak.
 - **History coverage:** retain at least 180 days of usage history. Data removed by earlier versions is marked unavailable; incomplete history disables period comparisons instead of treating missing days as zero.
-- **Linked logs:** open a recent request's details and switch between request and application logs. The visible monitor refreshes every ten seconds and supports manual refresh.
+- **Linked logs:** open a recent request's details and switch between request and application logs. The visible monitor refreshes every ten seconds and supports manual refresh. The failed count opens the failed requests.
+- **Why a request failed:** each row shows its error and how many attempts it took; a failed request opens on its error, and the **Attempts** tab lists every provider, account and model tried with status, failure kind and duration. Provider and account link to their settings, and **Related application logs** filters the event log by the request id. Search, status, provider and account filters stay in the address, so they survive leaving the page.
 - **Token breakdown per request:** request details show uncached input, output, cache reads and writes, reasoning tokens and the model that actually answered. Costs are not estimated.
 
 The monitor covers usage recorded by this app. Some native direct connections, internal summaries and upstream responses without token data are not fully included. Provider balances and bills remain authoritative for quotas and charges.
@@ -86,16 +95,17 @@ The monitor covers usage recorded by this app. Some native direct connections, i
 | --- | --- |
 | **Providers and APIs** | Built-in web channels (DeepSeek, GLM, Kimi, MiniMax, MiMo, Perplexity, Qwen, Qwen AI, Z.ai) signed in with your own account credentials, multiple accounts and model mappings. API-key presets for vendors, relays and local servers (LM Studio, oMLX, MLX-Serve, no key needed), with regions and Coding/Token Plan addresses, Anthropic endpoints, custom request headers and custom compatible endpoints. Models marked free (`:free`, provider-listed, or priced at 0 on models.dev) show a **Free** badge. |
 | **Ollama** | Local or LAN nodes, scanning and bulk import, authentication, model refresh and connection checks. |
-| **OpenCode free models** | A dynamic free catalog and capability information, with supported connections for chat, workspaces or the compatibility proxy. The proxy route currently fails its live check (the upstream answers 429); see [free model connections](docs/free-models.md). |
+| **OpenCode free models** | A dynamic free catalog and capability information, with supported connections for chat, workspaces or the compatibility proxy. The proxy route sends through the bundled OpenCode runtime (Bun), as OpenCode's free tier requires, and passed its live check on 2026-12-07; see [free model connections](docs/free-models.md). |
 | **Kilo free models** | Models from the upstream free catalog without a personal API key; workspace use requires tool support. |
 | **Cline free models** | Cline's free models through your own Cline account key. Each model has a daily allowance; when one runs out, only that model pauses for that key. The preset imitates the Cline desktop client, so read the [risk note](docs/free-models.md#cline-免费模型) first. |
 
-**Model connections → Ollama Nodes → Global Model Routing** offers two behaviors:
+**API service → Service settings → Basic configuration → Force selected model** routes applicable API requests to one model: any configured provider model (web or API key, routed with its mappings and load balancing), a model mapping, an Ollama model, a supported free model or a routing group. While it is on, a **Forced: <model>** pill in the top bar opens the setting. Explicit model selections in desktop chats are preserved; an unavailable saved target stays selected and reports an error.
 
-- **Force selected model:** route applicable API requests to a chosen Ollama or supported free model target.
-- **Route the original request model:** select an available node using the model name requested by the client.
+**Model connections → Ollama Nodes → Global Model Routing** keeps **Route the original request model** (select an available node by the model name the client asked for), the node choice and a routing test button. Forcing a model takes precedence when both are on.
 
-Both options are available in the same configuration; forcing a model takes precedence when enabled. The forced model can also be a routing group. A routing test button checks the configuration. An unavailable saved target stays selected and reports an error. Explicit model selections in desktop chats are preserved.
+**Model connections → Models → Model list** tests a model with one real request (the result and latency show in the row), and its menu sets the model as the forced model, adds it to a routing group or copies its id. After a provider is added, the notice offers to open and test its models. **Manage models** has a search box and deletes several models after one confirmation. Model mappings are saved as soon as they are added, edited or deleted.
+
+**Cooldowns are visible:** an account resting after failures shows **Cooling down · reason · time left** (or **Backing off** for a short rest) in the account list, the account details and the load-balancing rotation, which no longer counts it as rotating. Provider cards show how many accounts are cooling, the model list marks a model whose accounts all rest, and the sidebar's Model connections entry shows the number of cooling accounts. **End cooldown** lets an account serve again at once.
 
 Free catalogs, availability and quotas are controlled upstream; a listed model does not guarantee available free inference. Image, reasoning, search and tool capabilities depend on the provider and model. See the [provider reference](docs/providers/README.md) and [free model connections](docs/free-models.md).
 
@@ -119,7 +129,7 @@ Free catalogs, availability and quotas are controlled upstream; a listed model d
 
 ### Address and authentication
 
-Start the service in **API service**, or turn on **Auto Start Proxy** in **Settings** to launch it with the app. Out of the box:
+Start the service with the play button in the top bar or in **API service**; after the first manual start the app offers to start it automatically, the same switch as **Start the local service automatically** in **Settings → General**. Each listen address has a copy button, and the tray menu has **Copy API base URL**. Out of the box:
 
 | Setting | Default |
 | --- | --- |
@@ -127,7 +137,7 @@ Start the service in **API service**, or turn on **Auto Start Proxy** in **Setti
 | Local API keys | Off: requests from this machine need no key. Requests that arrive on a non-loopback listener or from another device always need a valid key, even with key checking off. |
 | Load balancing, timeout, retries | Round robin across accounts, 60 seconds, 3 retries. |
 
-Create keys in **API service** and send one as `Authorization: Bearer <key>`, `X-API-Key: <key>` (what Anthropic SDKs send) or the `api_key` query parameter. `GET /` and `GET /health` need no key. A missing or wrong key returns 401:
+Create keys in **API service** (a new key is copied to the clipboard, and **Copy client config** copies the base URL, the key and a model as OpenAI or Anthropic environment variables or a curl command) and send one as `Authorization: Bearer <key>`, `X-API-Key: <key>` (what Anthropic SDKs send) or the `api_key` query parameter. `GET /` and `GET /health` need no key. A missing or wrong key returns 401:
 
 ```json
 { "error": { "message": "API key is required", "type": "invalid_request_error", "code": "missing_api_key" } }
@@ -293,7 +303,21 @@ The proxy keeps no response history: send the full conversation (`previous_respo
 
 ## Appearance and preferences
 
-Choose English or Chinese, light or dark themes, font settings, a collapsed or hidden sidebar, and GPU compositing preferences that apply after restart. Switch between Assistant, Work and Terminal as the task changes, with layouts that adapt to smaller windows.
+Choose English or Chinese, light or dark themes, font settings, a collapsed or hidden sidebar, and GPU compositing preferences that apply after restart. Switch between Assistant, Work and Terminal as the task changes, with layouts that adapt to smaller windows. AI Chat, like the Assistant, keeps a running reply going while another page is shown, and its sidebar entry shows the reply's state.
+
+**Keyboard shortcuts** (⌘ for Ctrl and ⌥ for Alt on macOS; the keyboard button in the top bar or Ctrl+/ lists them):
+
+| Keys | Action |
+|---|---|
+| Ctrl+/ · Ctrl+, | Shortcut list · Settings |
+| Alt+1 / Alt+2 / Alt+3 | Assistant: Chat / Work / Terminal (also from inside a terminal) |
+| Ctrl+N · Ctrl+H · Esc | New chat · Chat history · Stop the reply (Assistant chat and AI Chat; not inside a terminal) |
+| Ctrl+V | Paste files or screenshots as attachments |
+| F11 | Focus mode (Work and Terminal) |
+| Alt+Shift+= / Alt+Shift+- · Alt+arrows | Split the terminal right / down · Move between panes |
+| Ctrl+Shift+T | Reopen the terminal closed last, with its last lines |
+
+The model menus of the Assistant and AI Chat have a search button (type part of a name or ID) and a shared **Recent** group. The app has no window menu on Windows and Linux, so Ctrl+R and Ctrl+W no longer reload or close the window by accident; macOS keeps the standard app, edit and window menus.
 
 Screenshots show the actual app with fictional conversations, directories and usage data. The terminal capture uses local PowerShell. Desktop validation currently focuses on Windows.
 
@@ -366,8 +390,9 @@ DailyWorkMate builds on the following open-source projects. Many thanks to their
 | --- | --- | --- |
 | [Chat2API](https://github.com/xiaoY233/Chat2API) by xiaoY233 | GPL-3.0 | The project DailyWorkMate is derived from: the proxy for web providers, their adapters and the management app. |
 | [magpie](https://github.com/yetone/magpie) by yetone | MIT | API provider presets, Cline free models, Kilo client headers, failure classification, learned parameter degradation, tool-call repair, `<think>` splitting, Responses conversion, session headers and model-name matching. |
-| [magpie community plugins](https://github.com/magpie-community/plugins) | MIT | The `zen-free` plugin by xiaozhou26: OpenCode free-model paths, environment block and placeholder tools. |
-| [dsh-our-free-model](https://github.com/Ebony-Vinyl/dsh-our-free-model) by Ebony-Vinyl | MIT | OpenCode v2 tool definitions; reference for the OpenCode and Kilo free-model calls. |
+| [magpie community plugins](https://github.com/magpie-community/plugins) | MIT | The `zen-free` plugin by xiaozhou26: finding the working directory a client states. |
+| [dsh-our-free-model](https://github.com/Ebony-Vinyl/dsh-our-free-model) by Ebony-Vinyl | MIT | The OpenCode free-model request shape (sessions, headers, official prompt and tools, tool handles), the Bun transport design, and Kilo error details. |
+| [OpenCode](https://github.com/sst/opencode) by opencode | MIT | The v2.2.3 system prompt and tool definitions the OpenCode free models expect. |
 | [terminal-mcp](https://github.com/elleryfamilia/terminal-mcp) by Ellery Familia | MIT | Key names to terminal input sequences. |
 | [agent-of-empires](https://github.com/agent-of-empires/agent-of-empires) by Nathan Brake | MIT | Screen rules that detect an agent waiting for the user. |
 | [OpenAI Codex](https://github.com/openai/codex) | Apache-2.0 | Reference for the OSC 7501 task status shown as terminal activity. |

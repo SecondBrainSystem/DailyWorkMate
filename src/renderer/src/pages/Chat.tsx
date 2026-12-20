@@ -23,6 +23,10 @@ import {
   X,
 } from 'lucide-react'
 import { PageHeader } from '@/components/layout/PageHeader'
+import { JumpLink } from '@/components/ui/jump-link'
+import { inOtherField, popoverOpen, shortcutLabel, useShortcuts } from '@/lib/shortcuts'
+import { ModelSearch, recordRecentModel, type ModelGroup } from '@/components/ui/model-search'
+import { useChatActivity } from '@/stores/chatActivityStore'
 import { ModelCheckBadge } from '@/components/ui/model-check-badge'
 import { clearPreverifyCache, useModelPreverification } from '@/lib/modelPreverify'
 import { LoadError } from '@/components/ui/load-error'
@@ -45,6 +49,7 @@ import { Select, SelectContent, SelectGroup, SelectLabel, SelectItem, SelectTrig
 import { Textarea } from '@/components/ui/textarea'
 import type { AppConfig, SystemPrompt } from '@/types/electron'
 import { internalInferenceFetch } from '@/lib/internalInferenceClient'
+import { createTextThrottle, streamTextInterval } from '@/lib/streamText'
 import { cn } from '@/lib/utils'
 import { CHAT_BUILTIN_PROMPTS } from '@/lib/chatPrompts'
 import { TRANSLATION_TARGETS, lastTranslationTarget, rememberTranslationTarget, withTranslationTarget, type TranslationTarget } from '@/lib/translation'
@@ -127,9 +132,10 @@ function formatBytes(bytes: number): string {
 }
 
 
-export function Chat() {
+/** Stays mounted while other pages are shown (see MainLayout), so a reply keeps running in the background. */
+export function Chat({ visible = true }: { visible?: boolean }) {
   const { t } = useTranslation()
-  const confirm = useConfirm()
+  const confirm = useConfirm(visible)
   const [restoredState] = useState(() => loadPersistedChatState())
   const [workspaceSnapshot, setWorkspaceSnapshot] = useState<CompanionSnapshot | null>(null)
   const [agentState, setAgentState] = useState(() => ({ selection: workspaceSelectionFromState(restoredState), sessionId: restoredState.agentSessionId || '', access: restoredState.agentWorkspaceAccess || '' }))
@@ -317,6 +323,31 @@ export function Chat() {
   useEffect(() => {
     void loadWorkspace()
   }, [loadWorkspace])
+  // Providers or models may have changed on another page; refresh the list each time the page is shown again.
+  const shownBefore = useRef(visible)
+  useEffect(() => {
+    if (visible && !shownBefore.current) void loadWorkspace()
+    shownBefore.current = visible
+  }, [visible, loadWorkspace])
+  // How a reply ended while the page was hidden; the sidebar shows it until the page is shown again.
+  const [unseenReply, setUnseenReply] = useState<'done' | 'error' | null>(null)
+  const visibleRef = useRef(visible)
+  visibleRef.current = visible
+  const wasSending = useRef(false)
+  useEffect(() => { if (visible) setUnseenReply(null) }, [visible])
+  // Dialogs are portalled outside the hidden page, so close them when another page is shown.
+  useEffect(() => { if (!visible) { setHistoryOpen(false); if (!isSavingPrompt) setEditingPrompt(null) } }, [visible]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (wasSending.current && !isSending && !visibleRef.current) {
+      const last = snapshotRef.current.messages.at(-1)
+      setUnseenReply(last?.role !== 'assistant' || last.status === 'stopped' ? null : last.status === 'error' ? 'error' : 'done')
+    }
+    wasSending.current = isSending
+  }, [isSending])
+  const setChatActivity = useChatActivity(state => state.setState)
+  const chatWaiting = isSending && workspaceAgent.running && !!workspaceAgent.snapshot?.permissions.length
+  useEffect(() => { setChatActivity(chatWaiting ? 'waiting' : isSending ? 'working' : unseenReply ?? 'idle') }, [chatWaiting, isSending, unseenReply, setChatActivity])
+  useEffect(() => () => setChatActivity('idle'), [setChatActivity])
 
   useEffect(() => {
     mountedRef.current = true
@@ -343,13 +374,22 @@ export function Chat() {
     if (followOutputRef.current) messagesEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'nearest' })
   }, [messages])
 
+  // While a reply is being written the conversation is saved once, shortly after it starts, so the question that
+  // was just sent survives a crash. Saving on every change would write the whole conversation again at each pause
+  // between chunks; the finished reply is saved by the effect below, and the page saves when it closes.
   useEffect(() => {
-    if (!historyReady || historyBusy) return
+    if (!historyReady || historyBusy || !isSending) return
+    const timer = window.setTimeout(() => { if (!historyBusyRef.current) void saveHistory(snapshotRef.current) }, 400)
+    return () => window.clearTimeout(timer)
+  }, [isSending, historyReady, historyBusy]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!historyReady || historyBusy || isSending) return
     persistTimerRef.current = window.setTimeout(() => {
       if (!historyBusyRef.current) void saveHistory(snapshotRef.current)
     }, 400)
     return () => window.clearTimeout(persistTimerRef.current)
-  }, [messages, model, promptId, features, input, attachments, savedSystemPrompt, translationTarget, conversation, historyReady, historyBusy, agentState])
+  }, [messages, model, promptId, features, input, attachments, savedSystemPrompt, translationTarget, conversation, historyReady, historyBusy, agentState, isSending])
 
   const addFiles = async (files: FileList | File[]) => {
     if (!historyReadyRef.current || historyBusyRef.current || fileReadRef.current || abortControllerRef.current) return
@@ -472,14 +512,21 @@ export function Chat() {
         signal: controller.signal,
       })
 
-      await readChatCompletionStream(response, delta => {
+      // Deltas are gathered and shown a few times a second (lib/streamText) instead of one page update per chunk.
+      let content = '', reasoning = ''
+      const streamed = createTextThrottle(() => {
         if (abortControllerRef.current !== controller) return
-        setMessages(current => current.map(message => message.id === assistantId ? {
-          ...message,
-          content: message.content + (delta.content || ''),
-          reasoning: (message.reasoning || '') + (delta.reasoning || ''),
-        } : message))
-      }, resetTimeout)
+        const text = content, thoughts = reasoning
+        setMessages(current => current.map(message => message.id === assistantId ? { ...message, content: text, reasoning: thoughts } : message))
+      }, () => streamTextInterval(visibleRef.current))
+      // Whatever arrived is shown before the reply is marked finished, stopped or failed.
+      try {
+        await readChatCompletionStream(response, delta => {
+          if (abortControllerRef.current !== controller) return
+          content += delta.content || ''; reasoning += delta.reasoning || ''
+          streamed.push(content)
+        }, resetTimeout)
+      } finally { streamed.flush() }
       preverify.report(true, undefined, skipped)
     } catch (sendError) {
       if (abortControllerRef.current !== controller) return
@@ -507,8 +554,10 @@ export function Chat() {
   const sendMessage = async () => {
     const content = input.trim() || (attachments.length > 0 ? t('chat.defaultAttachmentPrompt') : '')
     if (!content || !canVerifyModel || !historyReadyRef.current || historyBusyRef.current || isLoadingModels || abortControllerRef.current || fileReadRef.current) return
-    if (agentState.selection.workspaceId && attachments.some(file => file.kind === 'image')) {
-      setError(t('chat.workspace.imagesUnsupported'))
+    // Checked before the composer is cleared: generateAssistant refuses the same case without adding the message,
+    // which lost the typed text and the files (an image with an OpenCode free model).
+    if (nativeChat && attachments.some(file => file.kind === 'image')) {
+      setError(t(openCodeModel ? 'chat.openCode.imagesUnsupported' : 'chat.workspace.imagesUnsupported'))
       return
     }
 
@@ -565,10 +614,21 @@ export function Chat() {
     window.clearTimeout(persistTimerRef.current)
   }
 
+  // The model menu and the model search beside it list the same groups.
+  const modelMenuDisabled = !historyReady || historyBusy || isLoadingModels || models.length === 0 || isSending
+  const modelLabel = (item: { id: string; name?: string; owner: string }) => (item.name || item.id) + (item.owner ? ` · ${item.owner}` : '')
+  const modelMenu = [
+    { label: t('freeModels.configured'), items: models.filter(item => !item.id.startsWith('opencode-free/') && !isKiloFreeModel(item.id)) },
+    { label: t('freeModels.openCode'), items: models.filter(item => item.id.startsWith('opencode-free/')) },
+    { label: t('freeModels.kilo'), items: models.filter(item => isKiloFreeModel(item.id)) },
+  ]
+  const modelGroups: ModelGroup[] = modelMenu.map(group => ({ label: group.label, options: group.items.map(item => ({ value: item.id, label: modelLabel(item) })) }))
+  const chooseModel = (value: string) => { recordRecentModel(value); setModel(value); setModelNotice(''); setAgentState(current => ({ ...current, sessionId: '' })) }
+
   const changeConversation = async (targetId?: string, clear = false, confirmed = false) => {
     if (!historyReadyRef.current || historyBusyRef.current) return
     if (targetId === conversation.id) { setHistoryOpen(false); return }
-    if (clear && !confirmed && !await confirm(t('chat.clearChat') + '?')) return
+    if (clear && !confirmed && !await confirm(t('chat.deleteChatConfirm'))) return
     if (!mountedRef.current || historyBusyRef.current) return
     historyBusyRef.current = true
     setHistoryBusy(true)
@@ -708,6 +768,12 @@ export function Chat() {
   }
 
   const stopGeneration = () => abortControllerRef.current?.abort()
+  // Ctrl+N new chat, Ctrl+H history, Esc stops the reply (after closing any open menu). See the shortcut list (Ctrl+/).
+  useShortcuts(visible, [
+    { keys: 'Mod+N', run: () => { if (historyReady && !historyBusy) void changeConversation() } },
+    { keys: 'Mod+H', run: () => { if (!historyBusy) { setHistoryOpen(true); void refreshHistory() } } },
+    { keys: 'Escape', when: event => isSending && !popoverOpen() && !inOtherField(event.target, inputRef.current), run: stopGeneration },
+  ])
   const copyMessage = async (content: string) => {
     try { await navigator.clipboard.writeText(content); toast({ title: t('chat.copy'), description: '✓' }) } catch { setError(t('chat.errors.copy')) }
   }
@@ -719,14 +785,14 @@ export function Chat() {
         title={t('chat.title')}
         description={t('chat.description')}
         actions={<>
-          <Button variant="outline" size="sm" onClick={() => { setHistoryOpen(true); void refreshHistory() }} disabled={historyBusy}>
+          <Button variant="outline" size="sm" title={shortcutLabel('Mod+H')} aria-keyshortcuts="Control+H" onClick={() => { setHistoryOpen(true); void refreshHistory() }} disabled={historyBusy}>
             <History className="mr-2 h-4 w-4" />{t('chat.history.title')}
           </Button>
-          <Button variant="outline" size="sm" onClick={() => void changeConversation()} disabled={!historyReady || historyBusy}>
+          <Button variant="outline" size="sm" title={shortcutLabel('Mod+N')} aria-keyshortcuts="Control+N" onClick={() => void changeConversation()} disabled={!historyReady || historyBusy}>
             <Plus className="mr-2 h-4 w-4" />{t('chat.newChat')}
           </Button>
           <Button variant="outline" size="sm" onClick={() => void changeConversation(undefined, true)} disabled={!historyReady || historyBusy || (messages.length === 0 && !input && attachments.length === 0 && !isReadingFiles && !isSending)}>
-            <Trash2 className="mr-2 h-4 w-4" />{t('chat.clearChat')}
+            <Trash2 className="mr-2 h-4 w-4" />{t('chat.deleteChat')}
           </Button>
         </>}
       />
@@ -740,17 +806,14 @@ export function Chat() {
       <div className="rounded-xl border bg-card px-4 py-3 shadow-card">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-3">
           <div className="flex w-full min-w-0 flex-none items-center gap-2 sm:w-auto">
-          <Select value={model} onValueChange={value => { setModel(value); setModelNotice(''); setAgentState(current => ({ ...current, sessionId: '' })) }} disabled={!historyReady || historyBusy || isLoadingModels || models.length === 0 || isSending}>
+          <Select value={model} onValueChange={chooseModel} disabled={modelMenuDisabled}>
             <SelectTrigger className="w-full min-w-0 sm:w-[220px]" aria-label={t('chat.selectModel')}><SelectValue placeholder={t('chat.selectModel')} /></SelectTrigger>
             <SelectContent>
               {model && !modelAvailable && <SelectItem value={model} disabled>{model} · {t('chat.history.unavailable')}</SelectItem>}
-              {[
-                { label: t('freeModels.configured'), items: models.filter(item => !item.id.startsWith('opencode-free/') && !isKiloFreeModel(item.id)) },
-                { label: t('freeModels.openCode'), items: models.filter(item => item.id.startsWith('opencode-free/')) },
-                { label: t('freeModels.kilo'), items: models.filter(item => isKiloFreeModel(item.id)) },
-              ].filter(group => group.items.length).map(group => <SelectGroup key={group.label}><SelectLabel>{group.label}</SelectLabel>{group.items.map(item => <SelectItem key={item.id} value={item.id}>{item.name || item.id}{item.owner ? ` · ${item.owner}` : ''}</SelectItem>)}</SelectGroup>)}
+              {modelMenu.filter(group => group.items.length).map(group => <SelectGroup key={group.label}><SelectLabel>{group.label}</SelectLabel>{group.items.map(item => <SelectItem key={item.id} value={item.id}>{modelLabel(item)}</SelectItem>)}</SelectGroup>)}
             </SelectContent>
           </Select>
+          <ModelSearch groups={modelGroups} value={model} onChange={chooseModel} disabled={modelMenuDisabled} />
           <Button variant="outline" size="icon" onClick={() => { clearPreverifyCache(); void loadWorkspace(true) }} disabled={historyBusy || isLoadingModels || isSending} title={t('chat.refreshModels')} aria-label={t('chat.refreshModels')}>
             <RefreshCw className={cn('h-4 w-4', isLoadingModels && 'animate-spin')} />
           </Button>
@@ -760,7 +823,7 @@ export function Chat() {
           <div title={nativeChat ? t(openCodeModel ? 'chat.openCode.defaultCapabilities' : 'chat.workspace.defaultCapabilities') : t('modelFeatures.chatHint') + (!visionEnabled ? ' ' + t('chat.visionOffHint') : '')}>
             <ModelFeatureControls compact value={features} onChange={setFeatures} disabled={!historyReady || historyBusy || isSending || nativeChat} />
           </div>
-          <ChatWorkspaceAccess separator selection={agentState.selection} disabled={!historyReady || historyBusy || isSending || workspaceAgent.running} snapshot={workspaceSnapshot || undefined} onSnapshot={setWorkspaceSnapshot} onChange={(selection: ChatWorkspaceSelection) => { setAgentState({ selection, sessionId: '', access: '' }); workspaceAgent.reset(); setError('') }} />
+          <ChatWorkspaceAccess key={visible ? 'shown' : 'hidden'} separator selection={agentState.selection} disabled={!historyReady || historyBusy || isSending || workspaceAgent.running} snapshot={workspaceSnapshot || undefined} onSnapshot={setWorkspaceSnapshot} onChange={(selection: ChatWorkspaceSelection) => { setAgentState({ selection, sessionId: '', access: '' }); workspaceAgent.reset(); setError('') }} />
         </div>
         {openCodeModel && <p className="mt-2 text-xs text-muted-foreground">{t('chat.openCode.note')}</p>}
         {isKiloFreeModel(model) && <p className="mt-2 text-xs text-muted-foreground">{t('freeModels.kiloPrivacy')}</p>}
@@ -840,6 +903,7 @@ export function Chat() {
                 {!isLoadingModels && !modelsError && models.length === 0 && (
                   <div className="mt-5 flex items-center gap-2 rounded-lg border border-warning/30 bg-warning/10 px-4 py-3 text-sm text-warning">
                     <AlertCircle className="h-4 w-4" />{t('chat.noModels')}
+                    <JumpLink to="/connections/providers">{t('chat.addModels')}</JumpLink>
                   </div>
                 )}
               </div>
@@ -865,7 +929,7 @@ export function Chat() {
                         </details>
                       )}
                       {message.content ? <MessageMarkdown text={message.content} /> : message.status ? (message.status === 'stopped' ? <span className="text-muted-foreground">{t('chat.stopped')}</span> : null) : isSending && index === messages.length - 1 ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <span className="text-muted-foreground">{t('chat.emptyResponse')}</span>}
-                      {message.status === 'error' && <div role="alert" className="mt-2 whitespace-pre-wrap break-words text-sm text-destructive"><ErrorText error={message.error || t('chat.failedMessage')} rateLimitMessage={message.model?.startsWith('opencode-free/') ? t('chat.openCode.rateLimit') : undefined} /></div>}
+                      {message.status === 'error' && <div role="alert" className="mt-2 whitespace-pre-wrap break-words text-sm text-destructive"><ErrorText error={message.error || t('chat.failedMessage')} rateLimitMessage={message.model?.startsWith('opencode-free/') ? t('chat.openCode.rateLimit') : undefined} />{message.error === t('chat.errors.timeout') && <> <JumpLink to="/api/service?tab=advanced">{t('chat.adjustTimeout')}</JumpLink></>}</div>}
                       {!!message.tools?.length && <WorkspaceAgentStatus snapshot={{ sessionId: '', running: isSending && index === messages.length - 1, text: message.content, error: '', tools: message.tools, permissions: [] }} />}
                       {(message.content || message.status || message.reasoning) && !isSending && (
                         <div className={cn('mt-2 flex items-center gap-3 text-xs', message.role === 'assistant' ? 'text-muted-foreground' : 'text-primary-foreground/75')}>
@@ -930,6 +994,13 @@ export function Chat() {
                 aria-label={t('chat.placeholder')}
                 value={input}
                 onChange={event => setInput(event.target.value)}
+                onPaste={event => {
+                  // Pasted files and screenshots become attachments; plain text pastes as usual, also when the
+                  // clipboard carries a picture of that text beside it (spreadsheet cells, slides).
+                  if (!event.clipboardData.files.length || event.clipboardData.getData('text/plain')) return
+                  event.preventDefault()
+                  void addFiles(event.clipboardData.files)
+                }}
                 onKeyDown={event => {
                   if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
                     event.preventDefault()

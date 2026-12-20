@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { createPortal } from 'react-dom'
-import { Columns2, FolderOpen, LoaderCircle, Plus, RefreshCcw, RotateCw, Rows2, SlidersHorizontal, Terminal as TerminalIcon, X } from 'lucide-react'
+import { Columns2, FolderOpen, History, LoaderCircle, Play, Plus, RefreshCcw, RotateCw, Rows2, SlidersHorizontal, Terminal as TerminalIcon, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useConfirm } from '@/components/ui/confirmation-provider'
 import { observeTerminalLayout } from '@/lib/terminalLayout'
@@ -11,11 +11,11 @@ import { combineActivity, trackActivity, type ActivityState } from '@/lib/termin
 import { ActivityMark } from './ActivityMark'
 import { HeaderPopover } from './HeaderPopover'
 import { ScrollableSessionTabs } from './ScrollableSessionTabs'
-import { enableShiftWheelScroll, fittedSize, redrawTerminal, settledPtyResize, followScrollback, readScrollback, saveScrollback, SCROLLBACK_CHOICES, terminalOptions, writeInChunks } from '@/lib/terminalDisplay'
+import { enableShiftWheelScroll, fittedSize, keepRestoredLines, redrawTerminal, settledPtyResize, followScrollback, readScrollback, saveScrollback, SCROLLBACK_CHOICES, terminalOptions, writeInChunks } from '@/lib/terminalDisplay'
 import { forwardImeSpaces } from '@/lib/terminalInput'
 import { enableTerminalCopy } from '@/lib/terminalClipboard'
 import { folderLabel } from '@/lib/folderLabel'
-import type { TerminalCreateInput, TerminalSession, TerminalState, ShellKind } from '@shared/terminal'
+import type { ClosedTerminal, TerminalCreateInput, TerminalSession, TerminalState, ShellKind } from '@shared/terminal'
 import { MAX_PANES, MAX_RATIO, MIN_RATIO, clampRatio, neighborPane, paneGeometry, panesOf, setRatio, tabOf, type PaneDirection, type PaneRect, type SplitDirection, type TerminalTab } from '@shared/terminalTabs'
 import type { WorkspaceGrant } from '@shared/companion'
 import '@xterm/xterm/css/xterm.css'
@@ -37,11 +37,14 @@ const QUIET_POLLS = 10
 const shownDelay = (quiet: number) => quiet < QUIET_POLLS ? 100 : quiet < QUIET_POLLS * 3 ? 250 : 500
 // Every open terminal stays mounted; switching tabs only hides the inactive ones. Destroying the
 // focused xterm textarea on each switch could leave the Windows IME detached (English only, Enter lost).
-function TerminalView({ session, tabActive, focused, visible, split, activity, style, screenReaderMode, fresh, focusOnActivate, onAttached, onSession, onActivity, onFocusPane, onClosePane }: {
+function TerminalView({ session, tabActive, focused, visible, split, activity, style, screenReaderMode, fresh, focusOnActivate, rerun, onAttached, onSession, onActivity, onFocusPane, onClosePane, onRerun, onDismissRerun }: {
   session: TerminalSession; tabActive: boolean; focused: boolean; visible: boolean; split: boolean; activity: ActivityState; style: CSSProperties
   screenReaderMode: boolean; fresh: boolean; focusOnActivate: MutableRefObject<boolean>
+  /** A command that was still running before this terminal was restored or reopened: offered, never run on its own. */
+  rerun?: string
   onAttached: () => void; onSession: (session: TerminalSession) => void; onActivity: (id: string, state: ActivityState) => void
   onFocusPane: (id: string, focusTerminal: boolean) => void; onClosePane: (session: TerminalSession) => void
+  onRerun: (session: TerminalSession) => void; onDismissRerun: (session: TerminalSession) => void
 }) {
   const { t } = useTranslation()
   const host = useRef<HTMLDivElement>(null)
@@ -70,6 +73,8 @@ function TerminalView({ session, tabActive, focused, visible, split, activity, s
     const tracker = trackActivity(terminal, { shellPrompts: session.kind !== 'opencode', ignore: () => replaying || cancelled,
       onChange: state => callbacks.current.onActivity(session.id, state) })
     const prompt = terminal.parser.registerOscHandler(7, () => { tracker.directory(); return false })
+    // Lines from before end up in the scrollback, so ConPTY's absolute cursor positions match the screen.
+    const restoredLines = keepRestoredLines(terminal)
     setError('')
     // A failed poll's banner clears on the next successful poll; other failures stay until replaced.
     let pollFailed = false
@@ -136,7 +141,7 @@ function TerminalView({ session, tabActive, focused, visible, split, activity, s
     resize.current(); if (callbacks.current.shown && callbacks.current.focused) terminal.focus(); void poll()
     return () => {
       cancelled = true; clearTimeout(timer); tracker.dispose(); callbacks.current.onActivity(session.id, 'idle')
-      ptySize.cancel(); stopLayout(); stopShiftWheel(); stopScrollback(); stopCopy(); prompt.dispose(); spaces.dispose(); data.dispose()
+      ptySize.cancel(); stopLayout(); stopShiftWheel(); stopScrollback(); stopCopy(); prompt.dispose(); restoredLines.dispose(); spaces.dispose(); data.dispose()
       // Blur first so any open IME composition ends while its textarea is still in the document.
       if (terminal.textarea && terminal.textarea === document.activeElement) terminal.blur()
       if (display.current === terminal) display.current = null
@@ -177,8 +182,31 @@ function TerminalView({ session, tabActive, focused, visible, split, activity, s
     </div>}
     <div ref={host} className="unified-terminal-host" title={t('terminal.copyHint')} />
     {(error || session.error) && <p className="companion-terminal-error" role="alert">{error || session.error}</p>}
+    {rerun && <div className="terminal-rerun" role="status" data-terminal-rerun>
+      <span className="terminal-rerun-label">{t('terminal.rerun.label')}</span><code title={rerun}>{rerun}</code>
+      <button type="button" className="terminal-rerun-run" onClick={() => { onRerun(session); requestAnimationFrame(() => display.current?.focus()) }}><Play size={12} aria-hidden="true" />{t('terminal.rerun.run')}</button>
+      <button type="button" className="terminal-rerun-dismiss" aria-label={t('terminal.rerun.dismiss')} title={t('terminal.rerun.dismiss')} onClick={() => onDismissRerun(session)}><X size={12} /></button>
+    </div>}
     <div className="unified-terminal-footer"><span role="status">{session.status === 'running' ? t('terminal.status.running') : session.status === 'starting' ? t('terminal.status.starting') : t('terminal.status.ended')}</span>
       {session.status === 'running' && <button type="button" className="terminal-redraw" title={t('terminal.redrawTitle')} aria-label={t('terminal.redrawLabel', { name })} onClick={() => redraw.current()}><RefreshCcw size={12} /><span>{t('terminal.redraw')}</span></button>}<button type="button" className="terminal-open-folder" title={session.directory} aria-label={t('terminal.openFolder')} onClick={() => { void window.electronAPI.companion.openTerminalDirectory(session.id).catch(reason => setError(reason instanceof Error ? reason.message : String(reason))) }}><FolderOpen size={14} /><span>{session.directory}</span></button></div>
+  </div>
+}
+
+/** Terminals closed during this run: reopen one (with its last lines) or all of them. Kept in memory only. */
+function ClosedTerminals({ items, disabled, onReopen }: { items: ClosedTerminal[]; disabled: boolean; onReopen: (items: ClosedTerminal[]) => void }) {
+  const { t, i18n } = useTranslation()
+  const time = (at: number) => new Date(at).toLocaleTimeString(i18n.language, { hour: '2-digit', minute: '2-digit' })
+  return <div className="terminal-closed" data-terminal-closed-list>
+    <ul aria-label={t('terminal.closed.label')}>{items.map(item => <li key={item.id}>
+      <button type="button" disabled={disabled} title={item.directory} onClick={() => onReopen([item])}>
+        <span className="terminal-kind">{badges[item.kind]}</span>
+        <span className="terminal-closed-name">{item.name || folderLabel(item.directory) || names[item.kind]}</span>
+        {item.command && <code title={t('terminal.closed.running', { command: item.command })}>{item.command}</code>}
+        <time dateTime={new Date(item.closedAt).toISOString()}>{time(item.closedAt)}</time>
+        <span className="terminal-closed-action">{t('terminal.closed.reopen')}</span>
+      </button></li>)}</ul>
+    {items.length > 1 && <Button size="sm" variant="outline" disabled={disabled} onClick={() => onReopen(items)}><History size={14} className="mr-1.5" />{t('terminal.closed.reopenAll', { count: items.length })}</Button>}
+    <p>{t('terminal.closed.hint')}</p>
   </div>
 }
 
@@ -215,6 +243,20 @@ function PaneDivider({ path, split, ratio, area, container, onChange, onCommit }
     onPointerCancel={() => { if (dragging) { setDragging(false); onCommit() } }} />
 }
 
+const LAST_TERMINAL_KEY = 'dailyworkmate.terminal.lastCreate'
+const SHELL_KINDS: readonly ShellKind[] = ['powershell', 'cmd', 'wsl', 'opencode']
+function readLastTerminal(): { kind: ShellKind; directory: string } {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(LAST_TERMINAL_KEY) || 'null')
+    if (value && typeof value === 'object' && 'kind' in value && 'directory' in value && SHELL_KINDS.includes(value.kind as ShellKind) && typeof value.directory === 'string')
+      return { kind: value.kind as ShellKind, directory: value.directory.slice(0, 4096) }
+  } catch (error) { console.warn('[Terminal] Read last shell:', error) }
+  return { kind: 'powershell', directory: '' }
+}
+function saveLastTerminal(kind: ShellKind, directory: string) {
+  try { localStorage.setItem(LAST_TERMINAL_KEY, JSON.stringify({ kind, directory })) } catch (error) { console.warn('[Terminal] Save last shell:', error) }
+}
+
 export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdTerminalId, screenReaderMode = false, onActivity, optionsSlot }: {
   visible: boolean; workspaces: WorkspaceGrant[]; model: string
   onOpenWork?: () => void; createdTerminalId?: string; screenReaderMode?: boolean
@@ -226,8 +268,9 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
   const { t, i18n } = useTranslation()
   const api = window.electronAPI?.terminal
   const [state, setState] = useState<TerminalState | null>(null)
-  const [kind, setKind] = useState<ShellKind>('powershell')
-  const [directory, setDirectory] = useState('')
+  // A new terminal starts with the shell and folder used last time.
+  const [kind, setKind] = useState<ShellKind>(() => readLastTerminal().kind)
+  const [directory, setDirectory] = useState(() => readLastTerminal().directory)
   const [workspaceId, setWorkspaceId] = useState('')
   const [creating, setCreating] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -312,7 +355,7 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
   const create = async () => {
     if (kind === 'opencode') { onOpenWork?.(); setCreating(false); return }
     const input: TerminalCreateInput = { id: crypto.randomUUID(), kind, directory: directory.trim(), cols: 100, rows: 30 }
-    await perform(async () => { const next = await api.create(input); freshTerminal.current = input.id; if (mounted.current) setCreating(false); return next })
+    await perform(async () => { const next = await api.create(input); freshTerminal.current = input.id; saveLastTerminal(kind, input.directory); if (mounted.current) setCreating(false); return next })
   }
   const sessions = new Map(state?.sessions.map(session => [session.id, session]))
   // Hosts without layouts (older saved files) show one pane per tab.
@@ -326,8 +369,33 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
     const current = accepted.current
     if (!current) return
     const previous = current.sessions.find(item => item.id === session.id)
-    if (previous && (previous.status !== session.status || previous.error !== session.error || previous.directory !== session.directory)) accept({ ...current, sessions: current.sessions.map(item => item.id === session.id ? session : item) })
+    // Polls carry no live info; keep the last one rather than blanking it until the next refresh.
+    if (previous && (previous.status !== session.status || previous.error !== session.error || previous.directory !== session.directory || previous.previous?.command !== session.previous?.command)) accept({ ...current, sessions: current.sessions.map(item => item.id === session.id ? { ...session, ...(item.info ? { info: item.info } : {}) } : item) })
   }
+  // "Run again" offers that were dismissed here; the host withdraws an offer itself once any command runs there.
+  const [dismissedRerun, setDismissedRerun] = useState<Set<string>>(() => new Set())
+  const rerunKey = (session: TerminalSession) => session.id + ':' + (session.previous?.savedAt ?? 0)
+  const rerunOf = (session: TerminalSession) => session.status === 'running' && session.previous?.command && !dismissedRerun.has(rerunKey(session)) ? session.previous.command : undefined
+  const dismissRerun = (session: TerminalSession) => setDismissedRerun(current => new Set(current).add(rerunKey(session)))
+  const runAgain = (session: TerminalSession) => {
+    const command = session.previous?.command
+    if (!api || !command || session.status !== 'running') return
+    dismissRerun(session)
+    void api.write(session.id, command + '\r').catch(report)
+  }
+  const closed = state?.closed ?? []
+  /** Reopens closed terminals as new tabs, newest last so the latest ends up selected; stops at the terminal limit. */
+  const reopen = (items: ClosedTerminal[]) => perform(async () => {
+    let next = accepted.current!
+    for (const item of [...items].reverse()) {
+      const id = crypto.randomUUID()
+      next = await api.create({ id, kind: item.kind, directory: item.directory, cols: active?.cols || 100, rows: active?.rows || 30, reopen: item.id })
+      freshTerminal.current = id; accept(next)
+    }
+    focusOnActivate.current = true
+    if (mounted.current) setCreating(false)
+    return next
+  })
   // Switch locally first and never disable the clicked tab: a focused button that becomes disabled
   // strands keyboard focus, and the IME, outside every terminal.
   const select = (id: string) => {
@@ -378,6 +446,13 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
   const arrows: Record<string, PaneDirection> = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' }
   // Panel-wide shortcuts. Only these combinations are taken from the shell; everything else passes through.
   const shortcuts = (event: ReactKeyboardEvent) => {
+    // Ctrl+Shift+T reopens the terminal closed last, as in browsers.
+    if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey && event.code === 'KeyT') {
+      if (!closed.length || busy) return
+      event.preventDefault(); event.stopPropagation()
+      void reopen([closed[0]])
+      return
+    }
     if (!event.altKey || event.ctrlKey || event.metaKey) return
     if (event.shiftKey && (event.code === 'Equal' || event.code === 'Minus')) {
       event.preventDefault(); event.stopPropagation()
@@ -393,9 +468,11 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
   const available = state?.shells.find(shell => shell.kind === kind)
   const showForm = creating || state?.sessions.length === 0
   const restoreOn = state?.preferences.restoreOnStartup ?? true
+  const restoreScreen = state?.preferences.restoreScreen !== false
   const optionsButton = <HeaderPopover rootProps={{ 'data-terminal-options': '' }} icon={<SlidersHorizontal size={16} aria-hidden="true" />} label={t('terminal.options.title')}
     title={t('terminal.options.title') + ' · ' + t('terminal.options.restoreSummary') + ': ' + (restoreOn ? t('terminal.options.on') : t('terminal.options.off'))} panelClassName="unified-terminal-preferences">
     <label><input type="checkbox" role="switch" aria-label={t('terminal.options.restore')} checked={restoreOn} disabled={!state || busy} onChange={event => { void perform(() => api.savePreferences({ ...state!.preferences, restoreOnStartup: event.target.checked })) }} /><span>{t('terminal.options.restore')}<small>{t('terminal.options.restoreHint')}</small></span></label>
+    <label><input type="checkbox" role="switch" aria-label={t('terminal.options.restoreScreen')} checked={restoreOn && restoreScreen} disabled={!state || busy || !restoreOn} onChange={event => { void perform(() => api.savePreferences({ ...state!.preferences, restoreScreen: event.target.checked })) }} /><span>{t('terminal.options.restoreScreen')}<small>{t('terminal.options.restoreScreenHint')}</small></span></label>
     <label className="terminal-scrollback-field">{t('terminal.options.scrollback')}
       <select aria-label={t('terminal.options.scrollback')} value={scrollback} onChange={event => { const value = Number(event.target.value); try { saveScrollback(value); setScrollback(value) } catch (reason) { report(reason) } }}>
         {SCROLLBACK_CHOICES.map(value => <option key={value} value={value}>{t('terminal.options.scrollbackLines', { count: value, value: value.toLocaleString(i18n.language) })}</option>)}
@@ -433,6 +510,10 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
         </div>
       })}</ScrollableSessionTabs>
       <Button variant="ghost" size="sm" aria-label={t('terminal.tabs.newLabel')} disabled={busy || !state || state.sessions.length >= 16} onClick={() => setCreating(value => !value)}><Plus size={15} /><span className="terminal-tool-label">{t('terminal.tabs.new')}</span></Button>
+      {!!closed.length && <HeaderPopover chip lazy rootProps={{ 'data-terminal-closed': '' }} icon={<History size={14} aria-hidden="true" />} text={String(closed.length)}
+        label={t('terminal.closed.title')} title={t('terminal.closed.title') + ' · Ctrl+Shift+T'} panelClassName="terminal-closed-panel">
+        {close => <ClosedTerminals items={closed} disabled={busy} onReopen={items => { close(); void reopen(items) }} />}
+      </HeaderPopover>}
       {active && <>
         {/* Disabled buttons show no tooltip, so the reason sits on a wrapper. */}
         <span title={splitTitle('row')}><Button variant="ghost" size="sm" aria-label={t('terminal.split.right')} aria-keyshortcuts="Alt+Shift+=" disabled={busy || !!splitBlocked} onClick={() => { void split('row') }}><Columns2 size={14} /><span className="terminal-tool-label">{t('terminal.split.right')}</span></Button></span>
@@ -460,14 +541,16 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
           {/* Creation order, not tree order: a new pane is appended, so existing xterms never move in the DOM. */}
           {state!.sessions.filter(session => rects.has(session.id)).map(session => <TerminalView key={session.id + ':' + (revisions[session.id] || 0)} session={session} tabActive={tabActive} focused={session.id === tab.focused} visible={visible}
             split={splitTab} activity={paneActivity(session)} style={placement(rects.get(session.id)!)} screenReaderMode={screenReaderMode}
-            fresh={freshTerminal.current === session.id} focusOnActivate={focusOnActivate} onAttached={() => { if (freshTerminal.current === session.id) freshTerminal.current = '' }} onSession={updateSession} onActivity={markActivity}
-            onFocusPane={focusPane} onClosePane={closePane} />)}
+            fresh={freshTerminal.current === session.id} focusOnActivate={focusOnActivate} rerun={rerunOf(session)} onAttached={() => { if (freshTerminal.current === session.id) freshTerminal.current = '' }} onSession={updateSession} onActivity={markActivity}
+            onFocusPane={focusPane} onClosePane={closePane} onRerun={runAgain} onDismissRerun={dismissRerun} />)}
           {geometry.dividers.map(divider => <PaneDivider key={divider.path} path={divider.path} split={divider.split} ratio={divider.ratio} area={divider.area} container={() => paneAreas.current[tab.id]}
             onChange={(path, ratio) => moveDivider(tab, path, ratio)} onCommit={() => saveDividers(tab)} />)}
         </div>
       </div>
     })}</div>
       : state && <div className="terminal-empty"><TerminalIcon size={32} /><h2>{t('terminal.empty')}</h2>
+        {/* After closing every terminal, they come back from here in one click. */}
+        {!!closed.length && <ClosedTerminals items={closed} disabled={busy} onReopen={items => { void reopen(items) }} />}
 </div>}
   </section>
 }

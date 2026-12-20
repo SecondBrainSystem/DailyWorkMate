@@ -102,7 +102,9 @@ export function validateChatRequest(input: unknown): asserts input is ChatComple
           throw new ModelFeatureError('Invalid tool call: function name and JSON arguments are required, and an id must be a string', 'messages')
         }
         try {
-          const args = JSON.parse(call.function.arguments)
+          // A call without arguments often comes back as an empty string (upstreams stream no JSON for it, and
+          // clients echo what they received): it means "{}", and refusing it failed every later turn.
+          const args = call.function.arguments.trim() ? JSON.parse(call.function.arguments) : {}
           if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Expected object')
         } catch {
           throw new ModelFeatureError('Tool call arguments must encode a JSON object', 'messages')

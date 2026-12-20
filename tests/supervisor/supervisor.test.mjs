@@ -225,3 +225,20 @@ test('the audit log records sends and refusals without secrets', async t => {
   assert.deepEqual(lines.slice(0, 2).map(line => [line.approval, line.result, line.ref]), [['rejected', 'not sent', 'T1'], ['auto', 'started', 'T1']])
   assert.doesNotMatch(lines[0].text, /sk-abc/)
 })
+
+test('a terminal that stopped waiting for approval is no longer reported as waiting', async () => {
+  const id = ID(7)
+  const idle = { activity: 'idle', activityAt: 1, program: 'codex', title: '', altScreen: false, bracketedPaste: true, applicationCursor: false, atPrompt: false, lastOutputAt: 0, lastUserInputAt: 0, tail: [] }
+  const session = { id, kind: 'powershell', title: 'PowerShell', directory: 'C:\work', cols: 100, rows: 20, status: 'running', error: '', createdAt: 1 }
+  const registry = new m.TerminalRegistry({ connected: () => true, supportsEvents: () => true, state: async () => ({ sessions: [{ ...session, info: idle }] }),
+    inspect: async () => ({ text: '', lines: 0, truncated: false, dropped: false }), write: async () => {}, dropMarkers: async () => {} }, [])
+  await registry.list()
+  const events = []
+  registry.onEvent(event => { if (event.type === 'activity') events.push({ activity: event.terminal.activity, waitingFor: event.terminal.waitingFor }) })
+  // The host's live information carries `waitingFor` only while something is waiting.
+  registry.hostEvent({ type: 'info', id, info: { ...idle, activity: 'waiting', waitingFor: 'approval' } })
+  registry.hostEvent({ type: 'info', id, info: { ...idle, activity: 'working' } })
+  registry.hostEvent({ type: 'info', id, info: { ...idle, activity: 'done' } })
+  assert.deepEqual(events, [{ activity: 'waiting', waitingFor: 'approval' }, { activity: 'working', waitingFor: undefined }, { activity: 'done', waitingFor: undefined }])
+  registry.dispose()
+})

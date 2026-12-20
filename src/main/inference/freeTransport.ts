@@ -9,18 +9,44 @@ class FreeTransportError extends Error {
   constructor(message: string, readonly status = 502) { super(message) }
 }
 
+/**
+ * The provider's own words behind a gateway error: Kilo (OpenRouter) answers "Provider returned error" and
+ * keeps the provider's message in `metadata.raw`, plus `provider_name`.
+ * Adapted from Ebony-Vinyl/dsh-our-free-model (MIT): src/kilo.js (`classifyKilo`).
+ */
+function providerDetail(payload: any): string {
+  const metadata = payload?.error?.metadata ?? payload?.metadata
+  const raw = metadata?.raw
+  if (typeof raw !== 'string' || !raw.trim()) return ''
+  let detail = ''
+  try {
+    const parsed = JSON.parse(raw)
+    detail = typeof parsed?.error === 'string' ? parsed.error : typeof parsed?.message === 'string' ? parsed.message
+      : typeof parsed?.error?.message === 'string' ? parsed.error.message : ''
+  } catch { detail = raw.slice(0, 300).trim() }
+  const provider = typeof metadata?.provider_name === 'string' && metadata.provider_name ? ` (${metadata.provider_name})` : ''
+  return detail ? detail + provider : ''
+}
+
 function upstreamMessage(payload: any): string {
   const message = typeof payload?.error === 'string' ? payload.error : payload?.error?.message ?? payload?.message
-  return typeof message === 'string' ? String(redactSecrets(message)).slice(0, 2000) : ''
+  const base = typeof message === 'string' ? message : ''
+  const provider = providerDetail(payload)
+  const text = provider ? (base ? `${base}: ${provider}` : provider) : base
+  return text ? String(redactSecrets(text)).slice(0, 2000) : ''
 }
 
 const freeUsageLimited = (message: string) => /free usage (?:limit|exceeded)|rate.limit|quota.*(?:exceeded|reached)/i.test(message)
+/** A limit of the model's provider (its shared free pool), not of this app's public IP. */
+const providerLimited = (payload: any) => !!providerDetail(payload)
 
-function upstreamError(label: string, detail: string, status: number): string {
+function upstreamError(label: string, detail: string, status: number, provider = false): string {
   if (status !== 429 && !freeUsageLimited(detail)) return detail || `${label} request failed (HTTP ${status})`
-  const hint = label === 'Kilo'
-    ? 'Kilo 免费通道受上游限流，按公网 IP 计数，共享出口可能影响首次使用。 / Kilo free requests are rate limited by public IP, which may be shared.'
-    : `${label} 免费通道触发上游使用限制，不代表你在本应用中已用完个人额度。 / ${label} free service is rate limited or has reached its upstream quota; this does not establish your personal usage in this app.`
+  const hint = label === 'Kilo' && provider
+    ? 'Kilo 免费模型背后的供应商暂时限流（共享额度），请稍后重试或换一个模型。 / The provider behind this Kilo free model is temporarily rate limited (shared pool). Retry shortly or choose another model.'
+    : label === 'Kilo'
+      ? 'Kilo 免费通道受上游限流，按公网 IP 计数，共享出口可能影响首次使用。 / Kilo free requests are rate limited by public IP, which may be shared.'
+      : `${label} 免费通道触发上游使用限制，不代表你在本应用中已用完个人额度。 / ${label} free service is rate limited or has reached its upstream quota; this does not establish your personal usage in this app.`
   return `${hint}${detail ? `\n${detail}` : ''}`
 }
 
@@ -30,7 +56,7 @@ function normalized(payload: any, model: string, label: string) {
     const detail = upstreamMessage(payload)
     const upstreamStatus = Number(payload.error.status ?? payload.error.code)
     const status = Number.isInteger(upstreamStatus) && upstreamStatus >= 400 && upstreamStatus <= 599 ? upstreamStatus : freeUsageLimited(detail) ? 429 : 502
-    throw new FreeTransportError(upstreamError(label, detail, status), status)
+    throw new FreeTransportError(upstreamError(label, detail, status, providerLimited(payload)), status)
   }
   return { ...payload, object: 'chat.completion.chunk', model, choices: Array.isArray(payload.choices) ? payload.choices.map((choice: any) => {
     const delta = choice.delta ?? choice.message
@@ -197,7 +223,7 @@ export async function forwardFreeChat(request: ChatCompletionRequest,
       const retryAfterMs = Number.isFinite(seconds) ? seconds * 1000 : retryAfter ? Date.parse(retryAfter) - Date.now() : NaN
       let payload: any
       try { payload = await readBoundedJson(response) } catch { payload = undefined }
-      const message = upstreamError(label, upstreamMessage(payload), response.status)
+      const message = upstreamError(label, upstreamMessage(payload), response.status, providerLimited(payload))
       cleanup()
       return { success: false, status: response.status, error: message, errorCode: code + '_upstream_error', ...(retryAfterMs > 0 && Number.isFinite(retryAfterMs) ? { retryAfterMs } : {}) }
     }

@@ -12,6 +12,7 @@ import { findModelMapping } from '../../shared/modelMapping'
 import { join } from 'node:path'
 import { AccountHealth } from './accountHealth'
 import type { FailureInfo } from './failureClass'
+import type { AccountRest } from '../../shared/types'
 
 /** Cooldowns are kept next to the other application data, unless running under `node --test`. */
 function defaultHealthPath(): string | undefined {
@@ -67,8 +68,13 @@ export class LoadBalancer {
    * threshold; `quarantine` reaches the threshold at once (an unreachable Ollama node).
    * `model` is the provider's actual model, used when `info` rests only that model.
    */
-  markAccountFailed(accountId: string, quarantine = false, model?: string, info: FailureInfo = SOFT_FAILURE): void {
-    this.health.markFailure(accountId, model, info, quarantine)
+  markAccountFailed(accountId: string, quarantine = false, model?: string, info: FailureInfo = SOFT_FAILURE, message?: string): void {
+    this.health.markFailure(accountId, model, info, quarantine, message)
+  }
+
+  /** Running cooldowns of every account, for the UI (accounts:health). */
+  healthSnapshot(): AccountRest[] {
+    return this.health.snapshot()
   }
 
   /**

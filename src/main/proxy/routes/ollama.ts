@@ -76,9 +76,11 @@ router.post('/chat', async (ctx: Context) => {
     return
   }
   const signal = clientAbortSignal(ctx)
+  // Unique per request: the request log and the application log entries of this request share it.
+  const requestId = `ollama-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
   const dispatched = await dispatchChatCompletion(
     openAIRequest,
-    `ollama-${Date.now().toString(36)}`,
+    requestId,
     ctx.ip,
     ctx.headers,
     signal,
@@ -86,6 +88,8 @@ router.post('/chat', async (ctx: Context) => {
   ctx.state.dispatchSelection = dispatched.selection
   ctx.state.routedModel = dispatched.routedModel
   ctx.state.servedModel = dispatched.routedModel
+  ctx.state.requestId = requestId
+  ctx.state.requestAttempts = dispatched.attempts
   if (!dispatched.result.success) {
     const retry = dispatched.result.retryAfterMs
     if (retry && Number.isFinite(retry) && retry > 0) ctx.set('Retry-After', String(Math.ceil(retry / 1000)))

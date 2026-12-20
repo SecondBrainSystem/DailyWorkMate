@@ -27,11 +27,13 @@ export class ToolStreamParser {
         this.buffer = this.buffer.slice(markerStart.index)
         this.isBufferingToolCall = true
       } else if (markerStart.partial) {
+        // The text may end in the beginning of a marker ("<", "[", "{"): only that end is held, and the next
+        // chunk decides. Treating it as a started tool call held back the rest of the reply whenever a chunk
+        // ended in such a character, and dropped it when a tool call had already been sent.
         if (markerStart.index > 0) {
           chunks.push(createContentChunk(baseChunk, this.buffer.slice(0, markerStart.index), includeRole))
           this.buffer = this.buffer.slice(markerStart.index)
         }
-        this.isBufferingToolCall = true
         return chunks
       } else {
         chunks.push(createContentChunk(baseChunk, this.buffer, includeRole))
@@ -96,8 +98,9 @@ export class ToolStreamParser {
     return this.emittedToolCall
   }
 
+  /** Text is being held: a tool call that has started, or an end that may be the beginning of a marker. */
   isBuffering(): boolean {
-    return this.isBufferingToolCall
+    return this.isBufferingToolCall || this.buffer.length > 0
   }
 }
 
@@ -106,27 +109,24 @@ function parseBufferedToolCall(buffer: string, plan: ToolCallingPlan) {
   return selected.parse(buffer, { tools: plan.tools, protocol: plan.protocol })
 }
 
+/**
+ * The first marker outside fenced code, or else the end of the text that may be the beginning of one. One search
+ * per fenced block instead of one per character: a single 40 KB chunk used to block the main process for seconds.
+ */
 function findMarkerStart(buffer: string, plan: ToolCallingPlan): { matched: boolean; partial: boolean; index: number } {
   const protocol = getToolProtocol(plan.protocol)
   const ranges = fencedRanges(buffer)
-  let partialIndex = -1
-
-  for (let index = 0; index < buffer.length; index += 1) {
-    if (isInsideRange(index, ranges)) continue
-
-    const suffix = buffer.slice(index)
-    const detection = protocol.detectStart(suffix)
-    if (detection.matched && detection.markerStart === 0) {
-      return { matched: true, partial: false, index }
-    }
-    if (detection.partial && detection.markerStart === 0 && partialIndex === -1) {
-      partialIndex = index
-    }
+  let from = 0
+  for (;;) {
+    const detection = protocol.detectStart(from ? buffer.slice(from) : buffer)
+    if (detection.markerStart === undefined || (!detection.matched && !detection.partial)) return { matched: false, partial: false, index: -1 }
+    const index = from + detection.markerStart
+    const fence = ranges.find(range => index >= range.start && index < range.end)
+    if (!fence) return { matched: detection.matched, partial: !detection.matched, index }
+    // A marker quoted in a code block is text: look behind the block.
+    if (!detection.matched) return { matched: false, partial: false, index: -1 }
+    from = fence.end
   }
-
-  return partialIndex === -1
-    ? { matched: false, partial: false, index: -1 }
-    : { matched: false, partial: true, index: partialIndex }
 }
 
 function fencedRanges(content: string): Array<{ start: number; end: number }> {
@@ -139,10 +139,6 @@ function fencedRanges(content: string): Array<{ start: number; end: number }> {
   }
 
   return ranges
-}
-
-function isInsideRange(index: number, ranges: Array<{ start: number; end: number }>): boolean {
-  return ranges.some((range) => index >= range.start && index < range.end)
 }
 
 function createContentChunk(baseChunk: any, content: string, includeRole: boolean): any {

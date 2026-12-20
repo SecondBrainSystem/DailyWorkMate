@@ -8,8 +8,9 @@ import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
 import { useShallow } from 'zustand/react/shallow'
 import { useProxyStore } from '@/stores/proxyStore'
+import { CopyTextButton } from '@/components/ui/copy-text-button'
 import {
-  getProxyListeners, listenerKey, listenerUrl, normalizeListenerHost,
+  clientListenerUrl, getProxyListeners, listenerKey, listenerUrl, normalizeListenerHost,
   validateListenerHost, validateListenerPort,
   type ListenerEndpoint,
 } from './listener-utils'
@@ -94,6 +95,7 @@ export function ProxyListeners() {
               <div className="min-w-0 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <code className="break-all text-sm">{listenerUrl(listener)}</code>
+                  <CopyTextButton text={clientListenerUrl(listener)} className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground" />
                   <Badge variant={listener.isRunning ? 'default' : 'secondary'}>
                     {t(listener.isRunning ? 'proxy.listenerRunning' : 'proxy.listenerStopped')}
                   </Badge>

@@ -1,5 +1,6 @@
 {
   "monitor": {
+    "viewFailed": "查看失败的请求",
     "historyUnavailable": "历史不可用",
     "partialHistory": "此时段仅有 {{available}} / {{total}} 天的数据可用。汇总、模型占比与日均仅基于这些日期；缺失历史不按零计算。",
     "comparisonUnavailable": "历史数据不完整，暂不比较增长率",
@@ -89,6 +90,7 @@
     "write": "写一张便签",
     "edit": "编辑",
     "addTask": "添加待办",
+    "addUnderHeading": "在“{{heading}}”下添加待办",
     "editTask": "编辑待办：{{task}}",
     "deleteTask": "删除待办：{{task}}",
     "delete": "删除",
@@ -114,13 +116,67 @@
     "saved": "已保存在此设备",
     "unsaved": "尚未保存",
     "discoveryWarning": "部分文件夹未能完成检查",
-    "limited": "已达到文件夹扫描上限。可直接授权 Daily/Todo 文件夹，以显示更深层的便签。"
+    "limited": "已达到文件夹扫描上限。可直接授权 Daily/Todo 文件夹，以显示更深层的便签。",
+    "show": "显示每日待办",
+    "hide": "隐藏每日待办",
+    "hideTitle": "隐藏每日待办（可在聊天标签行重新打开）",
+    "setup": {
+      "title": "还没有每日待办文件夹",
+      "body": "建一个 {{folder}} 文件夹存放每天的待办（Markdown 文件），之后可以按天复制、勾选，助手也能读到。",
+      "pick": "选择位置…",
+      "pickHint": "在你选择的文件夹里新建 {{folder}}",
+      "auto": "在软件目录中自动创建",
+      "later": "以后再添加",
+      "laterHint": "先用一张空白便签占位",
+      "failed": "未能创建文件夹。",
+      "create": "创建文件夹",
+      "createTitle": "创建并授权 {{folder}} 文件夹",
+      "created": "已创建并授权 {{path}}"
+    }
+  },
+  "shortcuts": {
+    "title": "快捷键",
+    "description": "在 macOS 上 Ctrl 换成 ⌘、Alt 换成 ⌥。终端里 Ctrl+N 和 Ctrl+H 留给终端使用。",
+    "group": { "global": "全局", "assistant": "助手", "chat": "对话（助手聊天与 AI 对话）", "terminal": "终端" },
+    "action": {
+      "help": "打开快捷键列表",
+      "settings": "打开设置",
+      "chatView": "切换到聊天",
+      "workView": "切换到工作区",
+      "terminalView": "切换到终端",
+      "focus": "专注模式（工作区与终端）",
+      "newChat": "新对话",
+      "history": "会话历史",
+      "stop": "停止生成",
+      "send": "发送",
+      "newLine": "换行",
+      "paste": "粘贴文件或截图作为附件",
+      "splitRight": "向右拆分终端",
+      "splitDown": "向下拆分终端",
+      "pane": "切换终端窗格",
+      "copy": "复制终端选中内容",
+      "reopenTerminal": "重新打开最近关闭的终端"
+    }
+  },
+  "modelSearch": {
+    "recent": "最近使用",
+    "open": "搜索模型",
+    "title": "搜索模型（按名称或 ID 查找，回车选择）",
+    "placeholder": "输入模型名称或 ID…",
+    "results": "模型",
+    "empty": "没有匹配的模型"
   },
   "header": {
+    "forcedModel": "强制：{{model}}",
+    "forcedModelHint": "所有 API 请求都改用 {{model}}，点击修改",
     "switchToEnglish": "Switch to English",
     "switchToChinese": "切换到中文",
     "proxyStartFailed": "无法启动本地服务",
-    "proxyStopFailed": "无法停止本地服务"
+    "proxyStopFailed": "无法停止本地服务",
+    "autoStartTitle": "本地服务已启动",
+    "autoStartDescription": "要在每次打开软件时自动启动吗？之后也可以在 设置 → 通用设置 中更改。",
+    "autoStartEnable": "以后自动启动",
+    "autoStartFailed": "未能保存自动启动设置"
   },
   "app": {
     "name": "DailyWorkMate",
@@ -130,13 +186,14 @@
     "monitor": "用量监控",
     "connections": "模型接入",
     "apiService": "API 服务",
+    "coolingAccounts": "{{count}} 个账户冷却中",
     "usage": "Token 用量",
     "companion": "助手",
     "dashboard": "仪表盘",
     "providers": "供应商",
     "ollama": "Ollama 节点",
     "chat": "AI 对话",
-    "proxy": "代理设置",
+    "proxy": "服务设置",
     "models": "模型管理",
     "apiKeys": "API Key",
     "logs": "日志",
@@ -180,7 +237,10 @@
       "messages_one": "{{count}} 条消息",
       "messages_other": "{{count}} 条消息"
     },
-    "clearChat": "清空对话",
+    "deleteChat": "删除对话",
+    "deleteChatConfirm": "删除这条对话？它会从历史记录中移除，无法恢复。",
+    "addModels": "去添加模型",
+    "adjustTimeout": "调整超时时间",
     "emptyResponse": "模型没有返回正文",
     "visionOffHint": "Vision 已关闭：本次请求只发送文字，历史图片也不会转发。",
     "storageWarning": "本地历史暂时无法保存，可能是空间不足。当前内容仍在页面中，请重试或复制备份。",
@@ -222,9 +282,9 @@
     "errors": {
       "visionDisabled": "Vision 已关闭，请先开启再添加图片。",
       "attachmentsTooLarge": "一次添加的附件总大小不能超过 20 MB。",
-      "timeout": "等待模型数据超时。长文本处理较慢时，可在代理设置中增加超时时间后重试。已收到的内容会保留。",
+      "timeout": "等待模型数据超时。长文本处理较慢时，可在 API 服务 → 服务设置 → 高级配置 中增加超时时间后重试。已收到的内容会保留。",
       "copy": "复制失败，请手动选择文字复制。",
-      "startProxy": "无法启动本地代理服务",
+      "startProxy": "无法启动本地服务",
       "loadModels": "无法加载模型列表",
       "imageTooLarge": "图片 {{name}} 超过 10 MB",
       "fileTooLarge": "文件 {{name}} 超过 2 MB",
@@ -262,7 +322,7 @@
     "auto": "自动",
     "enabled": "开启",
     "disabled": "关闭",
-    "chatHint": "自动跟随代理默认值；本页的开启/关闭设置优先。模型不支持的设置会给出明确提示。",
+    "chatHint": "自动跟随本地服务的默认值；本页的开启/关闭设置优先。模型不支持的设置会给出明确提示。",
     "defaultsTitle": "Vision / Think 默认设置",
     "defaultsHint": "保存后对新请求立即生效，无需重启。优先级：请求参数 > 请求头 > 此处默认值 > 模型默认行为。",
     "capabilityHint": "关闭 Vision 会移除请求中的图片，保留文字。Think 会按上游协议转换；部分模型始终思考，关闭时会报错提示更换模型。开启 Vision 不会为纯文本模型增加视觉能力。",
@@ -274,7 +334,7 @@
   "dashboard": {
     "title": "仪表盘",
     "description": "系统概览和实时监控",
-    "proxyStatus": "代理状态",
+    "proxyStatus": "本地服务状态",
     "running": "运行中",
     "stopped": "已停止",
     "enabled": "已启用",
@@ -318,6 +378,42 @@
     "allTime": "累计统计（全部时间）"
   },
   "providers": {
+    "health": {
+      "title": "冷却状态",
+      "cooling": "冷却中",
+      "backoff": "退避中",
+      "coolingCount": "冷却中",
+      "clear": "解除冷却",
+      "cleared": "已解除冷却，账户恢复调度",
+      "clearFailed": "解除冷却失败",
+      "viewRequests": "查看请求",
+      "modelOnly": "仅模型 {{model}}",
+      "hardHint": "暂停调度，{{time}} 自动恢复",
+      "softHint": "排在其他账户之后，{{time}} 恢复",
+      "providerHint": "这些账户因请求失败暂停调度，到期自动恢复；可在账户管理中提前解除。",
+      "detailHint": "冷却由失败的请求自动产生，到期自动恢复。更新凭据、重新验证或解除冷却会立即恢复调度。",
+      "remaining": {
+        "seconds": "{{count}} 秒",
+        "minutes": "{{count}} 分钟",
+        "hours": "{{hours}} 小时 {{minutes}} 分",
+        "days": "{{count}} 天"
+      },
+      "kinds": {
+        "auth": "认证失败",
+        "credit": "余额不足",
+        "quota": "额度用尽",
+        "rate": "限流",
+        "restricted": "账号受限",
+        "model_unavailable": "模型不可用",
+        "invalid_request": "请求无效",
+        "overflow": "上下文过长",
+        "transport": "连接失败",
+        "server": "服务异常",
+        "empty": "空响应",
+        "cancelled": "已取消",
+        "other": "其他错误"
+      }
+    },
     "validating": "正在验证凭证…",
     "title": "供应商管理",
     "subtitle": "管理您的 API 供应商配置和账户",
@@ -505,6 +601,7 @@
       "api": "官方 API"
     },
     "api": {
+      "testModels": "查看并测试模型",
       "add": "添加官方 API",
       "chooseHint": "选择服务商，填入它的 API Key 即可使用；费用由服务商按其价格收取。",
       "openaiCompatible": "使用 OpenAI 兼容接口。填入 API Key 后会验证并读取可用模型。",
@@ -701,11 +798,29 @@
     "freeUserNotice": "官方免费用户仅限 Auto 模型，系统自动分配模型响应"
   },
   "proxy": {
-    "title": "代理设置",
-    "description": "配置 API 代理服务参数和管理策略",
+    "forcedModel": {
+      "title": "全局强制模型",
+      "description": "开启后，API 客户端的所有请求都改用下面的模型，忽略客户端请求的模型名（AI 对话不受影响）。可选任意已配置的模型、Ollama 模型、免费模型和路由组。",
+      "enabled": "API 请求已改用 {{model}}",
+      "disabled": "已关闭强制模型",
+      "noModels": "没有可用的模型，请先添加供应商或 Ollama 节点，或刷新免费模型。",
+      "refresh": "刷新模型列表",
+      "loadFailed": "部分模型列表读取失败",
+      "ollamaHint": "Ollama 模型使用 Ollama 节点页面上选择的固定节点或自动选择。",
+      "providerHint": "按普通请求路由：模型映射、供应商和负载均衡照常生效。",
+      "originalModelOn": "Ollama 节点页面已开启“路由原始请求模型”，开启强制模型会将其关闭。",
+      "allRequests": "所有 API 请求"
+    },
+    "mappingAddedSaved": "模型映射 {{model}} 已添加并保存",
+    "mappingUpdatedSaved": "模型映射 {{model}} 已修改并保存",
+    "mappingDeletedSaved": "模型映射 {{model}} 已删除",
+    "mappingsChangedElsewhere": "模型映射已在其他地方被修改，已显示最新内容，请重新操作。",
+    "mappingSavedImmediately": "添加、修改和删除映射会立即保存。",
+    "title": "服务设置",
+    "description": "配置本地服务的参数和管理策略",
     "statusMonitoring": "状态监控",
     "basicConfig": "基础配置",
-    "basicConfigDesc": "配置代理服务的基本参数",
+    "basicConfigDesc": "配置本地服务的基本参数",
     "loadBalancing": "负载均衡",
     "modelMapping": "模型映射",
     "advancedConfig": "高级配置",
@@ -714,7 +829,7 @@
     "port": "端口",
     "host": "主机",
     "autoStart": "自动启动",
-    "autoStartHelp": "应用启动时自动启动代理服务",
+    "autoStartHelp": "应用启动时自动启动本地服务",
     "timeout": "超时时间",
     "maxConnections": "最大连接数",
     "loadBalance": "负载均衡",
@@ -781,7 +896,7 @@
     "changesDiscarded": "已放弃未保存的更改",
     "portMustBeNumber": "端口必须是数字",
     "listeningPort": "监听端口",
-    "portRange": "代理服务监听的端口号 (1-65535)",
+    "portRange": "本地服务监听的端口号 (1-65535)",
     "portRangeError": "端口必须在 1-65535 范围内",
     "portPrivilege": "低于 1024 的端口需要管理员权限",
     "bindAddress": "绑定地址",
@@ -789,13 +904,13 @@
     "invalidIpOrHostname": "请输入有效的 IP 地址或主机名",
     "bindAddressHelp": "0.0.0.0 允许所有网络访问，127.0.0.1 仅本地访问",
     "enableCors": "启用 CORS",
-    "enableCorsHelp": "允许跨域请求访问代理服务",
+    "enableCorsHelp": "允许跨域请求访问本地服务",
     "corsOrigin": "CORS 来源",
     "corsOriginEmpty": "CORS 来源不能为空",
     "invalidUrl": "无效的 URL",
     "corsOriginHelp": "使用 * 允许所有来源，或用逗号分隔多个域名",
     "saving": "保存中...",
-    "proxyConfigUpdated": "代理配置已更新",
+    "proxyConfigUpdated": "本地服务配置已更新",
     "fixFormErrors": "请修正表单中的错误",
     "loadBalanceConfig": "负载均衡配置",
     "loadBalanceConfigDesc": "选择请求在活跃账户之间的分配方式",
@@ -846,11 +961,11 @@
     "clientDetection": "客户端检测",
     "clientDetectionDesc": "识别客户端来源并交给后端 provider profile 决定工具调用策略",
     "restartRequired": "需要重启",
-    "restartRequiredDesc": "端口或绑定地址已更改。代理服务需要重启才能使更改生效。是否立即重启？",
+    "restartRequiredDesc": "端口或绑定地址已更改。本地服务需要重启才能使更改生效。是否立即重启？",
     "restartNow": "立即重启",
     "restarting": "正在重启...",
-    "proxyRestarted": "代理服务已使用新配置重启",
-    "proxyRestartFailed": "代理服务重启失败",
+    "proxyRestarted": "本地服务已使用新配置重启",
+    "proxyRestartFailed": "本地服务重启失败",
     "sessionsTab": "会话与上下文",
     "activeAccountsInRotation": "参与轮换的活跃账户：{{count}} 个",
     "listenersTitle": "本地 API 服务",
@@ -881,8 +996,22 @@
     "primaryChangedPreservingPrevious": "主服务地址已更新，旧地址仍作为附加服务继续运行。"
   },
   "apiKeys": {
+    "createdAndCopied": "已创建 {{name}}，Key 已复制到剪贴板",
+    "createdNotCopied": "已创建 {{name}}，但未能复制 Key",
+    "authOffHint": "认证未启用，任何 Key 都能访问；需要限制时请开启上方的“启用认证”。",
+    "clientConfig": {
+      "copy": "复制客户端配置",
+      "copied": "已复制{{format}}",
+      "notRunning": "本地 API 服务未运行，地址取自已保存的主服务地址。",
+      "keyDisabled": "此 Key 已停用，启用后才能使用。",
+      "formats": {
+        "openai-env": "OpenAI 环境变量",
+        "anthropic-env": "Anthropic 环境变量（Claude Code）",
+        "curl": "curl 示例"
+      }
+    },
     "title": "API Key 管理",
-    "description": "管理代理服务的 API Key 认证",
+    "description": "管理本地服务的 API Key 认证",
     "apiKeyAuth": "API Key 认证",
     "apiKeyAuthDesc": "启用后，所有请求需要携带 API Key",
     "enableApiKeyAuth": "启用认证",
@@ -902,7 +1031,7 @@
     "copyKey": "复制 Key",
     "delete": "删除",
     "createApiKey": "新建 API Key",
-    "createApiKeyDesc": "创建一个新的 API Key 用于代理服务认证",
+    "createApiKeyDesc": "创建一个新的 API Key 用于本地服务认证",
     "keyName": "名称",
     "keyNamePlaceholder": "例如：生产环境、测试环境",
     "remarks": "备注（可选）",
@@ -933,6 +1062,18 @@
     "neverUsed": "尚未使用"
   },
   "logs": {
+    "searchPlaceholder": "搜索模型、账户、错误或请求 ID",
+    "allProviders": "全部供应商",
+    "relatedAppLogs": "查看相关运行日志",
+    "openBodyRecording": "打开请求日志设置",
+    "attempts": {
+      "title": "尝试链",
+      "count": "{{count}} 次尝试",
+      "show": "查看尝试链（{{count}}）",
+      "member": "路由组成员",
+      "noUpstream": "未选到上游",
+      "none": "此记录没有尝试链（较早的日志不记录）。"
+    },
     "title": "日志查看",
     "description": "查看服务运行日志",
     "realtimeLogs": "实时日志",
@@ -1069,8 +1210,8 @@
     "generalSettings": "通用设置",
     "autoStart": "开机自启",
     "autoStartHelp": "系统启动时自动运行应用",
-    "autoStartProxy": "自动启动代理",
-    "autoStartProxyHelp": "应用启动时自动启动代理服务",
+    "autoStartProxy": "自动启动本地服务",
+    "autoStartProxyHelp": "应用启动时自动启动本地服务（API 服务）",
     "minimizeToTray": "最小化到托盘",
     "minimizeToTrayHelp": "关闭窗口时最小化到系统托盘",
     "closeBehavior": "关闭行为",
@@ -1082,7 +1223,7 @@
     "notificationsDesc": "配置系统通知设置",
     "enableNotifications": "启用通知",
     "enableNotificationsHelp": "显示系统通知",
-    "networkProxy": "网络代理",
+    "networkProxy": "网络代理（仅用于 OAuth 登录）",
     "oauthProxyMode": "OAuth 登录代理",
     "oauthProxyModeHelp": "设置 OAuth 登录时的网络代理模式",
     "oauthProxySystem": "系统代理",
@@ -1281,6 +1422,18 @@
     "help": "帮助"
   },
   "models": {
+    "actions": {
+      "test": "测试",
+      "testNamed": "测试 {{model}}",
+      "testOk": "可用 · {{latency}} ms",
+      "testFailed": "测试失败",
+      "testNoText": "无文本回复",
+      "force": "设为强制模型",
+      "openForced": "查看设置",
+      "addToGroup": "加入路由组",
+      "copyId": "复制 ID",
+      "idCopied": "已复制 {{model}}"
+    },
     "title": "模型管理",
     "description": "查看和管理可用模型及模型映射配置",
     "free": {
@@ -1313,6 +1466,10 @@
     "loading": "加载中..."
   },
   "routingGroups": {
+    "pendingTitle": "加入路由组：",
+    "pendingAdded": "已将 {{model}} 加入 {{group}}，点击保存后生效",
+    "addTo": "加入 {{group}}",
+    "addToNew": "新建路由组并加入",
     "title": "路由组",
     "description": "把多个模型合成一个模型 ID：group/<id>。请求按顺序尝试成员；某个成员的失败如果换一个模型可能解决（限流、额度用完、服务故障、没有可用账号），就在输出任何内容之前改用下一个成员。",
     "affinityHint": "会话亲和：同一会话 30 分钟内留在上次回答它的成员和账号上，对所有上游生效。会话由 x-session-id、x-claude-code-session-id、x-opencode-session-id 或请求体 session_id 识别；都没有时，用首条用户消息加客户端 Key 识别。",
@@ -1356,6 +1513,18 @@
     "duplicateMember": "该模型已经是成员"
   },
   "modelEditor": {
+    "search": "搜索模型名称或 ID",
+    "select": "选择",
+    "selectModel": "选择 {{model}}",
+    "selectAll": "全选（{{count}}）",
+    "selectMatches": "选中搜索结果（{{count}}）",
+    "deleteSelected": "删除所选（{{count}}）",
+    "confirmBulkDelete": "确定删除所选的 {{count}} 个模型？",
+    "bulkProgress": "正在删除 {{done}}/{{total}}",
+    "bulkRemoved": "已删除 {{count}} 个模型",
+    "bulkPartial": "已删除 {{removed}} 个，{{failed}} 个失败",
+    "noMatches": "没有匹配“{{query}}”的模型",
+    "andMore": "以及另外 {{count}} 个",
     "title": "模型管理 - {{name}}",
     "defaultModels": "默认模型",
     "customModels": "自定义模型",
@@ -1531,6 +1700,12 @@
       "urlLabel": "节点基础地址"
     },
     "routing": {
+      "nodeDescription": "把强制的 Ollama 模型或客户端的原始模型交给固定节点或自动选择的节点。",
+      "forceMoved": "强制模型已移到 {{location}}，可选任意已配置的模型。",
+      "forcedElsewhere": "当前强制模型：{{model}}。",
+      "openForcedModel": "打开强制模型设置",
+      "forcedNotOllama": "当前强制模型不经过 Ollama 节点，下方的节点选择不生效。",
+      "nodesUnused": "当前强制模型不经过 Ollama 节点。",
       "title": "全局模型路由",
       "description": "将 API 请求统一转发到 Ollama 模型或 OpenCode / Kilo 免费模型。",
       "forceModel": "强制使用指定模型",
@@ -1725,6 +1900,7 @@
     "readingHint": "文字保留完整回复；简略朗读会单独提炼要点，全文朗读会分段读完。",
     "idle": "在这里，等你开口",
     "listening": "正在听你说",
+    "preparingRecognition": "正在加载语音识别，请继续说…",
     "thinking": "让我想一想",
     "speaking": "正在说话",
     "working": "正在处理任务",
@@ -1940,7 +2116,14 @@
     },
     "message": {
       "you": "你",
-      "retryFrom": " · 重试自 "
+      "retryFrom": " · 重试自 ",
+      "stopped": "已停止",
+      "regenerate": "重新生成",
+      "edit": "编辑后重新发送",
+      "editRemovesLater": "编辑会从对话中删除后面的 {{count}} 条消息，继续？",
+      "editReplacesDraft": "编辑会替换输入框里未发送的文字和附件，继续？",
+      "editRemovesBoth": "编辑会从对话中删除后面的 {{count}} 条消息，并替换输入框里未发送的文字和附件，继续？",
+      "jumpToLatest": "回到最新"
     },
     "work": {
       "closeConfirm": "关闭会话会结束正在执行的任务，继续？",
@@ -1952,7 +2135,15 @@
       "rename": "修改会话标题",
       "tabs": "工作会话",
       "notInstalled": "（未安装）",
-      "changeFolderAccess": "修改文件夹权限"
+      "changeFolderAccess": "修改文件夹权限",
+      "paused": {
+        "title": "上次的工作会话",
+        "hint": "还没有连接：不会启动 OpenCode／Claude Code，也不会检查模型。点“继续会话”后连接，并载入原来的对话。",
+        "hintNew": "还没有连接：不会启动 OpenCode／Claude Code，也不会检查模型。点“继续会话”后开始。",
+        "resume": "继续会话",
+        "lastUsed": "上次使用：{{time}}",
+        "tab": "未连接，打开后点“继续会话”"
+      }
     },
     "hints": {
       "freeModelGuidance": "免费模型使用提示",
@@ -1990,6 +2181,12 @@
     },
     "page": {
       "chatOnly": "仅聊天",
+      "background": {
+        "working": "后台回复进行中",
+        "waiting": "后台回复在等你确认",
+        "done": "后台回复已完成",
+        "error": "后台回复出错"
+      },
       "contextChanged": "工作区授权、角色或会话已变化，请重新发送原问题。",
       "oldWorkRecord": "这条记录属于旧的工作区会话，请在工作区的“最近会话”中打开。",
       "invalidCatalog": "模型目录格式无效，请刷新后重试。",
@@ -2029,6 +2226,15 @@
       "retryWithSelected": "使用所选模型重试",
       "freeRetryReadOnly": "官方免费服务可能拒绝严格只读的工具配置。重试不会改变工作区权限。",
       "attachFile": "添加附件",
+      "attachFileTitle": "添加文本文件（也可拖入聊天区或 Ctrl+V 粘贴，最多 5 个，每个 512 KiB 以内）",
+      "removeAttachmentNamed": "移除附件 {{name}}",
+      "attachLimit": "一次最多附加 {{count}} 个文件，多出的没有加入。",
+      "pastedFile": "粘贴的文件",
+      "attachImage": "{{name}}：助手对话只能附加文本文件，图片请在 AI 对话中发送。",
+      "attachTooLarge": "{{name}} 超过 512 KiB，没有加入。",
+      "attachNotText": "{{name}} 不是 UTF-8 文本，没有加入。",
+      "dropOverlayChat": "松开以附加文件；拖入文件夹则设置文件夹权限",
+      "openCodeTitle": "OpenCode：运行时更新与免费模型",
       "changeAccessConfirm": "更改权限会停止受影响终端及其正在执行的任务，先前任务不会自动继续。是否更改？",
       "removeAccessConfirm": "撤销授权会停止受影响的会话，继续？",
       "historyContext": "助手 · 聊天",
@@ -2132,6 +2338,19 @@
     "panel": "统一终端面板",
     "bridgeUnavailable": "终端接口不可用，请重启桌面软件。",
     "restoring": "正在恢复终端…",
+    "rerun": {
+      "label": "上次在运行",
+      "run": "再次运行",
+      "dismiss": "不用再次运行"
+    },
+    "closed": {
+      "title": "最近关闭",
+      "label": "最近关闭的终端",
+      "reopen": "重新打开",
+      "reopenAll": "全部重新打开（{{count}}）",
+      "running": "关闭时在运行：{{command}}",
+      "hint": "本次运行中关闭的终端会带着最后的内容重新打开，这些内容只留在内存里。Ctrl+Shift+T 重新打开最近关闭的一个。"
+    },
     "empty": "从这里继续工作",
     "running": "正在运行",
     "status": {
@@ -2176,7 +2395,9 @@
       "on": "开",
       "off": "关",
       "restore": "启动时恢复未关闭终端",
-      "restoreHint": "保留标签、拆分窗格和目录；打开对应标签时才启动其中的进程，从干净屏幕开始",
+      "restoreHint": "保留标签、拆分窗格和目录；打开对应标签时才启动其中的进程",
+      "restoreScreen": "显示上次的最后内容",
+      "restoreScreenHint": "退出时把每个终端最后 200 行（最多 16 KB）存成纯文本，只写这一次；下次打开该终端时灰色显示在新提示符正上方（向上滚动查看），未结束的命令可一键再次运行。读取后文件即删除。关闭则不保存任何内容。",
       "scrollback": "历史行数",
       "scrollbackLines_one": "{{value}} 行",
       "scrollbackLines_other": "{{value}} 行",

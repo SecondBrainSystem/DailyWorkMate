@@ -15,7 +15,6 @@ const ApiKeys = lazy(() => import('@/pages/ApiKeys'))
 const Logs = lazy(() => import('@/pages/Logs'))
 const Settings = lazy(() => import('@/pages/Settings').then(m => ({ default: m.Settings })))
 const OllamaNodes = lazy(() => import('@/pages/OllamaNodes').then(m => ({ default: m.OllamaNodes })))
-const Chat = lazy(() => import('@/pages/Chat').then(m => ({ default: m.Chat })))
 
 function PageLoader() {
   return (
@@ -37,7 +36,8 @@ function App() {
         <Route path="/tray" element={<TrayView />} />
         <Route element={<MainLayout />}>
           <Route path="/" element={null} />
-          <Route path="/chat" element={<Suspense fallback={<PageLoader />}><Chat /></Suspense>} />
+          {/* The Assistant and AI Chat stay mounted in MainLayout; their routes render nothing here. */}
+          <Route path="/chat" element={null} />
           <Route path="/monitor" element={<SectionLayout section="monitor" />}>
             <Route index element={<Navigate to="usage" replace />} />
             <Route path="usage" element={<Dashboard />} />

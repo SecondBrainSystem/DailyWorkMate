@@ -17,7 +17,7 @@ beforeEach(() => { mode = 'normal'; calls = []; requestBodies = []; modelNames =
 before(async () => {
   await mkdir(path.dirname(output), { recursive: true })
   await build({
-    stdin: { contents: `export { OllamaNodeManager, discoverModels, probeEndpoint } from './src/main/ollama/manager.ts'; export { reset, state } from './src/main/store/store'`, resolveDir: process.cwd() },
+    stdin: { contents: `export { OllamaNodeManager, discoverModels, probeEndpoint, recoveryDelay } from './src/main/ollama/manager.ts'; export { reset, state } from './src/main/store/store'`, resolveDir: process.cwd() },
     outfile: output, bundle: true, platform: 'node', format: 'esm', packages: 'external',
     plugins: [{ name: 'isolate-manager', setup(builder) {
       builder.onResolve({ filter: /\/store\/(store|providers|accounts)$/ }, () => ({ path:'store', namespace:'qa' }))
@@ -27,6 +27,7 @@ before(async () => {
           state.provider = {id:'node', name:'Node', enabled:true, upstreamKind:'ollama', apiEndpoint:endpoint, headers:{}, supportedModels:[], ollamaModels:{}};
           state.account = {id:'account',providerId:'node',status:'active',credentials:{authType:'bearer',token:'saved-token'}};
           state.config = {modelMappings:{alias:{requestModel:'alias',actualModel:'model',preferredProviderId:'node'}},ollamaRouting:{forceModel:true,model:'model',providerId:'node'}};
+          state.logs = []; state.accountUpdates = 0;
         }
         export const ProviderManager = {
           getById: () => state.provider, getAll: () => state.provider ? [state.provider] : [],
@@ -35,10 +36,10 @@ before(async () => {
         };
         export const AccountManager = {
           getByProviderId: () => state.account ? [state.account] : [],
-          update: (_id, updates) => {state.account={...state.account,...updates}},
+          update: (_id, updates) => {state.accountUpdates++; state.account={...state.account,...updates}},
         };
         export const storeManager = {
-          addLog: () => {}, getModelOverrides: () => ({}), getConfig: () => state.config,
+          addLog: (_level, message) => { state.logs?.push(message) }, getModelOverrides: () => ({}), getConfig: () => state.config,
           updateConfig: updates => {state.config={...state.config,...updates}},
           restoreModel: () => {}, removeModel: () => {},
           getEffectiveModels: () => [{displayName:'model',actualModelId:'model'}],
@@ -294,4 +295,93 @@ test('a timed out model probe does not spend a new timeout on every compatibilit
   assert.equal(result.endpoint, undefined)
   assert.deepEqual(calls, ['/api/chat'])
   assert.ok(Date.now() - start < 1500)
+})
+
+test('automatic checks of an unreachable node back off from one minute to thirty', () => {
+  assert.deepEqual([0, 1, 2, 3, 4, 5, 6, 40].map(module.recoveryDelay), [60000, 120000, 240000, 480000, 960000, 1800000, 1800000, 1800000])
+})
+
+test('a node that comes back is reconnected with its test results, without calling any model', async () => {
+  module.reset(baseUrl)
+  await module.OllamaNodeManager.scan('node')
+  const tested = module.state.provider.ollamaModels.model
+  assert.equal(tested.testStatus, 'passed')
+  module.state.provider = { ...module.state.provider, status: 'offline', lastStatusCheck: 0, lastScanError: 'connect ECONNREFUSED' }
+  module.state.account = { ...module.state.account, status: 'error', errorMessage: 'connect ECONNREFUSED' }
+  calls = []
+  const summary = await module.OllamaNodeManager.recoverNext()
+  assert.equal(summary.status, 'online')
+  assert.equal(summary.lastScanError, undefined)
+  assert.deepEqual(summary.ollamaModels.model, tested)
+  assert.equal(module.state.account.status, 'active')
+  // The catalog only: no generation request, so no model is loaded on the node.
+  assert.deepEqual(calls, ['/api/tags'])
+  assert.equal(module.OllamaNodeManager.recoverNext(), undefined, 'an online node needs no recovery')
+})
+
+test('only a model that appeared while the node was away is tested on reconnection', async () => {
+  module.reset(baseUrl)
+  await module.OllamaNodeManager.scan('node')
+  module.state.provider = { ...module.state.provider, status: 'offline', lastStatusCheck: 0 }
+  modelNames = ['model', 'other']; requestBodies = []
+  const summary = await module.OllamaNodeManager.recoverNext()
+  assert.deepEqual(requestBodies.filter(request => request.path === '/api/chat').map(request => request.body.model), ['other'])
+  assert.equal(summary.ollamaModels.model.testStatus, 'passed')
+  assert.equal(summary.ollamaModels.other.testStatus, 'passed')
+  assert.deepEqual(summary.supportedModels, ['model', 'other'])
+})
+
+test('a node that stays unreachable is checked less often and reported once', async () => {
+  module.reset(baseUrl)
+  await module.OllamaNodeManager.scan('node')
+  module.state.provider = { ...module.state.provider, status: 'offline', lastStatusCheck: 0, lastScanError: 'earlier reason' }
+  mode = 'unauthorized'; module.state.logs = []; module.state.accountUpdates = 0
+  const first = await module.OllamaNodeManager.recoverNext()
+  assert.equal(first.status, 'offline')
+  assert.match(first.lastScanError, /Authentication failed/)
+  assert.equal(first.ollamaModels.model.testStatus, 'passed', 'test results survive an outage')
+  assert.deepEqual(module.state.logs.filter(message => /unreachable/.test(message)).length, 1)
+  assert.equal(module.state.accountUpdates, 1)
+  const checkedAt = module.state.provider.lastStatusCheck
+  // After one failure the next check is due after two minutes, not one.
+  assert.equal(module.OllamaNodeManager.recoverNext(checkedAt + 61000), undefined)
+  calls = []
+  const second = await module.OllamaNodeManager.recoverNext(checkedAt + 121000)
+  assert.equal(second.status, 'offline')
+  assert.deepEqual(calls, ['/api/tags'])
+  // Same reason as before: nothing new in the log or on the account.
+  assert.deepEqual(module.state.logs.filter(message => /unreachable/.test(message)).length, 1)
+  assert.equal(module.state.accountUpdates, 1)
+  assert.equal(module.OllamaNodeManager.recoverNext(module.state.provider.lastStatusCheck + 121000), undefined, 'two failures: four minutes')
+  // Editing the credentials starts over at one minute.
+  module.OllamaNodeManager.updateAuth('node', { type: 'bearer' })
+  mode = 'normal'
+  assert.equal((await module.OllamaNodeManager.recoverNext(module.state.provider.lastStatusCheck + 61000)).status, 'online')
+})
+
+test('a node that was never tested gets its first full scan from the automatic check', async () => {
+  module.reset(baseUrl)
+  module.state.provider = { ...module.state.provider, status: 'unknown' }
+  calls = []
+  const summary = await module.OllamaNodeManager.recoverNext()
+  assert.equal(summary.status, 'online')
+  assert.equal(summary.ollamaModels.model.testStatus, 'passed')
+  assert.ok(calls.includes('/api/chat'))
+})
+
+test('a refresh replaces an automatic reconnection still in progress', async () => {
+  module.reset(baseUrl)
+  await module.OllamaNodeManager.scan('node')
+  module.state.provider = { ...module.state.provider, status: 'offline', lastStatusCheck: 0 }
+  mode = 'hold'; held = undefined
+  const reconnecting = module.OllamaNodeManager.recoverNext()
+  const replaced = assert.rejects(reconnecting, /cancelled/)
+  await waitForHeld()
+  mode = 'normal'; requestBodies = []
+  const refreshed = await module.OllamaNodeManager.scan('node')
+  await replaced
+  assert.equal(refreshed.status, 'online')
+  // The refresh tested the model again, which the reconnection would not have done.
+  assert.deepEqual(requestBodies.filter(request => request.path === '/api/chat').map(request => request.body.model), ['model'])
+  assert.deepEqual(module.OllamaNodeManager.getScanProgress(), [])
 })

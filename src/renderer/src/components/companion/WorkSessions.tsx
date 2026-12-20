@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ChevronLeft, Folder, FolderCog, FolderOpen, FolderPlus, History, Pencil, Layers, LoaderCircle, Plus, Terminal as TerminalIcon, Trash2, X } from 'lucide-react'
+import { ChevronLeft, Folder, FolderCog, FolderOpen, FolderPlus, History, Pencil, Layers, LoaderCircle, Play, Plus, Terminal as TerminalIcon, Trash2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useConfirm } from '@/components/ui/confirmation-provider'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -26,7 +26,8 @@ const sessionAccess = (session: WorkSession, access: WorkAccess): WorkAccess => 
  * Work sessions: each tab is one native OpenCode session bound to one folder scope, shown on the tab.
  * Tabs open from "New session" (or a folder in Folder access), close with ×, and closed sessions stay
  * reopenable under "Recent sessions". A tab connects the first time it is shown and then stays
- * connected (also while the Chat view is open) until it is closed.
+ * connected (also while the Chat view is open) until it is closed. Tabs that were open when the app
+ * started wait for "Resume session" instead: only looking at Work starts no agent and checks no model.
  */
 export function WorkSessions({ work, snapshot, copy, visible, screenReaderMode, prepare, loadHistory, onFolders, onAddFolder, onError, models, onActivity }: {
   work: WorkSessionsModel
@@ -47,6 +48,7 @@ export function WorkSessions({ work, snapshot, copy, visible, screenReaderMode, 
   onError: (message: string) => void
 }) {
   const { t } = useTranslation()
+  const chinese = useIsChinese()
   const confirm = useConfirm(visible)
   const [mounted, setMounted] = useState<Set<string>>(() => new Set())
   const [phases, setPhases] = useState<Record<string, TerminalPhase>>({})
@@ -66,13 +68,20 @@ export function WorkSessions({ work, snapshot, copy, visible, screenReaderMode, 
     if (!visible) { setCreating(false); setRename(null); setRecentOpen(false) }
   }, [visible])
 
-  // A tab connects the first time it is shown, then stays connected until closed.
+  // Tabs restored from the last run stay paused until resumed; sessions opened or reopened in this run are not.
+  const [paused, setPaused] = useState<Set<string> | null>(() => work.ready ? new Set(work.open.map(session => session.id)) : null)
+  useEffect(() => { if (work.ready && paused === null) setPaused(new Set(work.open.map(session => session.id))) }, [work.ready]) // eslint-disable-line react-hooks/exhaustive-deps
+  const isPaused = (id: string) => paused === null || paused.has(id)
+  const resume = (id: string) => setPaused(current => { if (!current?.has(id)) return current; const next = new Set(current); next.delete(id); return next })
+  // A tab connects the first time it is shown (once resumed), then stays connected until closed.
   useEffect(() => {
-    if (visible && active && !mounted.has(active.id)) setMounted(current => new Set(current).add(active.id))
-  }, [visible, active?.id])
+    if (visible && active && !mounted.has(active.id) && !isPaused(active.id)) setMounted(current => new Set(current).add(active.id))
+  }, [visible, active?.id, paused]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const open = new Set(work.open.map(session => session.id))
     setMounted(current => [...current].every(id => open.has(id)) ? current : new Set([...current].filter(id => open.has(id))))
+    // A closed tab that is reopened later connects like any session opened in this run.
+    setPaused(current => current && ![...current].every(id => open.has(id)) ? new Set([...current].filter(id => open.has(id))) : current)
   }, [work.open])
   // Sessions carried over from old Work conversations import their text once.
   useEffect(() => {
@@ -133,7 +142,7 @@ export function WorkSessions({ work, snapshot, copy, visible, screenReaderMode, 
           const info = describeWorkScope(snapshot, session)
           const selected = session.id === active?.id
           return <div key={session.id} className={'work-session-tab' + (selected ? ' is-active' : '')} data-session-tab>
-            <button type="button" role="tab" aria-selected={selected} tabIndex={selected ? 0 : -1} title={info.paths.join('\n') + '\n' + session.model + '\n' + engineName(session.engine) + ' · ' + accessText(copy, sessionAccess(session, info.access))}
+            <button type="button" role="tab" aria-selected={selected} tabIndex={selected ? 0 : -1} title={info.paths.join('\n') + '\n' + session.model + '\n' + engineName(session.engine) + ' · ' + accessText(copy, sessionAccess(session, info.access)) + (!mounted.has(session.id) && isPaused(session.id) ? '\n' + t('companion.work.paused.tab') : '')}
               onClick={() => work.activate(session.id)} onKeyDown={event => {
                 if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
                 event.preventDefault()
@@ -165,10 +174,17 @@ export function WorkSessions({ work, snapshot, copy, visible, screenReaderMode, 
         const blocked = panel(session)
         const hidden = session.id !== active?.id
         if (blocked) return <div key={session.id} hidden={hidden}>{blocked}</div>
-        if (!mounted.has(session.id)) return null
+        if (!mounted.has(session.id)) return isPaused(session.id) ? <div key={session.id} hidden={hidden} className="work-panel work-paused" data-work-paused={session.id}>
+          <History size={28} aria-hidden="true" />
+          <h2>{t('companion.work.paused.title')}</h2>
+          {details(session)}
+          <p>{t(session.sessionId ? 'companion.work.paused.hint' : 'companion.work.paused.hintNew')}</p>
+          <div className="work-panel-actions"><Button size="sm" disabled={!snapshot} onClick={() => resume(session.id)}><Play size={14} className="mr-2" />{t('companion.work.paused.resume')}</Button></div>
+          <small>{t('companion.work.paused.lastUsed', { time: new Date(session.usedAt).toLocaleString(chinese ? 'zh-CN' : 'en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) })}</small>
+        </div> : null
         const history = session.importFrom && !session.sessionId ? histories[session.id] : undefined
         if (history === null) return <div key={session.id} hidden={hidden} className="work-panel" role="status"><LoaderCircle size={22} className="animate-spin" /></div>
-        return <Suspense key={session.id} fallback={<div hidden={hidden} className="work-panel" role="status"><LoaderCircle size={22} className="animate-spin" /></div>}><OpenCodeTerminal hidden={hidden} screenReaderMode={screenReaderMode} details={details(session)} engine={session.engine}
+        return <Suspense key={session.id} fallback={<div hidden={hidden} className="work-panel" role="status"><LoaderCircle size={22} className="animate-spin" /></div>}><OpenCodeTerminal hidden={hidden || !visible} screenReaderMode={screenReaderMode} details={details(session)} engine={session.engine}
           prepare={() => prepare(session.model)}
           input={{ workspaceId: session.workspaceId, groupId: session.groupId, accessScope: session.accessScope, relativePath: session.relativePath, model: session.model, sessionId: session.sessionId, newSession: !session.sessionId, label: labels[session.id], ...(session.engine === 'claude' ? { engine: session.engine } : history?.length ? { history } : {}) }}
           onSession={sessionId => work.connected(session.id, sessionId)}
@@ -204,6 +220,8 @@ function RecentList({ work, snapshot, copy, limit, onReopen }: { work: WorkSessi
   </div>
 }
 
+const LAST_ENGINE_KEY = 'dailyworkmate.work.lastEngine'
+
 /** Pick the folder (or group) a new session works in. The session keeps it for life. */
 function NewWorkSessionDialog({ snapshot, copy, model: initialModel, models, initial, onClose, onCreate, onFolders, onAddFolder }: {
   snapshot: CompanionSnapshot | null; copy: CompanionCopy; model: string; models: string[]; initial?: WorkScope
@@ -211,7 +229,10 @@ function NewWorkSessionDialog({ snapshot, copy, model: initialModel, models, ini
 }) {
   const { t } = useTranslation()
   const [model, setModel] = useState(initialModel || models[0] || '')
-  const [engine, setEngine] = useState<AgentEngine>('opencode')
+  // The engine chosen for the previous session, when it is still available.
+  const [engine, setEngine] = useState<AgentEngine>(() => { try { return localStorage.getItem(LAST_ENGINE_KEY) === 'claude' && snapshot?.claudeCode?.available ? 'claude' : 'opencode' } catch { return 'opencode' } })
+  // Claude Code cannot use the OpenCode free pool; a remembered Claude Code engine starts on a configured model.
+  useEffect(() => { if (engine === 'claude' && model.startsWith('opencode-free/')) setModel(models.find(id => !id.startsWith('opencode-free/')) || '') }, []) // eslint-disable-line react-hooks/exhaustive-deps
   const claudeAvailable = !!snapshot?.claudeCode?.available
   const engineModels = engine === 'claude' ? models.filter(id => !id.startsWith('opencode-free/')) : models
   const workspaces = snapshot?.workspaces || []
@@ -273,7 +294,7 @@ function NewWorkSessionDialog({ snapshot, copy, model: initialModel, models, ini
       </div>}
     </div>}
     <DialogFooter><Button variant="outline" onClick={onClose}>{copy.cancel}</Button>
-      <Button disabled={!scope || !valid(scope) || !model || (engine === 'claude' && (!claudeAvailable || model.startsWith('opencode-free/'))) || (!!scope && scope.accessScope === 'folder' && !scope.relativePath)} onClick={() => { if (scope) onCreate(scope, model, engine) }}><Plus size={15} className="mr-2" />{copy.openSession}</Button></DialogFooter>
+      <Button disabled={!scope || !valid(scope) || !model || (engine === 'claude' && (!claudeAvailable || model.startsWith('opencode-free/'))) || (!!scope && scope.accessScope === 'folder' && !scope.relativePath)} onClick={() => { if (!scope) return; try { localStorage.setItem(LAST_ENGINE_KEY, engine) } catch (error) { console.warn('[Work] Save engine:', error) } onCreate(scope, model, engine) }}><Plus size={15} className="mr-2" />{copy.openSession}</Button></DialogFooter>
   </DialogContent></Dialog>
 }
 

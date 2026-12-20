@@ -103,6 +103,10 @@ export class AppLogManager {
       result = result.filter((entry) => entry.providerId === filter.providerId)
     }
 
+    if (filter?.requestId) {
+      result = result.filter((entry) => entry.requestId === filter.requestId)
+    }
+
     if (filter?.keyword) {
       const keyword = filter.keyword.toLowerCase()
       result = result.filter((entry) => entry.message.toLowerCase().includes(keyword))

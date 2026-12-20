@@ -7,7 +7,8 @@ import { useErrorText } from '@/lib/errors'
 import type { CompanionSnapshot, DroppedFolder } from '@shared/companion'
 import type { ShellKind, TerminalState } from '@shared/terminal'
 
-export function useFolderDrop(enabled: boolean, onDrop: (paths: string[]) => void, onError: (message: string) => void) {
+/** `onFiles`, when given, receives a drop that contains only files (no folders); folders still go to `onDrop`. */
+export function useFolderDrop(enabled: boolean, onDrop: (paths: string[]) => void, onError: (message: string) => void, onFiles?: (files: File[]) => void) {
   const { t } = useTranslation()
   const [dragging, setDragging] = useState(false)
   const depth = useRef(0)
@@ -22,6 +23,8 @@ export function useFolderDrop(enabled: boolean, onDrop: (paths: string[]) => voi
       event.preventDefault(); event.stopPropagation(); depth.current = 0; setDragging(false)
       try {
         const files = Array.from(event.dataTransfer.files)
+        const entries = Array.from(event.dataTransfer.items).filter(item => item.kind === 'file').map(item => item.webkitGetAsEntry())
+        if (onFiles && files.length && entries.length === files.length && entries.every(entry => entry?.isFile)) { onFiles(files); return }
         if (!files.length || files.length > 32) throw new Error(t('folderDrop.folderCount'))
         // File.path was removed in Electron 32; webUtils resolves native File objects in preload.
         const paths = files.map(file => window.electronAPI.getPathForFile(file))

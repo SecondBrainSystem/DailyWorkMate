@@ -12,6 +12,7 @@ import { workspaceAccess } from './workspaceGroups.ts'
 import { closeTerminalProcess, type TerminalProcess, type TerminalSpawn } from './terminalProcess.ts'
 import { staleProcessesReaped, trackProcess } from './processRegistry.ts'
 import { WorkTerminalMirrors } from '../terminal/workMirrors.ts'
+import { appendOutput, emptyOutput, readOutput, type OutputBuffer } from '../terminal/outputBuffer.ts'
 
 /** How to start Claude Code: a native executable, or npm's script run by this app's own Node runtime. */
 export interface ClaudeCodeLaunch { file: string; prefix: string[]; display: string; env?: Record<string, string> }
@@ -308,7 +309,9 @@ export class ClaudeCodeAgent {
 export const CLAUDE_MISSING = '未找到 Claude Code。请先安装（PowerShell：irm https://claude.ai/install.ps1 | iex，或 npm i -g @anthropic-ai/claude-code），然后重新打开助手。 / Claude Code was not found. Install it, then reopen the assistant.'
 
 const OUTPUT_LIMIT = 2 * 1024 * 1024
-interface Entry { pty: TerminalProcess | null; current: TerminalSnapshot; output: string; cursor: number; input: TerminalInput; access: string }
+// Output is kept in chunks (terminal/outputBuffer), like the OpenCode Work tabs: one growing string was copied
+// whole on every chunk once it reached the limit, and flattened on every poll before that.
+interface Entry { pty: TerminalProcess | null; current: TerminalSnapshot; output: OutputBuffer; input: TerminalInput; access: string }
 const MAX_CLAUDE_TERMINALS = 8
 /** Interactive Claude Code in Work tabs. Commands and edits are confirmed inside Claude Code itself. */
 export class ClaudeCodeTerminalService {
@@ -340,7 +343,7 @@ export class ClaudeCodeTerminalService {
     if (!input.workspaceId) throw new Error('Select an authorized folder for Claude Code')
     const launch = this.locate()
     if (!launch) throw new Error(CLAUDE_MISSING)
-    const entry: Entry = { pty: null, current: { id, sessionId: '', running: false, starting: true, data: '', cursor: 0, error: '', reset: false }, output: '', cursor: 0, input, access: '' }
+    const entry: Entry = { pty: null, current: { id, sessionId: '', running: false, starting: true, data: '', cursor: 0, error: '', reset: false }, output: emptyOutput(), input, access: '' }
     this.entries.set(id, entry)
     try {
       const { scope, sessionScope, group } = await resolveScope(this.storage, input)
@@ -361,8 +364,7 @@ export class ClaudeCodeTerminalService {
       this.mirrors.open(id, { source: 'claude', directory: scope.directory, label: input.label, cols: input.cols, rows: input.rows })
       terminal.onData(chunk => {
         if (this.entries.get(id) !== entry) return
-        entry.output = (entry.output + chunk).slice(-OUTPUT_LIMIT)
-        entry.cursor += chunk.length
+        entry.output = appendOutput(entry.output, chunk, OUTPUT_LIMIT)
         this.mirrors.data(id, chunk)
       })
       terminal.onExit(({ exitCode }) => {
@@ -386,9 +388,9 @@ export class ClaudeCodeTerminalService {
   }
   poll(id: string, cursor: number): TerminalSnapshot {
     const entry = this.entry(id)
-    if (!Number.isSafeInteger(cursor) || cursor < 0 || cursor > entry.cursor) throw new Error('Invalid terminal output cursor')
-    const start = entry.cursor - entry.output.length
-    return { ...entry.current, cursor: entry.cursor, reset: cursor < start, data: entry.output.slice(Math.max(0, cursor - start)) }
+    if (!Number.isSafeInteger(cursor) || cursor < 0 || cursor > entry.output.cursor) throw new Error('Invalid terminal output cursor')
+    const { data, reset } = readOutput(entry.output, cursor, OUTPUT_LIMIT)
+    return { ...entry.current, cursor: entry.output.cursor, reset, data }
   }
   write(id: string, data: string, source: 'user' | 'brain' = 'user', command?: string) {
     const entry = this.entry(id)

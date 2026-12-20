@@ -33,6 +33,8 @@ import {
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import type { Account, AccountStatus } from '@/types/electron'
 import { cn } from '@/lib/utils'
+import { accountRests, coolingAccountIds, useAccountHealthPolling, useAccountHealthStore } from '@/stores/accountHealthStore'
+import { ClearCooldownButton, CooldownBadge, useNow } from './CooldownBadge'
 
 interface AccountListProps {
   accounts: Account[]
@@ -59,6 +61,9 @@ export function AccountList({
   const [clearingChatsId, setClearingChatsId] = useState<string | null>(null)
   const [showClearChatsDialog, setShowClearChatsDialog] = useState(false)
   const [selectedAccountForClear, setSelectedAccountForClear] = useState<Account | null>(null)
+  useAccountHealthPolling()
+  const rests = useAccountHealthStore(state => state.rests)
+  const now = useNow()
 
   const statusConfig: Record<AccountStatus, {
     labelKey: string
@@ -139,7 +144,9 @@ export function AccountList({
     }
   }
 
-  const activeCount = accounts.filter(a => a.status === 'active').length
+  const cooling = coolingAccountIds(rests, now)
+  const coolingCount = accounts.filter(account => cooling.has(account.id)).length
+  const activeCount = accounts.filter(a => a.status === 'active' && !cooling.has(a.id)).length
   const totalCount = accounts.length
 
   const formatDate = (timestamp?: number) => {
@@ -184,6 +191,11 @@ export function AccountList({
             <span className="h-2 w-2 rounded-full bg-success" />
             <span className="font-semibold tabular-nums text-foreground">{activeCount}</span> {t('providers.onlineCount')}
           </span>
+          {coolingCount > 0 && (
+            <span className="flex items-center gap-1.5 rounded-full border border-warning/40 bg-warning/10 px-2.5 py-0.5 text-warning" data-cooling-count={coolingCount}>
+              <span className="font-semibold tabular-nums">{coolingCount}</span> {t('providers.health.coolingCount')}
+            </span>
+          )}
         </div>
         <Button size="sm" onClick={onAddAccount}>
           <Plus className="mr-2 h-4 w-4" />
@@ -196,6 +208,7 @@ export function AccountList({
           const config = statusConfig[account.status]
           const StatusIcon = config.icon
           const isValidating = validatingIds.has(account.id)
+          const restsOfAccount = accountRests(rests, account.id, now)
 
           return (
             <Card
@@ -233,6 +246,8 @@ export function AccountList({
                           <StatusIcon className="h-3 w-3" />
                           {t(config.labelKey)}
                         </Badge>
+                        {restsOfAccount.slice(0, 2).map(rest => <CooldownBadge key={`${rest.model || ''}:${rest.hard}`} rest={rest} />)}
+                        {restsOfAccount.length > 2 && <span className="text-xs text-muted-foreground">+{restsOfAccount.length - 2}</span>}
                       </div>
 
                       <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-0.5 text-xs text-muted-foreground">
@@ -252,6 +267,7 @@ export function AccountList({
                   </div>
 
                   <div className="flex shrink-0 items-center gap-2">
+                    {restsOfAccount.length > 0 && <ClearCooldownButton accountId={account.id} />}
                     <div className="hidden text-right text-xs text-muted-foreground sm:block">
                       <div>{t('providers.lastCheck')}</div>
                       <div className="tabular-nums">{formatDate(account.lastUsed)}</div>

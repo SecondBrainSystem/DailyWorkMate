@@ -109,3 +109,23 @@ test('RequestLogManager buffers writes until flush', async (t) => {
   assert.match(persisted, /"timestamp":1/)
   assert.match(persisted, /"timestamp":2/)
 })
+
+test('RequestLogManager filters by account (also accounts tried before a failover) and finds a request ID', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'request-log-manager-filter-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const manager = new RequestLogManager({ storageDir: root, config: createConfig({ maxEntries: 10 }) })
+  await manager.initialize()
+  manager.addRequestLog({ ...createEntryInput(1), requestId: 'chatcmpl-one', accountId: 'b', providerId: 'p',
+    attempts: [
+      { accountId: 'a', providerId: 'p', model: 'm', success: false, status: 429, failureKind: 'quota', error: 'limit', durationMs: 5 },
+      { accountId: 'b', providerId: 'p', model: 'm', success: true, status: 200, durationMs: 9 },
+    ] })
+  manager.addRequestLog({ ...createEntryInput(2), requestId: 'chatcmpl-two', accountId: 'c', providerId: 'q' })
+
+  assert.deepEqual(manager.getRequestLogs(undefined, { accountId: 'a' }).map(entry => entry.requestId), ['chatcmpl-one'], 'a failed attempt counts')
+  assert.deepEqual(manager.getRequestLogs(undefined, { accountId: 'c' }).map(entry => entry.requestId), ['chatcmpl-two'])
+  assert.deepEqual(manager.getRequestLogs(undefined, { keyword: 'CHATCMPL-TWO' }).map(entry => entry.requestId), ['chatcmpl-two'])
+  const [stored] = manager.getRequestLogs(undefined, { accountId: 'a' })
+  assert.equal(stored.attempts?.length, 2)
+  assert.equal(stored.attempts?.[0].failureKind, 'quota')
+})

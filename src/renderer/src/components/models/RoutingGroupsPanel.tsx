@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useSearchParams } from 'react-router-dom'
 import { ArrowDown, ArrowUp, GitBranch, GripVertical, Plus, Save, Trash2, X } from 'lucide-react'
 import { Card, CardContent, CardHeading } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -47,6 +48,10 @@ export function RoutingGroupsPanel() {
   const [memberErrors, setMemberErrors] = useState<Record<string, string>>({})
   const dragging = useRef<{ group: string; index: number } | null>(null)
   const counter = useRef(0)
+  // ?add=<model> comes from the model list's "加入路由组": offer to add it to a group.
+  const [params, setParams] = useSearchParams()
+  const pendingModel = (params.get('add') || '').trim().slice(0, ROUTING_GROUP_LIMITS.member)
+  const dismissPending = () => setParams(current => { const next = new URLSearchParams(current); next.delete('add'); return next }, { replace: true })
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -95,15 +100,24 @@ export function RoutingGroupsPanel() {
   const update = (key: string, change: (group: DraftGroup) => DraftGroup) =>
     setDrafts(current => current.map(group => group.key === key ? change(group) : group))
 
-  const addGroup = () => {
+  const addGroup = (members: string[] = []) => {
     counter.current += 1
     const taken = new Set(drafts.map(group => group.id))
     let index = drafts.length + 1
     while (taken.has(`group-${index}`)) index += 1
     setDrafts(current => [...current, {
       key: `new-${counter.current}`, id: `group-${index}`, name: `${t('routingGroups.newName')} ${index}`,
-      members: [], strategy: 'order', enabled: true,
+      members, strategy: 'order', enabled: true,
     }])
+  }
+
+  /** Add the model from the link to an existing group, or to a new one; the change is saved with 保存. */
+  const addPendingTo = (group?: DraftGroup) => {
+    if (!pendingModel) return
+    if (!group) addGroup([pendingModel])
+    else update(group.key, current => ({ ...current, members: [...current.members, pendingModel], weights: current.weights ? [...current.weights, 1] : undefined }))
+    toast({ title: t('routingGroups.pendingAdded', { model: pendingModel, group: group ? group.name || group.id : t('routingGroups.newName') }) })
+    dismissPending()
   }
 
   const addMember = (group: DraftGroup) => {
@@ -154,7 +168,7 @@ export function RoutingGroupsPanel() {
       <Card>
         <CardHeading icon={GitBranch} title={t('routingGroups.title')} description={t('routingGroups.description')}
           actions={<>
-            <Button variant="outline" size="sm" onClick={addGroup} disabled={loading || saving || drafts.length >= ROUTING_GROUP_LIMITS.groups} className="gap-2">
+            <Button variant="outline" size="sm" onClick={() => addGroup()} disabled={loading || saving || drafts.length >= ROUTING_GROUP_LIMITS.groups} className="gap-2">
               <Plus className="h-4 w-4" />{t('routingGroups.add')}
             </Button>
             <Button size="sm" onClick={() => void save()} disabled={loading || saving || !dirty || Boolean(validation)} className="gap-2">
@@ -169,6 +183,30 @@ export function RoutingGroupsPanel() {
           {saveError ? <p role="alert" data-routing-group-error="save" className="break-words text-danger">{t('routingGroups.saveFailed')} · {saveError}</p> : null}
         </CardContent>
       </Card>
+
+      {pendingModel && !loading ? (
+        <Card data-routing-group-pending={pendingModel}>
+          <CardContent className="space-y-3 p-5">
+            <p className="text-sm">{t('routingGroups.pendingTitle')} <code className="break-all font-mono">{pendingModel}</code></p>
+            {isRoutingGroupModel(pendingModel) ? <p role="alert" className="text-xs text-danger">{t('routingGroups.noNesting')}</p> : (
+              <div className="flex flex-wrap gap-2">
+                {drafts.map(group => {
+                  const full = group.members.length >= ROUTING_GROUP_LIMITS.members
+                  const present = group.members.includes(pendingModel)
+                  return <Button key={group.key} size="sm" variant="outline" disabled={saving || full || present} onClick={() => addPendingTo(group)}
+                    title={present ? t('routingGroups.duplicateMember') : undefined}>
+                    {t('routingGroups.addTo', { group: group.name || group.id })}
+                  </Button>
+                })}
+                <Button size="sm" className="gap-1.5" disabled={saving || drafts.length >= ROUTING_GROUP_LIMITS.groups} onClick={() => addPendingTo()}>
+                  <Plus className="h-4 w-4" />{t('routingGroups.addToNew')}
+                </Button>
+                <Button size="sm" variant="ghost" onClick={dismissPending}>{t('common.cancel')}</Button>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      ) : null}
 
       {!loading && !loadError && drafts.length === 0 ? (
         <Card><CardContent className="space-y-1 p-6 text-center">

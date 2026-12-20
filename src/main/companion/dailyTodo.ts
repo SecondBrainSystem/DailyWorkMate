@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { open, readdir, rename, stat, unlink, type FileHandle } from 'node:fs/promises'
+import { mkdir, open, readdir, realpath, rename, stat, unlink, writeFile, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import type { TodoCopy, TodoCopyMode, TodoDocument, TodoTaskChange, TodoTaskEditRequest, WorkspaceGrant } from '../../shared/companion'
-import { datedTodoName, editMarkdownTask, isTodoTaskStatus, localTodoDay, markdownTasks, todoDate, todoFilePattern, todoSeries, todoTaskMarker, unfinishedTodoMarkdown } from '../../shared/todoMarkdown.ts'
+import { DAILY_TODO_FOLDER, datedTodoName, editMarkdownTask, isDailyTodoName, isTodoTaskStatus, localTodoDay, markdownTasks, todoDate, todoFilePattern, todoSeries, todoTaskMarker, unfinishedTodoMarkdown } from '../../shared/todoMarkdown.ts'
 import { resolveWorkspacePath } from './workspaces.ts'
 
 const limit = 512 * 1024
@@ -158,4 +158,28 @@ export async function copyTodoToday(grant: WorkspaceGrant, relativePath: string,
     return { relativePath: path.join(folder, name), copiedFrom, document }
   }
   throw new Error('今日待办副本过多，请先整理文件。 / Too many copies for today; organize these files first.')
+}
+
+/**
+ * The Daily Todo folder for a user who has none: `parent` itself when its name already marks a Daily Todo folder,
+ * else `parent/DailyTodo`. A folder without a note gets today's empty note, so the panel has a file to show at once.
+ * Existing files are never replaced. Returns the folder's real path.
+ */
+export async function createDailyTodoFolder(parent: string, now = new Date()): Promise<string> {
+  if (typeof parent !== 'string' || !parent.trim()) throw new Error('Invalid Daily Todo location')
+  const base = await realpath(parent)
+  if (!(await stat(base)).isDirectory()) throw new Error('请选择一个文件夹。 / Choose a folder.')
+  const folder = isDailyTodoName(path.basename(base)) ? base : path.join(base, DAILY_TODO_FOLDER)
+  await mkdir(folder, { recursive: true })
+  const directory = await realpath(folder)
+  if (!(await stat(directory)).isDirectory()) throw new Error(`${folder} 不是文件夹。 / ${folder} is not a folder.`)
+  const entries = await readdir(directory, { withFileTypes: true })
+  if (!entries.some(entry => entry.isFile() && todoFilePattern.test(entry.name))) {
+    const today = localTodoDay(now)
+    try { await writeFile(path.join(directory, datedTodoName('todo.md', today)), `# ${today}
+
+`, { flag: 'wx' }) }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
+  }
+  return directory
 }

@@ -24,16 +24,16 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Card, CardContent, CardDescription, CardHeader, CardHeading, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Select, SelectContent, SelectGroup, SelectLabel, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { JumpLink } from '@/components/ui/jump-link'
 import { Switch } from '@/components/ui/switch'
 import { OllamaLogMonitor } from '@/components/ollama/OllamaLogMonitor'
 import { useToast } from '@/hooks/use-toast'
 import { cn } from '@/lib/utils'
 import type { AppConfig, OllamaAuthInput, OllamaAuthType, OllamaNodeSummary } from '@/types/electron'
 import { isOllamaModelUsable } from '../../../shared/ollamaAvailability'
-import { freeModelSource, type FreeRoutingModels } from '../../../shared/freeModels'
-import { isRoutingGroupModel, routingGroupModelId, type RoutingGroup } from '../../../shared/routingGroups'
 import type { OllamaRoutingTestResult } from '../../../shared/types'
+import { FORCED_MODEL_SETTING, forcedTarget } from '@/lib/forcedModel'
 
 type AuthDraft = OllamaAuthInput
 
@@ -82,65 +82,14 @@ export function OllamaNodes() {
   const [routingTestModel, setRoutingTestModel] = useState('')
   const [routingTestResult, setRoutingTestResult] = useState<OllamaRoutingTestResult | null>(null)
   const testingRoutingRef = useRef(false)
-  const [freeCatalogue, setFreeCatalogue] = useState<FreeRoutingModels>({ models: [], sources: [] })
-  const [loadingFreeModels, setLoadingFreeModels] = useState(true)
-  const [freeModelsError, setFreeModelsError] = useState('')
-  const freeLoadVersion = useRef(0)
-  const [routingGroups, setRoutingGroups] = useState<RoutingGroup[]>([])
-  const [routingGroupsError, setRoutingGroupsError] = useState('')
-  // Until the first load ends, a forced group cannot be judged unavailable.
-  const [routingGroupsLoaded, setRoutingGroupsLoaded] = useState(false)
-  const routingGroupsVersion = useRef(0)
   const busyRef = useRef(new Set<string>())
   const importingRef = useRef(false)
   const savingRoutingRef = useRef(false)
   const loadVersion = useRef(0)
   const fileInput = useRef<HTMLInputElement>(null)
 
-  const loadFreeModels = useCallback(async (refresh = false) => {
-    const version = ++freeLoadVersion.current
-    setLoadingFreeModels(true)
-    setFreeModelsError('')
-    try {
-      const catalogue = await window.electronAPI.ollama.routingModels(refresh)
-      if (version === freeLoadVersion.current) setFreeCatalogue(catalogue)
-    } catch (error) {
-      if (version === freeLoadVersion.current) {
-        setFreeCatalogue({ models: [], sources: [] })
-        setFreeModelsError(error instanceof Error ? error.message : String(error))
-      }
-    } finally {
-      if (version === freeLoadVersion.current) setLoadingFreeModels(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    void loadFreeModels()
-    return () => { freeLoadVersion.current++ }
-  }, [loadFreeModels])
-
-  // Routing groups can be the forced model; edited on the Models page. Saving them there broadcasts
-  // a configuration change, so the list is fetched again on every change; only the latest fetch counts.
-  const loadRoutingGroups = useCallback(async () => {
-    const version = ++routingGroupsVersion.current
-    try {
-      const groups = await window.electronAPI.routingGroups.get()
-      if (version === routingGroupsVersion.current) { setRoutingGroups(groups); setRoutingGroupsError('') }
-    } catch (error) {
-      if (version === routingGroupsVersion.current) setRoutingGroupsError(error instanceof Error ? error.message : String(error))
-    } finally {
-      if (version === routingGroupsVersion.current) setRoutingGroupsLoaded(true)
-    }
-  }, [])
-
-  useEffect(() => {
-    void loadRoutingGroups()
-    const unsubscribe = window.electronAPI.config?.onConfigChanged?.(() => { void loadRoutingGroups() })
-    return () => {
-      routingGroupsVersion.current++
-      unsubscribe?.()
-    }
-  }, [loadRoutingGroups])
+  // The forced model is set on the API service page; a save there broadcasts the new configuration.
+  useEffect(() => window.electronAPI.config?.onConfigChanged?.(next => { setConfig(next) }), [])
 
   const load = useCallback(async () => {
     const version = ++loadVersion.current
@@ -245,36 +194,19 @@ export function OllamaNodes() {
     providerId: '',
   }
 
-  const ollamaModels = useMemo(() => Array.from(new Set(nodes
-    .filter(node => node.enabled)
-    .flatMap(node => Object.values(node.ollamaModels || {})
-      .filter(model => isOllamaModelUsable(node, model) && !node.disabledModels.includes(model.name))
-      .map(model => model.name))))
-    .sort((left, right) => left.localeCompare(right)), [nodes])
-
-  const modelGroups = useMemo(() => [
-    { id: 'ollama', name: 'Ollama', models: ollamaModels.map(id => ({ id, name: id })) },
-    ...['opencode-free', 'kilo-free'].map(id => ({
-      id, name: id === 'opencode-free' ? 'OpenCode Free' : 'Kilo Free',
-      models: freeCatalogue.models.filter(model => freeModelSource(model.id)?.id === id),
-    })),
-    { id: 'routing-groups', name: t('ollama.routing.groupsLabel'), models: routingGroups.filter(group => group.enabled)
-      .map(group => ({ id: routingGroupModelId(group), name: `${group.name} · ${routingGroupModelId(group)}` })) },
-  ], [ollamaModels, freeCatalogue, routingGroups, t])
-  const availableModels = modelGroups.flatMap(group => group.models.map(model => model.id))
-  const selectedFreeSource = routing.forceModel ? freeModelSource(routing.model) : undefined
-  const selectedGroup = routing.forceModel && isRoutingGroupModel(routing.model)
-    ? routingGroups.find(group => routingGroupModelId(group) === routing.model) : undefined
+  // Only a forced Ollama model and "route the original model" go to the nodes chosen here.
+  const forced = forcedTarget(routing)
+  const forcedOllama = forced?.kind === 'ollama'
   const routingBusy = savingRouting || testingRouting
-  const routingActive = routing.forceModel || Boolean(routing.routeOriginalModel)
+  const routingActive = forcedOllama || Boolean(routing.routeOriginalModel)
   const testRequestModel = routingTestModel.trim() || (routing.forceModel ? routing.model : '')
 
   const fixedNodeOptions = useMemo(() => nodes.filter(node => {
     if (!node.enabled || node.status === 'offline') return false
-    if (!routing.forceModel || !routing.model) return true
+    if (!forcedOllama || !routing.model) return true
     const model = node.ollamaModels?.[routing.model]
     return isOllamaModelUsable(node, model) && !node.disabledModels.includes(routing.model)
-  }), [nodes, routing.forceModel, routing.model])
+  }), [nodes, forcedOllama, routing.model])
 
   const onlineCount = nodes.filter(node => node.enabled && node.status === 'online').length
   const totalModelCount = new Set(nodes.flatMap(node => Object.keys(node.ollamaModels || {}))).size
@@ -384,25 +316,6 @@ export function OllamaNodes() {
     }
   }
 
-  const toggleForceModel = async (enabled: boolean) => {
-    if (!enabled) { await saveRouting({ forceModel: false }); return }
-    const model = routing.model || availableModels[0] || ''
-    if (!model || !availableModels.includes(model)) {
-      toast({ title: t(model ? 'ollama.routing.modelUnavailable' : 'ollama.routing.noModels'), variant: 'destructive' })
-      return
-    }
-    // Free pools and routing groups pick their own upstreams: no node pin.
-    if (freeModelSource(model) || isRoutingGroupModel(model)) { await saveRouting({ forceModel: true, routeOriginalModel: false, model, providerId: '' }); return }
-    const compatibleNodes = nodes.filter(node => {
-      const metadata = node.ollamaModels?.[model]
-      return node.enabled && isOllamaModelUsable(node, metadata) && !node.disabledModels.includes(model)
-    })
-    const providerId = compatibleNodes.some(node => node.id === routing.providerId)
-      ? routing.providerId
-      : compatibleNodes[0]?.id || ''
-    await saveRouting({ forceModel: enabled, routeOriginalModel: false, model, providerId })
-  }
-
   const toggleOriginalModel = async (enabled: boolean) => {
     if (!enabled) { await saveRouting({ routeOriginalModel: false }); return }
     const compatibleNodes = nodes.filter(node => node.enabled && node.status !== 'offline')
@@ -425,18 +338,6 @@ export function OllamaNodes() {
       testingRoutingRef.current = false
       setTestingRouting(false)
     }
-  }
-
-  const selectRoutingModel = async (model: string) => {
-    if (freeModelSource(model) || isRoutingGroupModel(model)) { await saveRouting({ model, providerId: '' }); return }
-    const compatibleNodes = nodes.filter(node => {
-      const metadata = node.ollamaModels?.[model]
-      return node.enabled && isOllamaModelUsable(node, metadata) && !node.disabledModels.includes(model)
-    })
-    const providerId = compatibleNodes.some(node => node.id === routing.providerId)
-      ? routing.providerId
-      : compatibleNodes[0]?.id || ''
-    await saveRouting({ model, providerId })
   }
 
   const toggleExpanded = (id: string) => {
@@ -499,44 +400,27 @@ export function OllamaNodes() {
 
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1.25fr)_minmax(340px,0.75fr)]">
         <Card className="min-w-0">
-          <CardHeading icon={Sparkles} title={t('ollama.routing.title')} description={t('ollama.routing.description')} />
+          <CardHeading icon={Sparkles} title={t('ollama.routing.title')} description={t('ollama.routing.nodeDescription')} />
           <CardContent className="space-y-5">
             <div className="grid gap-4 md:grid-cols-2">
               <div className="space-y-3 rounded-xl border bg-muted/25 p-4">
-                <div className="flex items-center justify-between gap-4">
-                  <div><Label>{t('ollama.routing.forceModel')}</Label><p className="mt-1 text-xs text-muted-foreground">{t('ollama.routing.forceModelHint')}</p></div>
-                  <Switch aria-label={t('ollama.routing.forceModel')} disabled={loading || !config || routingBusy} checked={routing.forceModel} onCheckedChange={enabled => void toggleForceModel(enabled)} />
+                <div className="space-y-1.5 rounded-lg border border-dashed bg-background/60 p-3" data-forced-model-pointer={forced?.id || ''}>
+                  <Label>{t('ollama.routing.forceModel')}</Label>
+                  <p className="text-xs text-muted-foreground">
+                    {forced ? t('ollama.routing.forcedElsewhere', { model: forced.id }) : t('ollama.routing.forceMoved', { location: [t('nav.apiService'), t('nav.proxy'), t('proxy.basicConfig')].join(' → ') })}{' '}
+                    <JumpLink to={FORCED_MODEL_SETTING} className="text-left">{t('ollama.routing.openForcedModel')}</JumpLink>
+                  </p>
+                  {forced && !forcedOllama ? <p className="text-xs text-muted-foreground">{t('ollama.routing.forcedNotOllama')}</p> : null}
                 </div>
                 <div className="flex items-center justify-between gap-4">
                   <div><Label>{t('ollama.routing.originalModel')}</Label><p className="mt-1 text-xs text-muted-foreground">{t('ollama.routing.originalModelHint')}</p></div>
                   <Switch aria-label={t('ollama.routing.originalModel')} disabled={loading || !config || routingBusy} checked={Boolean(routing.routeOriginalModel)} onCheckedChange={enabled => void toggleOriginalModel(enabled)} />
                 </div>
-                <Select value={routing.model} onValueChange={model => void selectRoutingModel(model)} disabled={loading || !config || routingBusy || routing.routeOriginalModel || availableModels.length === 0}>
-                  <SelectTrigger aria-label={t('ollama.routing.selectModel')} title={routing.model}><SelectValue placeholder={t('ollama.routing.selectModel')} /></SelectTrigger>
-                  <SelectContent scrollButtons={false} className="w-[var(--radix-select-trigger-width)] max-w-[calc(100vw-2rem)] [&_[role=option]]:break-all">
-                    {routing.model && !availableModels.includes(routing.model) ? <SelectItem value={routing.model} disabled>{routing.model} · {t('ollama.unavailable')}</SelectItem> : null}
-                    {modelGroups.filter(group => group.models.length).map(group => <SelectGroup key={group.id}>
-                      <SelectLabel>{group.name}</SelectLabel>
-                      {group.models.map(model => <SelectItem key={model.id} value={model.id}>{model.name}</SelectItem>)}
-                    </SelectGroup>)}
-                  </SelectContent>
-                </Select>
-                <Button size="sm" variant="ghost" disabled={loadingFreeModels} onClick={() => void loadFreeModels(true)} className="max-w-full gap-2">
-                  <RefreshCw className={cn('h-4 w-4 shrink-0', loadingFreeModels && 'animate-spin')} />
-                  {t(loadingFreeModels ? 'ollama.routing.loadingFreeModels' : 'ollama.routing.refreshFreeModels')}
-                </Button>
-                {routing.forceModel && routing.model && !availableModels.includes(routing.model) && !loadingFreeModels && (routingGroupsLoaded || !isRoutingGroupModel(routing.model)) ? <p role="status" className="text-xs text-danger">{t('ollama.routing.modelUnavailable')}</p> : null}
-                {routingGroupsError ? <p role="alert" className="break-words text-xs text-danger">{t('ollama.routing.groupsLabel')} · {routingGroupsError}</p> : null}
-                {freeModelsError ? <p role="alert" className="break-words text-xs text-danger">{t('ollama.routing.freeModelsFailed')} · {freeModelsError}</p> : null}
-                {freeCatalogue.sources.filter(source => source.stale).map(source => <p key={source.id} role="status" className="break-words text-xs text-danger">{source.name} · {t('ollama.unavailable')}{source.error ? ` · ${source.error}` : ''}</p>)}
               </div>
               <div className="space-y-3 rounded-xl border bg-muted/25 p-4">
-                {selectedFreeSource ? <div className="space-y-2">
-                  <Label>{selectedFreeSource.name}</Label>
-                  <p className="text-xs text-muted-foreground">{t('ollama.routing.freeRouteHint')}</p>
-                </div> : routing.forceModel && isRoutingGroupModel(routing.model) ? <div className="space-y-2" data-routing-group-route={routing.model}>
-                  <Label>{selectedGroup?.name || routing.model}</Label>
-                  <p className="text-xs text-muted-foreground">{t('ollama.routing.groupRouteHint')}</p>
+                {forced && !forcedOllama ? <div className="space-y-2">
+                  <Label>{t('ollama.routing.selectNode')}</Label>
+                  <p className="text-xs text-muted-foreground">{t('ollama.routing.nodesUnused')}</p>
                 </div> : <>
                 <div className="flex items-center justify-between gap-4">
                   <div><Label>{t('ollama.routing.autoUrl')}</Label><p className="mt-1 text-xs text-muted-foreground">{t('ollama.routing.autoUrlHint')}</p></div>
@@ -555,9 +439,9 @@ export function OllamaNodes() {
             {routingActive ? (
               <div className="flex flex-wrap items-center gap-2 rounded-lg border border-primary/20 bg-primary/5 px-3 py-2 text-sm">
                 <Badge>{t('ollama.routing.active')}</Badge>
-                <span className="min-w-0 break-all text-muted-foreground">{routing.forceModel ? routing.model : t('ollama.routing.clientModel')}</span>
+                <span className="min-w-0 break-all text-muted-foreground">{forcedOllama ? routing.model : t('ollama.routing.clientModel')}</span>
                 <ChevronRight className="h-4 w-4 text-muted-foreground" />
-                <span>{routing.forceModel && selectedFreeSource ? selectedFreeSource.name : routing.forceModel && isRoutingGroupModel(routing.model) ? t('ollama.routing.groupsLabel') : routing.autoSelectUrl ? t('ollama.routing.automaticNode') : fixedNodeOptions.find(node => node.id === routing.providerId)?.name || t('ollama.routing.nodeRequired')}</span>
+                <span>{routing.autoSelectUrl ? t('ollama.routing.automaticNode') : fixedNodeOptions.find(node => node.id === routing.providerId)?.name || t('ollama.routing.nodeRequired')}</span>
               </div>
             ) : null}
             {savingRouting ? <p role="status" className="text-xs text-muted-foreground">{t('ollama.routing.saving')}</p> : null}

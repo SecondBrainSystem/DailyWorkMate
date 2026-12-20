@@ -65,3 +65,21 @@ test('original-model routing selects fixed or automatic nodes without using the 
     assert.deepEqual(resolveOllamaRouting(model, { routeOriginalModel: true, model: 'old-forced-model' }), { model, ollamaOnly: false })
   }
 })
+
+test('a forced provider model (scope any) is routed like a client request, without Ollama or a node', () => {
+  for (const providerId of ['', 'node-1']) for (const autoSelectUrl of [false, true]) {
+    assert.deepEqual(resolveOllamaRouting('client-model', {
+      forceModel: true, model: 'deepseek-chat', forceModelScope: 'any', providerId, autoSelectUrl,
+    }), { model: 'deepseek-chat', ollamaOnly: false })
+  }
+  // AI Chat keeps its explicit choice, and an off switch keeps the client's model.
+  assert.deepEqual(resolveOllamaRouting('chat-model', { forceModel: true, model: 'deepseek-chat', forceModelScope: 'any' }, true), { model: 'chat-model', ollamaOnly: false })
+  assert.deepEqual(resolveOllamaRouting('client-model', { forceModel: false, model: 'deepseek-chat', forceModelScope: 'any' }), { model: 'client-model', ollamaOnly: false, preferredProviderId: undefined })
+  // Configs from before the scope existed, and scope ollama, keep the forced model on Ollama nodes.
+  for (const forceModelScope of [undefined, 'ollama'] as const) {
+    assert.deepEqual(resolveOllamaRouting('client-model', { forceModel: true, model: 'qwen3:8b', forceModelScope, providerId: 'node-1', autoSelectUrl: false }),
+      { model: 'qwen3:8b', ollamaOnly: true, preferredProviderId: 'node-1' })
+  }
+  // An empty forced model is still an error, whatever the scope.
+  assert.ok(resolveOllamaRouting('client-model', { forceModel: true, model: ' ', forceModelScope: 'any' }).error)
+})

@@ -10,7 +10,7 @@ import { trackActivity, type ActivityState } from '@/lib/terminalActivity'
 import { enableShiftWheelScroll, fittedSize, redrawTerminal, settledPtyResize, followScrollback, terminalOptions, writeInChunks } from '@/lib/terminalDisplay'
 import { forwardImeSpaces } from '@/lib/terminalInput'
 import { enableTerminalCopy } from '@/lib/terminalClipboard'
-import { pollWorkTerminal } from '@/lib/terminalPolling'
+import { pollWorkTerminal, workPollDelay, type WorkTerminalPolling } from '@/lib/terminalPolling'
 import type { AgentEngine, TerminalInput, TerminalSnapshot } from '@shared/companion'
 import '@xterm/xterm/css/xterm.css'
 
@@ -33,6 +33,7 @@ export function OpenCodeTerminal({ input, prepare, onSession, onPhase, onActivit
 }) {
   const host = useRef<HTMLDivElement>(null)
   const display = useRef<Terminal | null>(null)
+  const wakePolling = useRef<() => void>(() => {})
   const reconnect = useRef<() => Promise<void>>(async () => {})
   const redraw = useRef<() => void>(() => {})
   const callbacks = useRef({ prepare, onSession, onPhase, onActivity, hidden })
@@ -65,6 +66,8 @@ export function OpenCodeTerminal({ input, prepare, onSession, onPhase, onActivit
     const terminal = display.current
     if (!terminal) return
     if (hidden) { if (terminal.textarea && terminal.textarea === document.activeElement) terminal.blur(); return }
+    // Shown again: do not wait out the slow pace of a terminal that was off screen.
+    wakePolling.current()
     const frame = requestAnimationFrame(() => terminal.focus())
     return () => cancelAnimationFrame(frame)
   }, [hidden])
@@ -96,7 +99,8 @@ export function OpenCodeTerminal({ input, prepare, onSession, onPhase, onActivit
       if (!closing) closing = api.closeTerminal(requestId).catch(reason => { closing = undefined; throw reason })
       return closing
     }
-    let stopPolling = () => {}
+    let stopPolling: WorkTerminalPolling = Object.assign(() => {}, { wake() {} })
+    wakePolling.current = () => stopPolling.wake()
     let writing: Promise<void> = Promise.resolve()
     setPhase('starting'); setError(''); setCanReconnect(false); setReconnecting(false)
     const report = (reason: unknown, terminalEnded = false) => {
@@ -145,11 +149,12 @@ export function OpenCodeTerminal({ input, prepare, onSession, onPhase, onActivit
       tracker.input(value)
       // Preserve keystroke order, including terminal device responses and pasted Unicode.
       const id = remote.id
-      writing = writing.then(() => writeInChunks(value, chunk => api.writeTerminal(id, chunk), () => cancelled)).catch(report)
+      // Typing after a quiet stretch must not wait out the slowed polling for its echo.
+      writing = writing.then(() => writeInChunks(value, chunk => api.writeTerminal(id, chunk), () => cancelled)).then(() => stopPolling.wake()).catch(report)
     })
     const beginPolling = (next: TerminalSnapshot) => {
       stopPolling()
-      stopPolling = pollWorkTerminal({ initial: next, poll: api.pollTerminal, accept, onError: report, interval: () => callbacks.current.hidden ? 600 : 80 })
+      stopPolling = pollWorkTerminal({ initial: next, poll: api.pollTerminal, accept, onError: report, interval: quiet => workPollDelay(!callbacks.current.hidden, quiet) })
     }
     let retrying = false
     reconnect.current = async () => {

@@ -1,4 +1,5 @@
 import { safeConsole } from '../../../shared/safeConsole.ts'
+import { utf8Decoder } from './utf8.ts'
 import { thinkingForModel } from '../../../shared/modelFeatures'
 
 /**
@@ -1032,7 +1033,8 @@ export class GLMStreamHandler {
         },
       })
 
-      stream.on('data', (buffer: Buffer) => parser.feed(buffer.toString()))
+      const decode = utf8Decoder()
+      stream.on('data', (buffer: Buffer) => parser.feed(decode(buffer)))
       stream.once('error', reject)
       stream.once('close', () => {
         resolve({

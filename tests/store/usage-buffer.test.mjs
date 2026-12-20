@@ -276,12 +276,17 @@ test('imported settings with malformed nested sections are rejected before they 
   for (const config of [
     { ollamaRouting: { forceModel: true, model: 42 } },
     { ollamaRouting: 'fixed' },
+    { ollamaRouting: { forceModel: true, model: 'x', forceModelScope: 'everything' } },
+    { ollamaRouting: { forceModel: true, model: 'x', forceModelScope: 1 } },
     { sessionConfig: { sessionTimeout: -1 } },
     { sessionConfig: { maxMessagesPerSession: 0 } },
     { contextManagement: { enabled: 'yes' } },
     { contextManagement: { strategies: { slidingWindow: { maxMessages: 'many' } } } },
     { contextManagement: { executionOrder: ['slidingWindow', 'everything'] } },
   ]) assert.equal(module.ConfigManager.validate(config).valid, false, JSON.stringify(config))
+  for (const forceModelScope of ['any', 'ollama', undefined]) {
+    assert.equal(module.ConfigManager.validate({ ollamaRouting: { forceModel: true, model: 'deepseek-chat', forceModelScope, autoSelectUrl: false, providerId: '' } }).valid, true, String(forceModelScope))
+  }
   assert.equal(module.ConfigManager.validate({
     ollamaRouting: { forceModel: false, model: '', autoSelectUrl: true, providerId: '' },
     sessionConfig: { sessionTimeout: 30, maxMessagesPerSession: 50, deleteAfterTimeout: false, maxSessionsPerAccount: 3 },

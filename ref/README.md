@@ -14,7 +14,7 @@
 | Chat2API | <https://github.com/xiaoY233/Chat2API> | GPL-3.0 | 本项目派生自它 | `59f03ab` | 2026-05-28 |
 | magpie | <https://github.com/yetone/magpie> | MIT | 移植代码 | `68b31ce` | 2026-10-30 |
 | magpie 社区插件 | <https://github.com/magpie-community/plugins> | MIT | 移植代码（`zen-free`） | `24d0d42` | 2026-10-30 |
-| dsh-our-free-model | <https://github.com/Ebony-Vinyl/dsh-our-free-model> | MIT | 移植代码，协议参考 | `482500f` | 2026-10-22 |
+| dsh-our-free-model | <https://github.com/Ebony-Vinyl/dsh-our-free-model> | MIT | 移植代码，协议参考 | `d7fa6a4` | 2026-12-07 |
 | terminal-mcp | <https://github.com/elleryfamilia/terminal-mcp> | MIT | 移植代码 | 未记录 | — |
 | agent-of-empires | <https://github.com/agent-of-empires/agent-of-empires> | MIT | 移植代码 | 未记录 | — |
 | OpenAI Codex | <https://github.com/openai/codex> | Apache-2.0 | 协议参考，未复制代码 | 未记录 | — |
@@ -56,9 +56,9 @@
 
 | 上游路径 | 本项目文件 | 内容 |
 | --- | --- | --- |
-| `packages/zen-free/provider.mjs` | `src/main/inference/opencodeEnvironment.ts` | OpenCode 环境块（`statedDirectory()`、`environment()`、`addEnvironment()`） |
-| `packages/zen-free/provider.mjs` | `src/main/inference/opencodeTransport.ts` | 各协议的上游路径（`PATHS`） |
-| `packages/zen-free/provider.mjs` | `src/main/inference/opencodeToolDefinitions.ts` | 占位工具（`CORE_TOOLS`、`CORE_PARAMETER`、`normalizeTools()`） |
+| `packages/zen-free/provider.mjs` | `src/main/inference/opencodeEnvironment.ts` | 从客户端文本中找工作目录（`statedDirectory()`） |
+
+2026-12-07 起 OpenCode 免费通道改按 dsh-our-free-model 的 2.2.3 形状发送：zen-free 的环境块（`environment()`、`addEnvironment()`）、上游路径（`PATHS`）与占位工具（`CORE_TOOLS`，原 `opencodeToolDefinitions.ts`）已不再使用，见下节。
 
 `docs/free-models.md` 中 OpenCode 免费层 429/403 的时间线也来自该插件的记录；出现新的限流时先看它的最新提交。
 
@@ -66,9 +66,17 @@
 
 | 上游路径 | 本项目文件 | 内容 |
 | --- | --- | --- |
-| `src/upstream.js` | `src/main/inference/opencodeToolDefinitions.ts` | OpenCode v2 的工具定义 |
-| `src/upstream.js` | `src/main/inference/opencodeTransport.ts` | OpenCode v2 兼容协议（参考，未复制） |
+| `src/o2a/identity.js`、`headers.js`、`version.js`、`gateway-body.js` | `src/main/inference/opencodeShape.ts` | 会话 ID 铸造（慢钟、补码编码）、客户端请求头、2.2.3 版本号、Chat 体的默认用量与输出上限 |
+| `src/o2a/official-prompt.js`、`official-tools.js` | `src/main/inference/opencodeShape.ts` | 官方系统提示（工具指引、`<env>`、skills 行）与 13 个官方工具的渲染 |
+| `src/o2a/tool-renames.js`、`toolshape.js` | `src/main/inference/opencodeShape.ts` | 调用方工具改名为 `mcp_<sha256[:12]>`、描述换 NBSP、引用与历史同步、追加官方工具 |
+| `src/upstream.js`（`applyFingerprint`、`isTitleRequest`、`placeholderNote`、`endpointFor`） | `src/main/inference/opencodeShape.ts`、`opencodeTransport.ts` | 整体整形顺序、标题请求不整形、注入工具说明、族路径端点 |
+| `src/o2a/assets/ofm-agent-context.txt`、`ofm-tool-contracts.json` | `src/main/inference/opencode-assets/agent-context.json`、`tool-contracts.json` | OpenCode v2.2.3（sst/opencode，MIT）的系统提示与工具定义，原样（提示转存为 JSON 字符串） |
+| `src/bun-fetch.js` | `src/main/inference/bunFetch.ts` | 经 Bun 子进程发请求（设计参考，代码重写；改为用应用内置的 OpenCode 运行时 `BUN_BE_BUN=1`） |
+| `src/kilo.js`（`classifyKilo`） | `src/main/inference/freeTransport.ts` | 解包 `metadata.raw` 中供应商的原始错误 |
+| `src/kilo.js`（`KILO_BASE`） | `src/main/inference/kiloModels.ts` | 网关基址 `https://ai-gateway.kilo.ai/api/v1` |
 | `src/kilo.js` | `src/main/inference/kiloTransport.ts` | Kilo 免费通道调用（参考，未复制） |
+
+上游 `src/o2a/` 最早移植自 opencode2api（GPL-3.0），2.8.6 起上游说明已重写为不共享文本；本项目本身为 GPL-3.0，两种来源都兼容。上游的协议记录在 `docs/free-lane-wire.md`、`docs/oc-free-transport.md`、`docs/opencode-assets.md`，融合时先读这三份。
 
 ### terminal-mcp（elleryfamilia/terminal-mcp）
 

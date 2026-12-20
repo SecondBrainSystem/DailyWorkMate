@@ -134,6 +134,22 @@ test('rate limits retain retry interval, refusals never retry or substitute anot
   assert.equal(removed.status, 404); assert.equal(fetched, false)
 })
 
+test('a provider limit behind the gateway shows the provider\'s own reason, not the public-IP hint', async () => {
+  // Kilo (OpenRouter) answers "Provider returned error" and keeps the provider's words in metadata.raw.
+  const raw = 'particle-ai/particle-1:free is temporarily rate-limited upstream. Please retry shortly.'
+  const payload = { error: { message: 'Provider returned error', code: 429, metadata: { raw, provider_name: 'Particle AI', limit_source: 'upstream_provider_shared_pool' } } }
+  const result = await api.forwardKiloCompletion(request(), undefined, 1000, deps(async () => new Response(JSON.stringify(payload), { status: 429 })))
+  assert.equal(result.status, 429)
+  assert.match(result.error, /供应商暂时限流.*\/ The provider behind this Kilo free model is temporarily rate limited/)
+  assert.doesNotMatch(result.error, /public IP/)
+  assert.ok(result.error.endsWith('\nProvider returned error: ' + raw + ' (Particle AI)'))
+  // A JSON raw body is read for its message; the same error inside a stream is unpacked too.
+  const nested = { error: { message: 'Provider returned error', code: 503, metadata: { raw: JSON.stringify({ error: { message: 'model overloaded' } }), provider_name: 'Vendor' } } }
+  const streamed = await api.forwardKiloCompletion(request(), undefined, 1000, deps(async () => new Response(encode(nested))))
+  assert.equal(streamed.status, 503)
+  assert.equal(streamed.error, 'Provider returned error: model overloaded (Vendor)')
+})
+
 test('rate limits preserve string errors, redact secrets and accept HTTP-date retry headers', async () => {
   const retryAt = Date.now() + 60_000
   const result = await api.forwardKiloCompletion(request(), undefined, 1000, deps(async () => new Response(

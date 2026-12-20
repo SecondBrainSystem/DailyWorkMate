@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, readFile, readdir, writeFile, realpath, link } from 'node:fs/promises'
 import path from 'node:path'
 import { copyTodoToday, editTodoTask, readTodo, setTodoTask } from '../../src/main/companion/dailyTodo.ts'
-import { editMarkdownTask, markdownTasks, unfinishedTodoMarkdown } from '../../src/shared/todoMarkdown.ts'
+import { editMarkdownTask, markdownHeadings, markdownTasks, unfinishedTodoMarkdown } from '../../src/shared/todoMarkdown.ts'
 
 async function workspace(content: string) {
   await mkdir(path.resolve('tmp'), { recursive: true })
@@ -14,6 +14,46 @@ async function workspace(content: string) {
 }
 const file = 'todo-2026-10-20.md'
 const today = new Date(2026, 9, 21, 12)
+
+test('heading additions stay directly under the selected heading, including empty, nested and duplicate sections', () => {
+  const content = '# Plan\n\n## Work\n- [/] Existing\n  - [ ] Child\n\n### Work\n\n## Empty\n## Last'
+  for (const heading of markdownHeadings(content)) {
+    const result = editMarkdownTask(content, { action: 'add', headingLine: heading.line, text: '**New**' })
+    assert.equal(result, content.slice(0, heading.end) + '\n\n- [ ] **New**\n' + content.slice(heading.end))
+    assert.equal(markdownTasks(result).filter(task => task.text === 'New').length, 1)
+    assert.match(result, /- \[\/\] Existing\n  - \[ \] Child/)
+  }
+})
+
+test('heading parsing respects GFM boundaries, setext headings, metadata, BOM and mixed newlines', () => {
+  const content = '\uFEFF---\r\ntitle: Plan\r\n---\r\n# **Work**\r\n- [ ] Keep\n\nEmpty\r\n-----\r\n\r\n```md\r\n# Code\r\n```\r\n> ## Quoted\r\n- ### List heading\r\n'
+  const headings = markdownHeadings(content)
+  assert.deepEqual(headings.map(item => item.text), ['Work', 'Empty'])
+  for (const heading of headings) {
+    const result = editMarkdownTask(content, { action: 'add', headingLine: heading.line, text: 'New' })
+    assert.equal(result, content.slice(0, heading.end) + '\r\n\r\n- [ ] New\r\n' + content.slice(heading.end))
+    assert.equal(markdownTasks(result).length, 2)
+  }
+  for (const headingLine of [-1, 1.5, NaN, null, '4']) {
+    assert.throws(() => editMarkdownTask(content, { action: 'add', text: 'No', headingLine } as never), /Invalid/)
+  }
+  for (const headingLine of [0, 1, 5, 11, 13, 14, 99]) {
+    assert.throws(() => editMarkdownTask(content, { action: 'add', text: 'No', headingLine }), /heading changed/)
+  }
+})
+
+test('heading additions persist to files and reject stale headings and read-only access', async () => {
+  const original = '# A\r\n- [ ] Keep\r\n## B\r\n'
+  const grant = await workspace(original)
+  const document = await readTodo(grant, file)
+  const request = { revision: document.revision, edit: { action: 'add', headingLine: 0, text: 'New' } } as const
+  await assert.rejects(editTodoTask({ ...grant, writable: false }, file, request), /read only/)
+  const saved = await editTodoTask(grant, file, request)
+  assert.equal(saved.content, '# A\r\n\r\n- [ ] New\r\n\r\n- [ ] Keep\r\n## B\r\n')
+  assert.equal(await readFile(path.join(grant.path, file), 'utf8'), saved.content)
+  await assert.rejects(editTodoTask(grant, file, request), /changed elsewhere/)
+  assert.deepEqual(await readdir(grant.path), [file])
+})
 
 test('unfinished copy preserves Markdown, BOM and newlines, and promotes pending descendants of completed parents', () => {
   const original = '\uFEFF# Plan\r\n\r\n- [x] completed parent\r\n  notes to discard\r\n  - [ ] **pending child**\r\n    detail\r\n    - [x] finished grandchild\r\n    - [/] active grandchild\r\n  - [x] finished child\r\n- [/] active parent\r\n  - [x] finished nested\r\n  - [ ] pending nested\r\n\r\n> - [x] quoted done\r\n>   - [ ] quoted pending\r\n\r\n```md\r\n- [x] code example\r\n```\r\n'

@@ -156,6 +156,8 @@ router.post('/completions', async (ctx: Context) => {
   const dispatched = await dispatchChatCompletion(chatRequest, requestId, ctx.ip, ctx.headers, signal)
   ctx.state.dispatchSelection = dispatched.selection
   ctx.state.routedModel = dispatched.routedModel
+  ctx.state.requestId = requestId
+  ctx.state.requestAttempts = dispatched.attempts
   if (!dispatched.result.success) {
     ctx.status = dispatched.result.status || 500
     ctx.body = {

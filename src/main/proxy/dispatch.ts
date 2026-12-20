@@ -7,10 +7,10 @@ import { proxyStatusManager } from './status'
 import { resolveOllamaRouting } from '../ollama/routing'
 import { extractTokenCount } from './tokenUsage'
 import type { ChatCompletionRequest, ForwardResult, AccountSelection, ProxyContext } from './types'
-import type { AppConfig } from '../store/types'
+import type { AppConfig, RequestAttempt } from '../store/types'
 import { ModelFeatureError, normalizeFeatureRequest } from './modelFeatures'
 import { sessionAffinity, sessionAffinityKey, type AffinityTarget } from './sessionAffinity'
-import { bufferStreamStart, firstOutputBudget, isTransportFailure, sameAccountRetryDelay } from './upstreamFailure'
+import { UPSTREAM_TIMEOUT, bufferStreamStart, firstOutputBudget, isTransportFailure, sameAccountRetryDelay } from './upstreamFailure'
 import { classifyFailure, overflowMessage, sameAccountRetryable, type FailureInfo } from './failureClass'
 import { postprocessChatResponse, preprocessChatRequest } from './requestPipeline'
 import { findRoutingGroup, groupStates, type RoutingGroup } from './routingGroups'
@@ -24,6 +24,10 @@ export interface DispatchResult {
   routedModel?: string
   result: ForwardResult
   finishStream?: (error?: Error) => void
+  /** The request ID dispatch logged under; request logs store it to find the matching app log entries. */
+  requestId?: string
+  /** Every upstream attempt in order (accounts tried, group members), for the request log. */
+  attempts?: RequestAttempt[]
 }
 
 /** One model's outcome, with why it failed so a routing group can decide whether to try the next member. */
@@ -45,6 +49,27 @@ interface ModelDispatchOptions {
 /** No account or node can serve the model now: another group member may. */
 const UNAVAILABLE: FailureInfo = { kind: 'model_unavailable', scope: 'model', retryable: true, hard: false }
 const NOT_RETRYABLE = (kind: FailureInfo['kind']): FailureInfo => ({ kind, scope: 'account', retryable: false, hard: false })
+
+/** An attempt that reached no upstream: no account, a routing error, a pin conflict. */
+function unservedAttempt(model: string, result: ForwardResult, failure: FailureInfo | undefined): RequestAttempt {
+  return { model, success: false, status: result.status, failureKind: failure?.kind, error: result.error, durationMs: 0 }
+}
+
+/** One forward to an account, as the request log shows it. */
+function accountAttempt(selection: AccountSelection, result: ForwardResult, failure: FailureInfo | undefined, startedAt: number): RequestAttempt {
+  return {
+    providerId: selection.provider.id, providerName: selection.provider.name,
+    accountId: selection.account.id, accountName: selection.account.name, model: selection.actualModel,
+    success: result.success, status: result.success ? result.status || 200 : result.status,
+    ...(failure ? { failureKind: failure.kind } : {}), ...(result.success ? {} : { error: result.error }),
+    durationMs: Math.max(0, Date.now() - startedAt),
+  }
+}
+
+/** The dispatch result with the attempts that led to it. */
+function withAttempts(dispatch: DispatchResult, attempts: readonly RequestAttempt[]): DispatchResult {
+  return { ...dispatch, attempts: [...attempts] }
+}
 
 /** A context overflow is the request's fault: report it so clients can compact, never retry it. */
 function overflowResult(result: ForwardResult): ForwardResult {
@@ -92,12 +117,13 @@ export async function dispatchChatCompletion(
     throw error
   }
   const target = groupModelFor(request.model, config, headers['x-dailyworkmate-model-selection'] === 'explicit')
-  if (!target) return (await dispatchModel(request, requestId, clientIP, headers, signal)).dispatch
+  if (!target) return { ...(await dispatchModel(request, requestId, clientIP, headers, signal)).dispatch, requestId }
   const { group, error } = findRoutingGroup(target.model, config.routingGroups)
   if (!group) {
-    return { result: { success: false, status: target.model === request.model ? 404 : 503, errorCode: 'routing_group_unavailable', error } }
+    const result: ForwardResult = { success: false, status: target.model === request.model ? 404 : 503, errorCode: 'routing_group_unavailable', error }
+    return { result, requestId, attempts: [unservedAttempt(target.model, result, NOT_RETRYABLE('model_unavailable'))] }
   }
-  return dispatchGroup(group, target.model, target.forced, request, requestId, clientIP, headers, signal)
+  return { ...(await dispatchGroup(group, target.model, target.forced, request, requestId, clientIP, headers, signal)), requestId }
 }
 
 /**
@@ -124,12 +150,14 @@ async function dispatchGroup(
     ? [sticky.member, ...groupStates.peek(group).filter(member => member !== sticky.member)]
     : groupStates.take(group)
   let last: { member: string; attempt: ModelDispatch } | undefined
+  let attempts: RequestAttempt[] = []
   for (const [index, member] of members.entries()) {
     if (signal?.aborted) break
     const attempt = await dispatchModel({ ...request, model: member }, requestId, clientIP, headers, signal, { group: { affinityKey, forced } })
     const routedModel = attempt.dispatch.routedModel || member
-    if (attempt.dispatch.result.success) return { ...attempt.dispatch, routedModel }
-    last = { member, attempt: { ...attempt, dispatch: { ...attempt.dispatch, routedModel } } }
+    attempts = [...attempts, ...(attempt.dispatch.attempts || []).map(item => ({ ...item, member }))]
+    if (attempt.dispatch.result.success) return { ...attempt.dispatch, routedModel, attempts }
+    last = { member, attempt: { ...attempt, dispatch: { ...attempt.dispatch, routedModel, attempts } } }
     const next = members[index + 1]
     if (!attempt.failure?.retryable || !next || signal?.aborted) break
     storeManager.addLog('warn', `Routing group ${groupModel}: member ${member} failed; trying ${next}`, {
@@ -138,7 +166,7 @@ async function dispatchGroup(
       data: { member, nextMember: next, status: attempt.dispatch.result.status, failureKind: attempt.failure.kind },
     })
   }
-  if (!last) return { result: { success: false, status: 499, error: 'Client cancelled the request' } }
+  if (!last) return { result: { success: false, status: 499, error: 'Client cancelled the request' }, attempts }
   const { dispatch, failure } = last.attempt
   // Clients compact on a message that starts with "prompt is too long", so it carries no prefix.
   if (failure?.kind === 'overflow') return dispatch
@@ -169,7 +197,10 @@ async function dispatchModel(
   const routing = options.group?.forced
     ? { model: request.model, ollamaOnly: false, preferredProviderId: undefined, error: undefined }
     : resolveOllamaRouting(request.model, options.group ? { ...config.ollamaRouting, forceModel: false } : config.ollamaRouting, explicit)
-  if (routing.error) return { dispatch: { result: { success: false, status: 503, error: routing.error } }, failure: NOT_RETRYABLE('other') }
+  if (routing.error) {
+    const result: ForwardResult = { success: false, status: 503, error: routing.error }
+    return { dispatch: { result, attempts: [unservedAttempt(routing.model, result, NOT_RETRYABLE('other'))] }, failure: NOT_RETRYABLE('other') }
+  }
   const affinityKey = options.group ? options.group.affinityKey : sessionAffinityKey(headers, request, routing.model)
   const member = routing.model
   const affinity = sessionAffinity.get(affinityKey)
@@ -203,26 +234,36 @@ async function dispatchModel(
       const buffered = request.stream === true ? await bufferStreamStart(forwarded, firstOutputBudget(config.requestTimeout || 120_000, attemptStartedAt), signal) : forwarded
       const info = buffered.success ? undefined : classifyFailure(buffered)
       const result = info?.kind === 'overflow' ? overflowResult(buffered) : buffered
-      if (result.success && request.stream && result.stream) return { dispatch: { result, routedModel: routing.model, finishStream: finish } }
+      const attempts: RequestAttempt[] = [{
+        providerId: free.id, providerName: free.name, model: routing.model, success: result.success,
+        status: result.success ? result.status || 200 : result.status, ...(info ? { failureKind: info.kind } : {}),
+        ...(result.success ? {} : { error: result.error }), durationMs: Math.max(0, Date.now() - attemptStartedAt),
+      }]
+      if (result.success && request.stream && result.stream) return { dispatch: { result, routedModel: routing.model, finishStream: finish, attempts } }
       finish(result.success ? undefined : new Error(result.error || `${free.name} request failed`))
       if (info) storeManager.addLog('warn', `${free.name} failure classified as ${info.kind}`, { requestId, providerId: free.id, model: request.model, data: { failureKind: info.kind, status: result.status } })
       if (result.success) {
         storeManager.recordTokenUsage(request.model, extractTokenCount(result.body))
-        return { dispatch: { result: { ...result, body: postprocessChatResponse(result.body) }, routedModel: routing.model } }
+        return { dispatch: { result: { ...result, body: postprocessChatResponse(result.body) }, routedModel: routing.model, attempts } }
       }
-      return { dispatch: { result, routedModel: routing.model }, failure: info }
+      return { dispatch: { result, routedModel: routing.model, attempts }, failure: info }
     } catch (error) {
       const message = error instanceof Error ? error.message : `${free.name} request failed`
       finish(new Error(message))
       const invalid = error instanceof ModelFeatureError
+      const status = invalid ? 400 : 502
       return {
-        dispatch: { routedModel: routing.model, result: { success: false, status: invalid ? 400 : 502, error: message } },
+        dispatch: { routedModel: routing.model, result: { success: false, status, error: message },
+          attempts: [{ providerId: free.id, providerName: free.name, model: routing.model, success: false, status, failureKind: invalid ? 'invalid_request' : 'other', error: message, durationMs: Math.max(0, Date.now() - start) }] },
         failure: invalid || signal?.aborted ? NOT_RETRYABLE(invalid ? 'invalid_request' : 'cancelled') : { kind: 'other', scope: 'account', retryable: true, hard: false },
       }
     }
   }
   const modelPin = modelMapper.getPreferredProvider(routing.model)
-  if (routing.preferredProviderId && modelPin && routing.preferredProviderId !== modelPin) return { dispatch: { result: { success: false, status: 400, error: '固定节点规则冲突，请在 Ollama 页面取消模型固定或调整全局固定节点。 / Node pin rules conflict. Unpin the model or change the global fixed node on the Ollama page.' } }, failure: NOT_RETRYABLE('other') }
+  if (routing.preferredProviderId && modelPin && routing.preferredProviderId !== modelPin) {
+    const result: ForwardResult = { success: false, status: 400, error: '固定节点规则冲突，请在 Ollama 页面取消模型固定或调整全局固定节点。 / Node pin rules conflict. Unpin the model or change the global fixed node on the Ollama page.' }
+    return { dispatch: { result, attempts: [unservedAttempt(routing.model, result, NOT_RETRYABLE('other'))] }, failure: NOT_RETRYABLE('other') }
+  }
   const preferredProviderId = routing.ollamaOnly
     ? routing.preferredProviderId
     : modelMapper.getPreferredProvider(routing.model)
@@ -237,19 +278,16 @@ async function dispatchModel(
   )
   if (!initialSelection) {
     const recovery = loadBalancer.hardRestingRecovery(routing.model, preferredProviderId, routing.ollamaOnly ? 'ollama' : undefined)
-    if (recovery !== undefined) return { dispatch: { result: allRestingResult(routing.model, recovery) }, failure: UNAVAILABLE }
-    return {
-      failure: UNAVAILABLE,
-      dispatch: { result: {
-        success: false,
-        status: 503,
-        error: preferredProviderId
-          ? `Strictly pinned provider ${preferredProviderId} is unavailable for model: ${routing.model}`
-          : routing.ollamaOnly
-            ? `No available Ollama account for model: ${routing.model}. Check the node connection, authentication and installed models.`
-            : `No available account for model: ${routing.model}. Check the provider, account credentials and quota.`,
-      } },
+    const result: ForwardResult = recovery !== undefined ? allRestingResult(routing.model, recovery) : {
+      success: false,
+      status: 503,
+      error: preferredProviderId
+        ? `Strictly pinned provider ${preferredProviderId} is unavailable for model: ${routing.model}`
+        : routing.ollamaOnly
+          ? `No available Ollama account for model: ${routing.model}. Check the node connection, authentication and installed models.`
+          : `No available account for model: ${routing.model}. Check the provider, account credentials and quota.`,
     }
+    return { failure: UNAVAILABLE, dispatch: { result, attempts: [unservedAttempt(routing.model, result, UNAVAILABLE)] } }
   }
 
   request = preprocessChatRequest(normalizeFeatureRequest(request, { ...config.modelFeatureDefaults, thinking: ['perplexity', 'minimax'].includes(initialSelection.provider.id) ? 'auto' : config.modelFeatureDefaults.thinking }, headers))
@@ -268,14 +306,19 @@ async function dispatchModel(
     signal,
   }
   proxyStatusManager.recordRequestStart(request.model, selection.provider.id, selection.account.id)
+  // Attempts made so far; kept outside the try so a thrown forward still reports the ones before it.
+  let chain: RequestAttempt[] = []
+  // When the latest attempt began: its success clears only failures recorded before it, and a thrown
+  // forward is timed from here, not from the start of the whole request.
+  let attemptStartedAt = startTime
+  let forwarding = false
 
   try {
     // Actual requests determine availability. Do not gate inference on a marker-echo test.
     // The forwarder makes exactly one attempt; this loop owns the single retry budget.
-    // When the latest attempt began: its success clears only failures recorded before it.
-    let attemptStartedAt = startTime
     const forward = async (): Promise<ForwardResult> => {
       attemptStartedAt = Date.now()
+      forwarding = true
       const forwarded = await requestForwarder.forwardChatCompletion(
         request,
         selection.account,
@@ -293,7 +336,9 @@ async function dispatchModel(
         : forwarded
     }
     let result = await forward()
+    forwarding = false
     let failure: FailureInfo | undefined = result.success ? undefined : classifyFailure(result)
+    chain = [accountAttempt(selection, result, failure, attemptStartedAt)]
     let attemptedAccounts: string[] = [selection.account.id]
     let attempts = 1
     while (!result.success && !signal?.aborted && failure?.retryable) {
@@ -303,7 +348,7 @@ async function dispatchModel(
       // request itself (out of memory, context too long), so it only counts toward the threshold.
       // An empty but completed answer comes from a healthy node: try another one without marking it failed.
       if (failure.kind !== 'empty') {
-        loadBalancer.markAccountFailed(selection.account.id, ollama && isTransportFailure(result), selection.actualModel, failure)
+        loadBalancer.markAccountFailed(selection.account.id, ollama && isTransportFailure(result), selection.actualModel, failure, result.error)
       }
       if (attempts > config.retryCount) break
       const next = loadBalancer.selectAccount(
@@ -317,8 +362,10 @@ async function dispatchModel(
         attemptedAccounts = [...attemptedAccounts, next.account.id]
       } else {
         // No other account. Retrying the same Ollama endpoint repeats a dead node, and a
-        // credential error or a long Retry-After will not clear within this request.
-        const retryDelay = ollama || !sameAccountRetryable(failure, result.status)
+        // credential error or a long Retry-After will not clear within this request. Nor does an answer
+        // that did not start within the time limit start sooner when the same account is asked again:
+        // each repeat only made the upstream generate the whole reply once more (up to four times).
+        const retryDelay = ollama || !sameAccountRetryable(failure, result.status) || result.errorCode === UPSTREAM_TIMEOUT
           ? undefined : sameAccountRetryDelay(result, proxyStatusManager.getConfig().retryDelay)
         if (retryDelay === undefined) break
         wait = retryDelay
@@ -337,7 +384,9 @@ async function dispatchModel(
       }
       attempts += 1
       result = await forward()
+      forwarding = false
       failure = result.success ? undefined : classifyFailure(result)
+      chain = [...chain, accountAttempt(selection, result, failure, attemptStartedAt)]
     }
     const latency = Date.now() - startTime
 
@@ -365,8 +414,8 @@ async function dispatchModel(
       // A cancelled client is not a reason to try another group member.
       const finalFailure = signal?.aborted ? NOT_RETRYABLE('cancelled') : failure
       // Clients compact on a message that starts with "prompt is too long", so it carries no prefix.
-      if (overflow) return { dispatch: { selection, result: overflowResult(result) }, failure: finalFailure }
-      return { failure: finalFailure, dispatch: { selection, result: { ...result, error: `${selection.provider.name}: ${result.error || 'Request failed'}${attemptedAccounts.length > 1 ? ` (${attemptedAccounts.length} nodes attempted)` : attempts > 1 ? ` (${attempts} attempts)` : ''}` } } }
+      if (overflow) return { dispatch: withAttempts({ selection, result: overflowResult(result) }, chain), failure: finalFailure }
+      return { failure: finalFailure, dispatch: withAttempts({ selection, result: { ...result, error: `${selection.provider.name}: ${result.error || 'Request failed'}${attemptedAccounts.length > 1 ? ` (${attemptedAccounts.length} nodes attempted)` : attempts > 1 ? ` (${attempts} attempts)` : ''}` } }, chain) }
     }
 
     let finished = false
@@ -377,7 +426,7 @@ async function dispatchModel(
       if (error) {
         sessionAffinity.forget(affinityKey, targetOf(selection))
         proxyStatusManager.recordRequestFailure(elapsed)
-        if (!signal?.aborted) loadBalancer.markAccountFailed(selection.account.id)
+        if (!signal?.aborted) loadBalancer.markAccountFailed(selection.account.id, false, undefined, undefined, error.message)
       } else {
         const ollama = selection.provider.upstreamKind === 'ollama'
         // Later turns of this conversation stay on the member and account that answered it.
@@ -397,16 +446,16 @@ async function dispatchModel(
       })
       storeManager.recordRequestInStats(!error, elapsed, request.model, selection.provider.id, selection.account.id)
     }
-    if (request.stream === true && result.stream) return { dispatch: { selection, result, finishStream: finish, routedModel: routing.model } }
+    if (request.stream === true && result.stream) return { dispatch: withAttempts({ selection, result, finishStream: finish, routedModel: routing.model }, chain) }
     finish()
     storeManager.recordTokenUsage(request.model, extractTokenCount(result.body))
-    return { dispatch: { selection, result: { ...result, body: postprocessChatResponse(result.body) }, routedModel: routing.model } }
+    return { dispatch: withAttempts({ selection, result: { ...result, body: postprocessChatResponse(result.body) }, routedModel: routing.model }, chain) }
   } catch (error) {
     sessionAffinity.forget(affinityKey, targetOf(selection))
     const latency = Date.now() - startTime
     proxyStatusManager.recordRequestFailure(latency)
-    if (!signal?.aborted) loadBalancer.markAccountFailed(selection.account.id)
     const message = error instanceof Error ? error.message : String(error)
+    if (!signal?.aborted) loadBalancer.markAccountFailed(selection.account.id, false, undefined, undefined, message)
     storeManager.addLog('error', `Request failed: ${message}`, {
       requestId,
       providerId: selection.provider.id,
@@ -422,9 +471,10 @@ async function dispatchModel(
       selection.provider.id,
       selection.account.id,
     )
-    return {
-      dispatch: { selection, result: { success: false, status: 500, error: message } },
-      failure: signal?.aborted ? NOT_RETRYABLE('cancelled') : { kind: 'other', scope: 'account', retryable: true, hard: false },
-    }
+    const thrown: FailureInfo = signal?.aborted ? NOT_RETRYABLE('cancelled') : { kind: 'other', scope: 'account', retryable: true, hard: false }
+    const result: ForwardResult = { success: false, status: 500, error: message }
+    // Only a forward that threw is an attempt of its own; a throw after an attempt was recorded (while finishing
+    // a successful reply) must not add a second entry for the same account.
+    return { dispatch: { selection, result, attempts: forwarding || !chain.length ? [...chain, accountAttempt(selection, result, thrown, attemptStartedAt)] : chain }, failure: thrown }
   }
 }

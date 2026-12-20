@@ -36,9 +36,9 @@ body { user-select: text; -webkit-user-select: text; }
 
   --sidebar-width: 15rem;
   --sidebar-collapsed-width: 72px;
-  --topbar-height: 3rem;
+  --topbar-height: 2.5rem;
   /* Height taken by the top bar and page padding; full-height pages subtract it. */
-  --page-chrome-height: 5.25rem;
+  --page-chrome-height: 4.75rem;
   --content-max-width: 1440px;
 }
 
@@ -432,6 +432,50 @@ body {
   font-weight: 600;
 }
 
+/* Assistant entry: a running, waiting or unseen chat reply while another page is shown (marks from ActivityMark). */
+.sidebar-activity {
+  display: inline-flex;
+  align-items: center;
+  margin-left: auto;
+}
+
+.sidebar-nav-item .sidebar-activity svg {
+  width: 13px;
+  height: 13px;
+}
+
+.sidebar-nav-item.collapsed .sidebar-activity {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  margin: 0;
+}
+
+/* Accounts cooling down after failures (Model connections). */
+.sidebar-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.125rem;
+  height: 1.125rem;
+  margin-left: auto;
+  padding: 0 0.3125rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--warning) 18%, transparent);
+  color: var(--warning);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.sidebar-activity + .sidebar-badge { margin-left: 0.25rem; }
+
+.sidebar-nav-item.collapsed .sidebar-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  margin: 0;
+}
+
 .sidebar-nav-item.active::before {
   content: "";
   position: absolute;
@@ -529,9 +573,9 @@ body {
   flex-shrink: 0;
   padding: 0 1.25rem 0 1.75rem;
   border-bottom: 1px solid var(--glass-border);
+  /* No backdrop blur: the bar sits above the scrolling content, never over it, so there is nothing to blur,
+     and the filter was applied again on every frame drawn anywhere in the window. */
   background: color-mix(in srgb, var(--bg-primary) 82%, transparent);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
 }
 
 @media (max-width: 767px) {
@@ -543,8 +587,8 @@ body {
 .topbar-icon-btn {
   display: grid;
   place-items: center;
-  width: 2rem;
-  height: 2rem;
+  width: 1.75rem;
+  height: 1.75rem;
   border-radius: 8px;
   color: var(--text-muted);
   transition: background-color 0.15s ease, color 0.15s ease;
@@ -566,9 +610,9 @@ body {
   flex-shrink: 0;
   align-items: center;
   gap: 2px;
-  height: 2rem;
+  height: 1.75rem;
   padding: 2px;
-  border-radius: 9px;
+  border-radius: 8px;
   border: 1px solid var(--glass-border);
   background: color-mix(in srgb, var(--text-primary) 4%, transparent);
 }
@@ -618,8 +662,8 @@ body {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  height: 2rem;
-  padding: 0 0.25rem 0 0.75rem;
+  height: 1.75rem;
+  padding: 0 0.1875rem 0 0.75rem;
   border-radius: 999px;
   border: 1px solid var(--glass-border);
   background: var(--glass-bg);
@@ -651,7 +695,10 @@ body {
   border-radius: 50%;
   border: 1.5px solid var(--success);
   opacity: 0;
-  animation: live-ping 2.4s cubic-bezier(0, 0, 0.2, 1) infinite;
+  /* Three pulses when the proxy comes up, then a steady dot. An endless pulse kept the compositor drawing
+     60 frames a second for as long as the window was visible: measured at 5% of a CPU core in the GPU process
+     and 2% in the renderer, on every page, with the app otherwise idle. */
+  animation: live-ping 2.4s cubic-bezier(0, 0, 0.2, 1) 3;
 }
 
 @keyframes live-ping {
@@ -701,8 +748,8 @@ body {
 .proxy-pill-btn {
   display: grid;
   place-items: center;
-  width: 1.5rem;
-  height: 1.5rem;
+  width: 1.3125rem;
+  height: 1.3125rem;
   border-radius: 999px;
   color: var(--text-secondary);
   background: color-mix(in srgb, var(--text-primary) 7%, transparent);
@@ -947,3 +994,19 @@ body {
 ::-webkit-scrollbar-corner {
   background: transparent;
 }
+
+/* Model search beside the model menus (Assistant and AI Chat). */
+.model-search { position: relative; display: flex; flex-shrink: 0; }
+.model-search-trigger { display: grid; place-items: center; width: 1.875rem; height: 1.875rem; border-radius: 8px; color: var(--text-muted); }
+.model-search-trigger:hover:not(:disabled), .model-search-trigger[aria-expanded=true] { color: var(--text-primary); background: var(--glass-bg); }
+.model-search-trigger:disabled { opacity: .45; }
+.model-search-panel { position: absolute; z-index: 60; top: calc(100% + 6px); left: 0; width: min(24rem, calc(100vw - 2rem)); border: 1px solid var(--glass-border); border-radius: 12px; background: hsl(var(--popover)); color: hsl(var(--popover-foreground)); box-shadow: 0 14px 36px rgb(0 0 0 / .2); overflow: hidden; }
+.model-search-panel > input { width: 100%; padding: .625rem .75rem; border-bottom: 1px solid var(--glass-border); background: transparent; font-size: .8125rem; outline: none; }
+.model-search-panel > ul { max-height: min(55vh, 22rem); overflow: auto; padding: .25rem 0; }
+.model-search-group { display: block; padding: .375rem .75rem .125rem; font-size: .6875rem; font-weight: 600; color: var(--text-muted); }
+.model-search-panel [role=option] { display: flex; align-items: center; gap: .375rem; min-width: 0; padding: .3125rem .75rem; font-size: .8125rem; cursor: pointer; }
+.model-search-panel [role=option] > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-search-panel [role=option] > small { margin-left: auto; padding-left: .5rem; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: .6875rem; }
+.model-search-panel [role=option] > svg { flex-shrink: 0; }
+.model-search-panel [role=option][data-active=true] { background: hsl(var(--accent)); }
+.model-search-empty { padding: .75rem; font-size: .8125rem; color: var(--text-muted); }

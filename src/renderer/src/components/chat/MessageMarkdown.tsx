@@ -1,35 +1,38 @@
-import { Fragment, createElement, memo, useState, type ReactNode } from 'react'
-import { useTranslation } from 'react-i18next'
+import { Fragment, createElement, memo, type ReactNode } from 'react'
+import { CopyTextButton } from '@/components/ui/copy-text-button'
+import { proseBlocks } from '@/lib/proseBlocks'
+
+// Emphasis needs text right inside its markers, so "2 * 3 * 4" and "*.txt and *.md" stay plain.
+// Bare http(s) addresses become links; they stop at spaces, quotes, brackets and non-ASCII text.
+const INLINE = /(`[^`\n]+`|\*\*(?=\S)[^*\n]*?\S\*\*|\*(?=[^\s*])[^*\n]*?[^\s*]\*|~~(?=\S)[^~\n]*?\S~~|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[\w\-.~:/?#@!$&+,;=%]+)/g
+const external = (href: string, label: ReactNode, key?: number) => <a key={key} href={href} target="_blank" rel="noreferrer" className="underline">{label}</a>
 
 function inline(text: string): ReactNode[] {
-  return text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|~~[^~\n]+~~|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))/g).map((part, index) => {
-    if (part.startsWith('`') && part.endsWith('`')) return <code key={index} className="rounded bg-foreground/10 px-1 font-mono">{part.slice(1, -1)}</code>
-    if (part.startsWith('**') && part.endsWith('**')) return <strong key={index}>{part.slice(2, -2)}</strong>
-    if (part.startsWith('*') && part.endsWith('*')) return <em key={index}>{part.slice(1, -1)}</em>
-    if (part.startsWith('~~') && part.endsWith('~~')) return <del key={index}>{part.slice(2, -2)}</del>
+  // split() puts the matched spans at the odd positions.
+  return text.split(INLINE).map((part, index) => {
+    if (index % 2 === 0) return part ? <Fragment key={index}>{part}</Fragment> : null
+    if (part.startsWith('`')) return <code key={index} className="rounded bg-foreground/10 px-1 font-mono">{part.slice(1, -1)}</code>
+    if (part.startsWith('**')) return <strong key={index}>{inline(part.slice(2, -2))}</strong>
+    if (part.startsWith('~~')) return <del key={index}>{inline(part.slice(2, -2))}</del>
+    if (part.startsWith('*')) return <em key={index}>{inline(part.slice(1, -1))}</em>
     const link = part.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/)
-    if (link) return <a key={index} href={link[2]} target="_blank" rel="noreferrer" className="underline">{link[1]}</a>
-    return <Fragment key={index}>{part}</Fragment>
+    if (link) return external(link[2], link[1], index)
+    // Sentence punctuation right after an address is not part of it.
+    const [, address = part, trailing = ''] = part.match(/^(.*?)([.,;:!?]*)$/) || []
+    return <Fragment key={index}>{external(address, address)}{trailing}</Fragment>
   })
 }
 
-function CopyCode({ code }: { code: string }) {
-  const { t } = useTranslation()
-  const [result, setResult] = useState<'copied' | 'error' | null>(null)
-  const copy = async () => {
-    try { await navigator.clipboard.writeText(code); setResult('copied') }
-    catch { setResult('error') }
-  }
-  return <button aria-label={t('common.copy')} title={result ? t(`common.${result}`) : t('common.copy')} onClick={() => void copy()}>{result === 'copied' ? '✓' : result === 'error' ? '!' : '⧉'}</button>
-}
-
 const cells = (line: string) => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(cell => cell.trim())
-function prose(part: string): ReactNode[] {
+const HEADING_SIZE = ['text-[1.2em]', 'text-[1.1em]', 'text-[1.05em]', '', '', '']
+/** One block of prose. `continues`: more prose follows it, so its last line keeps its line break. */
+function prose(part: string, continues = false): ReactNode[] {
   const lines = part.split('\n'), result: ReactNode[] = []
   for (let row = 0; row < lines.length; row++) {
     const line = lines[row]
-    const header = cells(line), separator = cells(lines[row + 1] || '')
-    if (line.includes('|') && header.length > 1 && header.length === separator.length && separator.every(cell => /^:?-{3,}:?$/.test(cell))) {
+    // Only a line with a bar can start a table, so most lines skip the cell splitting.
+    const header = line.includes('|') ? cells(line) : [], separator = header.length > 1 ? cells(lines[row + 1] || '') : []
+    if (header.length > 1 && header.length === separator.length && separator.every(cell => /^:?-{3,}:?$/.test(cell))) {
       const body: string[][] = []
       let next = row + 2
       while (next < lines.length && lines[next].includes('|')) { body.push(cells(lines[next])); next++ }
@@ -37,24 +40,38 @@ function prose(part: string): ReactNode[] {
       row = next - 1
       continue
     }
-    const heading = line.match(/^(#{1,6})\s+(.+)/), list = line.match(/^\s*([-*]|\d+\.)\s+(.+)/), quote = line.match(/^>\s?(.*)/)
-    if (heading) result.push(createElement(`h${heading[1].length}`, { key: row, className: 'mt-3 font-semibold' }, inline(heading[2])))
-    else if (list) result.push(<div key={row} className="pl-3">{list[1].match(/\d/) ? list[1] : '•'} {inline(list[2])}</div>)
+    const heading = line.match(/^(#{1,6})\s+(.+)/), list = line.match(/^(\s*)([-*+]|\d+\.)\s+(.+)/), quote = line.match(/^>\s?(.*)/)
+    // "---", "***" or "___" alone is a rule; checked before lists so "* * *" is not a bullet.
+    if (heading) result.push(createElement(`h${heading[1].length}`, { key: row, className: 'mt-3 font-semibold ' + HEADING_SIZE[heading[1].length - 1] }, inline(heading[2])))
+    else if (/^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(line)) result.push(<hr key={row} className="my-2 border-border" />)
+    else if (list) {
+      // Nested items keep their level (two spaces or a tab each); "[ ]" and "[x]" items are tasks.
+      const depth = Math.min(6, Math.floor(list[1].replace(/\t/g, '  ').length / 2))
+      const task = list[3].match(/^\[([ xX])\]\s+/)
+      const marker = task ? (task[1] === ' ' ? '☐' : '☑') : /\d/.test(list[2]) ? list[2] : '•'
+      result.push(<div key={row} style={{ paddingLeft: 0.75 + depth * 1.25 + 'rem' }}>{marker} {inline(task ? list[3].slice(task[0].length) : list[3])}</div>)
+    }
     else if (quote) result.push(<blockquote key={row} className="border-l-2 pl-3 text-muted-foreground">{inline(quote[1])}</blockquote>)
-    else result.push(<Fragment key={row}>{inline(line)}{row < lines.length - 1 ? '\n' : ''}</Fragment>)
+    else result.push(<Fragment key={row}>{inline(line)}{row < lines.length - 1 || continues ? '\n' : ''}</Fragment>)
   }
   return result
 }
 
+// Memoized per block: while a reply streams, only its last block (or the code being written) changes, so an update
+// no longer parses and rebuilds the whole answer and its cost stops growing with the answer's length.
+const ProseBlock = memo(function ProseBlock({ text, continues }: { text: string; continues: boolean }) {
+  return <>{prose(text, continues)}</>
+})
+const CodeBlock = memo(function CodeBlock({ part }: { part: string }) {
+  const first = part.indexOf('\n'), language = part.slice(3, first).trim()
+  const code = part.slice(first + 1).replace(/\n?```$/, '')
+  return <div className="overflow-hidden rounded-lg border"><div className="flex items-center justify-between bg-muted px-3 py-1 text-xs"><span>{language}</span><CopyTextButton text={code} className="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-foreground/10 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40" /></div><pre className="overflow-x-auto p-3 text-sm"><code>{code}</code></pre></div>
+})
+
 /** Text-only Markdown rendering: raw HTML is always escaped by React. Memoized: streaming re-renders only the changed message. */
 export const MessageMarkdown = memo(function MessageMarkdown({ text }: { text: string }) {
   const parts = text.split(/(```[^\n]*\n[\s\S]*?(?:```|$))/g)
-  return <div className="space-y-3 break-words text-base leading-relaxed">{parts.map((part, index) => {
-    if (part.startsWith('```')) {
-      const first = part.indexOf('\n'), language = part.slice(3, first).trim()
-      const code = part.slice(first + 1).replace(/```$/, '')
-      return <div key={index} className="overflow-hidden rounded-lg border"><div className="flex items-center justify-between bg-muted px-3 py-1 text-xs"><span>{language}</span><CopyCode code={code} /></div><pre className="overflow-x-auto p-3 text-sm"><code>{code}</code></pre></div>
-    }
-    return <div key={index} className="whitespace-pre-wrap">{prose(part)}</div>
-  })}</div>
+  return <div className="space-y-3 break-words text-base leading-relaxed">{parts.map((part, index) => part.startsWith('```')
+    ? <CodeBlock key={index} part={part} />
+    : <div key={index} className="whitespace-pre-wrap">{proseBlocks(part).map((block, at, blocks) => <ProseBlock key={at} text={block} continues={at < blocks.length - 1} />)}</div>)}</div>
 })

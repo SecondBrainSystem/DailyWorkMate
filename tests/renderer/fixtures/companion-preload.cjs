@@ -112,11 +112,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setTodoTask: (id, relativePath, change) => ipcRenderer.invoke('qa:daily:setTodoTask', id, relativePath, change),
     editTodoTask: (id, relativePath, change) => ipcRenderer.invoke('qa:daily:editTodoTask', id, relativePath, change),
     copyTodoToday: (id, relativePath, mode) => ipcRenderer.invoke('qa:daily:copyTodoToday', id, relativePath, mode),
+    // QA: the folder picker is "cancelled", so the setup card stays and the call is recorded.
+    createDailyTodoFolder: async location => { record('createDailyTodoFolder', location); return null },
     openTerminal: input => ipcRenderer.invoke('qa:openTerminal', input),
     pollTerminal: (id, cursor) => ipcRenderer.invoke('qa:pollTerminal', id, cursor),
     writeTerminal: (id, data) => ipcRenderer.invoke('qa:writeTerminal', id, data),
     resizeTerminal: (id, cols, rows) => ipcRenderer.invoke('qa:resizeTerminal', id, cols, rows),
     closeTerminal: id => ipcRenderer.invoke('qa:closeTerminal', id),
+    // Names a Work tab for the terminal supervisor (e.g. "Project 2" becomes "Project" when the first one closes).
+    labelTerminal: async () => {},
     localSpeechStatus: async () => ({ available: true, recognitionAvailable: true, engine: 'sherpa-onnx', model: 'Kokoro v1.1 Chinese / English', fastAvailable: true, fastModel: 'Matcha Chinese', ready: true, warming: false, readyEngine: 'fast',
       ...(process.argv.includes('--live-recognition') ? { streamingAvailable: true, streamingModel: 'X-ASR zh-en (160 ms streaming, punctuation)' } : {}) }),
     warmupSpeech: async () => ({ available: true, recognitionAvailable: true, fastAvailable: true, ready: true, warming: false, readyEngine: 'fast' }),

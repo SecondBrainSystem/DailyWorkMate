@@ -149,7 +149,7 @@ test('Kilo desktop requests use real dispatch and logs while ignoring public fix
     toolCall: true, vision: false, reasoning: true, parameters: ['tools', 'max_tokens', 'reasoning'] }
   t.mock.method(module.kiloFreeModels, 'resolve', async id => { assert.equal(id, model.id); return model })
   t.mock.method(globalThis, 'fetch', async (url, init) => {
-    assert.equal(url, 'https://api.kilo.ai/api/gateway/chat/completions')
+    assert.equal(url, 'https://ai-gateway.kilo.ai/api/v1/chat/completions')
     assert.equal(init.headers.Authorization, undefined)
     assert.equal(JSON.parse(init.body).model, model.apiModel)
     return new Response('data: ' + JSON.stringify({ id: 'kilo-test', choices: [{ index: 0, delta: { content: 'Kilo desktop answer' }, finish_reason: 'stop' }], usage: { total_tokens: 8 } }) + '\n\ndata: [DONE]\n\n')

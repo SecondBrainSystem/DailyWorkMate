@@ -39,17 +39,18 @@ function isWebSocketUpgrade(ctx: Context): boolean {
  */
 function encodeResponsesStream(relayed: PassThrough, encoder: Transform, model: string, responseId: string): PassThrough {
   const output = new PassThrough()
+  // The output ends once every event has been handed to it; ending it when the pipeline reports could drop the
+  // last events (response.completed) while a slow client was still being waited for. See relayResponseStream.
   encoder.pipe(output, { end: false })
+  encoder.once('end', () => { if (!output.destroyed && !output.writableEnded) output.end() })
   pipeline(relayed, encoder, error => {
-    if (error && !output.destroyed && !output.writableEnded) {
-      const message = `Responses 流转换失败：${error.message} / Responses stream conversion failed: ${error.message}`
-      const response = responseObject({
-        id: responseId, model, createdAt: Math.floor(Date.now() / 1000), status: 'failed', output: [],
-        error: { code: 'server_error', message },
-      })
-      output.write(`event: response.failed\ndata: ${JSON.stringify({ type: 'response.failed', response })}\n\n`)
-    }
-    output.end()
+    if (!error || output.destroyed || output.writableEnded) return
+    const message = `Responses 流转换失败：${error.message} / Responses stream conversion failed: ${error.message}`
+    const response = responseObject({
+      id: responseId, model, createdAt: Math.floor(Date.now() / 1000), status: 'failed', output: [],
+      error: { code: 'server_error', message },
+    })
+    output.end(`event: response.failed\ndata: ${JSON.stringify({ type: 'response.failed', response })}\n\n`)
   })
   output.once('close', () => {
     relayed.destroy()
@@ -104,6 +105,8 @@ router.post('/responses', async (ctx: Context) => {
   const { result, selection } = dispatched
   ctx.state.dispatchSelection = selection
   ctx.state.routedModel = dispatched.routedModel
+  ctx.state.requestId = requestId
+  ctx.state.requestAttempts = dispatched.attempts
   const free = freeModelSource(dispatched.routedModel || selection?.actualModel || request.model)
   const actualModel = selection?.actualModel || (free?.apiModel || request.model)
   const latency = Date.now() - startTime
@@ -111,6 +114,7 @@ router.post('/responses', async (ctx: Context) => {
   // Bodies can be up to 50MB; serialize them only when request logging keeps bodies.
   const keepBodies = Boolean(config.requestLogConfig?.enabled && config.requestLogConfig.includeBodies)
   const log = selection || free ? storeManager.addRequestLog({
+    requestId, attempts: dispatched.attempts,
     timestamp: startTime,
     status: result.success ? 'success' : 'error',
     statusCode: result.success ? 200 : result.status || 500,

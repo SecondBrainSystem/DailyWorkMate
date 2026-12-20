@@ -272,10 +272,23 @@ function createNodeProvider(url: string): Provider {
   }
 }
 
+/** Milliseconds between automatic checks of a node that stays unreachable: 1, 2, 4, 8, 16 and then 30 minutes. */
+export function recoveryDelay(failures: number): number {
+  return Math.min(60000 * 2 ** Math.min(Math.max(failures, 0), 5), 30 * 60000)
+}
+
+/** A node whose models were tested before only needs reconnecting; one that was never tested needs its first scan. */
+function hasTestEvidence(provider: Provider): boolean {
+  return Object.values(provider.ollamaModels || {}).some(model => Boolean(model.endpoint) || model.testStatus === 'passed' || model.testStatus === 'failed')
+}
+
 export class OllamaNodeManager {
-  private static scans = new Map<string, { controller: AbortController; promise: Promise<OllamaNodeSummary> }>()
+  /** `full`: a refresh that tests every model again; otherwise an automatic reconnection. */
+  private static scans = new Map<string, { controller: AbortController; promise: Promise<OllamaNodeSummary>; full: boolean }>()
   private static scanProgress = new Map<string, { providerId: string; model: string; completed: number; total: number }>()
   private static recoverySuppressed = new Set<string>()
+  /** Automatic checks in a row that found the node unreachable (memory only). */
+  private static recoveryFailures = new Map<string, number>()
 
   static getScanProgress() {
     return Array.from(this.scanProgress.values(), progress => ({ ...progress }))
@@ -290,12 +303,27 @@ export class OllamaNodeManager {
   private static recoveryTimer: NodeJS.Timeout | undefined
   static startRecovery(): void {
     if (this.recoveryTimer) return
-    this.recoveryTimer = setInterval(() => {
-      if (this.scans.size || this.modelTests.size || this.visionTests.size) return
-      const node = ProviderManager.getAll().find(provider => provider.upstreamKind === 'ollama' && provider.enabled && !this.recoverySuppressed.has(provider.id) && (provider.status === 'offline' || provider.status === 'unknown') && Date.now() - (provider.lastStatusCheck || 0) >= 60000)
-      if (node) void this.scan(node.id).catch(error => console.error('[Ollama] Recovery failed:', error instanceof Error ? error.message : String(error)))
-    }, 60000)
+    this.recoveryTimer = setInterval(() => { void this.recoverNext()?.catch(error => console.error('[Ollama] Recovery failed:', error instanceof Error ? error.message : String(error))) }, 60000)
     this.recoveryTimer.unref()
+  }
+  /**
+   * One automatic check: the first enabled node that is offline or was never scanned, and is due. A node that stays
+   * unreachable is checked less and less often (recoveryDelay), so a dead address no longer rewrites the store and
+   * the log every minute. A node that was tested before is only reconnected: its test results are kept and no model
+   * is called. Returns undefined when nothing is due.
+   */
+  static recoverNext(now = Date.now()): Promise<OllamaNodeSummary> | undefined {
+    if (this.scans.size || this.modelTests.size || this.visionTests.size) return undefined
+    const node = ProviderManager.getAll().find(provider => provider.upstreamKind === 'ollama' && provider.enabled && !this.recoverySuppressed.has(provider.id)
+      && (provider.status === 'offline' || provider.status === 'unknown')
+      && now - (provider.lastStatusCheck || 0) >= recoveryDelay(this.recoveryFailures.get(provider.id) || 0))
+    if (!node) return undefined
+    const check = hasTestEvidence(node) ? this.run(node.id, false, signal => this.reconnectNode(node.id, signal)) : this.scan(node.id)
+    return check.then(summary => {
+      if (summary.status === 'offline') this.recoveryFailures.set(node.id, (this.recoveryFailures.get(node.id) || 0) + 1)
+      else this.recoveryFailures.delete(node.id)
+      return summary
+    })
   }
   static stopRecovery(): void {
     clearInterval(this.recoveryTimer)
@@ -308,6 +336,7 @@ export class OllamaNodeManager {
   private static modelTests = new Map<string, AbortController>()
 
   private static cancelOperations(providerId: string): void {
+    this.recoveryFailures.delete(providerId)
     this.scans.get(providerId)?.controller.abort()
     this.scans.delete(providerId)
     this.scanProgress.delete(providerId)
@@ -345,21 +374,88 @@ export class OllamaNodeManager {
     return { imported, refreshed, invalid, nodes: this.list() }
   }
 
+  /** Refresh a node: read its catalog and test every model again. */
   static scan(providerId: string): Promise<OllamaNodeSummary> {
+    return this.run(providerId, true, signal => this.scanNode(providerId, signal))
+  }
+
+  /** One scan or reconnection per node at a time. A refresh replaces an automatic reconnection still in progress. */
+  private static run(providerId: string, full: boolean, work: (signal: AbortSignal) => Promise<OllamaNodeSummary>): Promise<OllamaNodeSummary> {
     const existing = this.scans.get(providerId)
-    if (existing) return existing.promise
+    if (existing && (existing.full || !full)) return existing.promise
     if (this.modelTests.has(providerId) || this.visionTests.has(providerId)) throw new Error('This node already has a test in progress')
+    if (existing) { existing.controller.abort(); this.scans.delete(providerId) }
     this.recoverySuppressed.delete(providerId)
     const controller = new AbortController()
     this.scanProgress.set(providerId, { providerId, model: '', completed: 0, total: 0 })
-    const promise = this.scanNode(providerId, controller.signal).finally(() => {
+    const promise = work(controller.signal).finally(() => {
       if (this.scans.get(providerId)?.controller === controller) {
         this.scans.delete(providerId)
         this.scanProgress.delete(providerId)
       }
     })
-    this.scans.set(providerId, { controller, promise })
+    this.scans.set(providerId, { controller, promise, full })
     return promise
+  }
+
+  /**
+   * An offline node that was tested before: read its catalog and, when it answers, put it back online with the test
+   * results it had. Only models that appeared meanwhile are tested. While it stays unreachable for the same reason,
+   * only the time of the check is saved.
+   */
+  private static async reconnectNode(providerId: string, signal: AbortSignal): Promise<OllamaNodeSummary> {
+    const provider = ProviderManager.getById(providerId)
+    if (!provider || provider.upstreamKind !== 'ollama') throw new Error('Ollama node not found')
+    const account = getNodeAccount(providerId)
+    const headers = buildOllamaHeaders(account, provider.headers)
+    try {
+      const { models, endpoint, imitation } = await discoverCatalog(provider.apiEndpoint, headers, signal)
+      signal.throwIfAborted()
+      const current = ProviderManager.getById(providerId)
+      if (!current) throw new Error('Ollama node was deleted during its scan')
+      const known = current.ollamaModels || {}
+      const added = models.filter(name => !known[name])
+      const updated = ProviderManager.update(providerId, {
+        supportedModels: models,
+        modelMappings: Object.fromEntries(models.map(model => [model, model])),
+        ollamaModels: Object.fromEntries(models.map(name => [name, known[name] || { name, testStatus: 'untested' as const, vision: 'unknown' as const }])),
+        status: 'online',
+        lastStatusCheck: Date.now(),
+        lastScanError: models.length === 0 ? 'This node has no installed models' : undefined,
+        ...(imitation ? { imitationWarning: imitation } : {}),
+      })
+      if (imitation) logNode('warn', updated!, `Node imitates Ollama: ${imitation}`)
+      if (account) AccountManager.update(account.id, { status: 'active', errorMessage: undefined })
+      logNode('info', updated!, `Node is reachable again: ${models.length} model(s), ${added.length} new`, added.length ? { models: added } : undefined)
+      this.scanProgress.set(providerId, { providerId, model: '', completed: 0, total: added.length })
+      await this.testModels(providerId, provider.apiEndpoint, added, headers, signal, () => endpoint)
+      return toSummary(ProviderManager.getById(providerId)!)
+    } catch (error) {
+      if (signal.aborted) throw new Error('Ollama node scan cancelled')
+      const message = error instanceof Error ? error.message : String(error)
+      const current = ProviderManager.getById(providerId)
+      if (!current) throw new Error('Ollama node was deleted during its scan')
+      const unchanged = current.status === 'offline' && current.lastScanError === message
+      const updated = ProviderManager.update(providerId, { status: 'offline', lastStatusCheck: Date.now(), lastScanError: message })
+      if (!unchanged) {
+        if (account) AccountManager.update(account.id, { status: 'error', errorMessage: message })
+        logNode('error', updated!, `Node is unreachable: ${message}`)
+      }
+      return toSummary(updated!)
+    }
+  }
+
+  /** Test models one after another, saving each result as it arrives. */
+  private static async testModels(providerId: string, baseUrl: string, models: string[], headers: Record<string, string>, signal: AbortSignal, preferred: (model: string) => OllamaEndpoint | undefined): Promise<void> {
+    const timeout = this.modelTestTimeout()
+    for (const [index, model] of models.entries()) {
+      signal.throwIfAborted()
+      this.scanProgress.set(providerId, { providerId, model, completed: index, total: models.length })
+      const result = await scanModel(baseUrl, model, headers, signal, timeout, preferred(model))
+      signal.throwIfAborted()
+      this.saveModelResult(providerId, model, result)
+      this.scanProgress.set(providerId, { providerId, model: '', completed: index + 1, total: models.length })
+    }
   }
 
   private static async scanNode(providerId: string, signal: AbortSignal): Promise<OllamaNodeSummary> {
@@ -406,15 +502,7 @@ export class OllamaNodeManager {
           errorMessage: undefined,
         })
       }
-      const timeout = this.modelTestTimeout()
-      for (const [index, model] of models.entries()) {
-        signal.throwIfAborted()
-        this.scanProgress.set(providerId, { providerId, model, completed: index, total: models.length })
-        const result = await scanModel(provider.apiEndpoint, model, headers, signal, timeout, currentProvider.ollamaModels?.[model]?.endpoint || endpoint)
-        signal.throwIfAborted()
-        this.saveModelResult(providerId, model, result)
-        this.scanProgress.set(providerId, { providerId, model: '', completed: index + 1, total: models.length })
-      }
+      await this.testModels(providerId, provider.apiEndpoint, models, headers, signal, model => currentProvider.ollamaModels?.[model]?.endpoint || endpoint)
       const completed = ProviderManager.getById(providerId)!
       const passed = Object.values(completed.ollamaModels || {}).filter(model => model.testStatus === 'passed').length
       logNode('info', completed, `Refresh completed: ${passed}/${models.length} model(s) passed`)

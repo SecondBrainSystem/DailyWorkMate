@@ -7,9 +7,12 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useProxyStore } from '@/stores/proxyStore'
+import { cn } from '@/lib/utils'
 import { useToast } from '@/hooks/use-toast'
 import type { LoadBalanceStrategy, Account, Provider } from '@/types/electron'
 import { Scale, RefreshCw, Info } from 'lucide-react'
+import { accountRests, useAccountHealthPolling, useAccountHealthStore } from '@/stores/accountHealthStore'
+import { ClearCooldownButton, CooldownBadge, useNow } from '@/components/providers/CooldownBadge'
 
 interface LoadBalanceConfigProps {
   onConfigChange?: () => void
@@ -30,6 +33,9 @@ export function LoadBalanceConfig({ onConfigChange }: LoadBalanceConfigProps) {
   const [accounts, setAccounts] = useState<(Account & { provider?: Provider })[]>([])
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [hasChanges, setHasChanges] = useState(false)
+  useAccountHealthPolling()
+  const rests = useAccountHealthStore(state => state.rests)
+  const now = useNow()
 
   useEffect(() => {
     void fetchAccounts()
@@ -153,7 +159,7 @@ export function LoadBalanceConfig({ onConfigChange }: LoadBalanceConfigProps) {
 
         <div className="space-y-3 border-t pt-4">
           <div className="flex items-center justify-between gap-3">
-            <Label>{t('proxy.activeAccountsInRotation', { count: activeAccounts.length })}</Label>
+            <Label>{t('proxy.activeAccountsInRotation', { count: activeAccounts.filter(account => !accountRests(rests, account.id, now)[0]?.hard).length })}</Label>
             <Button
               variant="ghost"
               size="sm"
@@ -169,13 +175,19 @@ export function LoadBalanceConfig({ onConfigChange }: LoadBalanceConfigProps) {
 
           {activeAccounts.length > 0 ? (
             <ul className="flex flex-wrap gap-2">
-              {activeAccounts.map(account => (
-                <li key={account.id} className="flex items-center gap-1.5 rounded-full border bg-muted/40 px-3 py-1 text-sm">
-                  <span className="h-1.5 w-1.5 rounded-full bg-success" aria-hidden="true" />
-                  <span className="font-medium">{account.name}</span>
-                  {account.provider && <span className="text-muted-foreground">· {account.provider.name}</span>}
-                </li>
-              ))}
+              {activeAccounts.map(account => {
+                // A hard rest keeps the account out of rotation, so it gets no green dot.
+                const rest = accountRests(rests, account.id, now)[0]
+                return (
+                  <li key={account.id} data-rotation-account={account.id} data-cooling={rest?.hard ? 'true' : undefined} className={cn('flex flex-wrap items-center gap-1.5 rounded-full border px-3 py-1 text-sm', rest?.hard ? 'border-warning/40 bg-warning/5' : 'bg-muted/40')}>
+                    <span className={cn('h-1.5 w-1.5 rounded-full', rest?.hard ? 'bg-warning' : rest ? 'bg-muted-foreground/50' : 'bg-success')} aria-hidden="true" />
+                    <span className="font-medium">{account.name}</span>
+                    {account.provider && <span className="text-muted-foreground">· {account.provider.name}</span>}
+                    {rest && <CooldownBadge rest={rest} />}
+                    {rest && <ClearCooldownButton accountId={account.id} className="h-6 px-2 text-xs" />}
+                  </li>
+                )
+              })}
             </ul>
           ) : (
             <div className="rounded-xl border border-dashed py-6 text-center text-muted-foreground">

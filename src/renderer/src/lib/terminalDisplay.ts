@@ -1,12 +1,21 @@
-import type { ITerminalOptions, Terminal } from '@xterm/xterm'
+import type { IDisposable, ITerminalOptions, Terminal } from '@xterm/xterm'
 import type { FitAddon } from '@xterm/addon-fit'
 import { windowsPtyOptions } from './terminalLayout.ts'
+import { RESTORED_SCREEN_OSC } from '../../../shared/terminalRestore.ts'
 
 /** Shared look of every xterm in the app: Terminal panel shells and the native Work TUIs. */
 export const TERMINAL_THEME = { background: '#16181d', foreground: '#e4e4e7', cursor: '#e4e4e7', selectionBackground: '#675174' }
 export function terminalOptions(screenReaderMode: boolean, extra: ITerminalOptions = {}): ITerminalOptions {
   return { cursorBlink: true, fontFamily: 'Consolas, "Cascadia Mono", Menlo, monospace', fontSize: 14, lineHeight: 1.15, scrollback: readScrollback(),
     screenReaderMode, ...windowsPtyOptions, theme: { ...TERMINAL_THEME }, ...extra }
+}
+
+/**
+ * Lines a restored or reopened terminal shows from before go into the scrollback when its new shell starts
+ * (terminalRestore.ts): erasing the screen keeps them only between the host's two RESTORED_SCREEN_OSC marks.
+ */
+export function keepRestoredLines(terminal: Pick<Terminal, 'parser' | 'options'>): IDisposable {
+  return terminal.parser.registerOscHandler(RESTORED_SCREEN_OSC, data => { terminal.options.scrollOnEraseInDisplay = data === '1'; return true })
 }
 
 /** The size that fits the host, capped to what the PTY accepts; undefined while hidden or not laid out yet. */

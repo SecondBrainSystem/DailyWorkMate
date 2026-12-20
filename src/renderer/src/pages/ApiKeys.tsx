@@ -26,6 +26,16 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import { clientListenerUrl } from '@/components/proxy/listener-utils'
+import { CLIENT_CONFIG_FORMATS, clientConfigText, type ClientConfigFormat } from '@/lib/clientConfig'
+import { forcedTarget } from '@/lib/forcedModel'
 
 import { 
   Key, 
@@ -37,6 +47,7 @@ import {
   Shield,
   Clock,
   BarChart3,
+  ClipboardCopy,
 } from 'lucide-react'
 import { PageHeader } from '@/components/layout/PageHeader'
 import { toast } from '@/hooks/use-toast'
@@ -108,6 +119,37 @@ export default function ApiKeysPage() {
     if (!await updateKeys(keys => [...keys, newKey])) return
     setShowAddDialog(false)
     setNewKeyName('')
+    // The key is what the user needs next: put it on the clipboard right away.
+    try {
+      await navigator.clipboard.writeText(newKey.key)
+      toast({ title: t('apiKeys.createdAndCopied', { name: newKey.name }), description: config?.enableApiKey ? undefined : t('apiKeys.authOffHint') })
+    } catch (error) {
+      toast({ title: t('apiKeys.createdNotCopied', { name: newKey.name }), description: error instanceof Error ? error.message : String(error), variant: 'destructive' })
+    }
+  }
+
+  /** Base URL of the running listener (else the saved primary address), the key and an example model, in one of three formats. */
+  const handleCopyClientConfig = async (apiKey: ApiKey, format: ClientConfigFormat) => {
+    try {
+      const [status, latest, models] = await Promise.all([
+        window.electronAPI.proxy.getStatus(),
+        window.electronAPI.config.get(),
+        // Only the example model comes from here; without a model list the snippet still works.
+        Promise.resolve().then(() => window.electronAPI.proxy.getModels()).catch(error => { console.warn('[ApiKeys] Model list for the example:', error); return [] as Array<{ id: string }> }),
+      ])
+      const running = status.listeners?.find(listener => listener.isRunning) || (status.isRunning ? { host: status.host, port: status.port } : undefined)
+      const endpoint = running || { host: latest.proxyHost || '127.0.0.1', port: latest.proxyPort }
+      const model = forcedTarget(latest.ollamaRouting)?.id || models[0]?.id || 'your-model'
+      await navigator.clipboard.writeText(clientConfigText(format, { baseUrl: clientListenerUrl(endpoint), apiKey: apiKey.key, model }))
+      const notes = [
+        !running ? t('apiKeys.clientConfig.notRunning') : '',
+        !latest.enableApiKey ? t('apiKeys.authOffHint') : '',
+        !apiKey.enabled ? t('apiKeys.clientConfig.keyDisabled') : '',
+      ].filter(Boolean)
+      toast({ title: t('apiKeys.clientConfig.copied', { format: t(`apiKeys.clientConfig.formats.${format}`) }), description: notes.join(' ') || undefined })
+    } catch (error) {
+      toast({ title: t('common.error'), description: error instanceof Error ? error.message : String(error), variant: 'destructive' })
+    }
   }
 
   const handleDeleteKey = async () => {
@@ -283,6 +325,22 @@ export default function ApiKeysPage() {
                         </div>
                       </TableCell>
                       <TableCell className="text-right">
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button variant="ghost" size="sm" className="h-8 gap-1.5" data-client-config={apiKey.id} aria-label={`${t('apiKeys.clientConfig.copy')} ${apiKey.name}`}>
+                              <ClipboardCopy className="h-4 w-4" />
+                              <span className="hidden lg:inline">{t('apiKeys.clientConfig.copy')}</span>
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end">
+                            <DropdownMenuLabel className="text-xs font-medium text-muted-foreground">{t('apiKeys.clientConfig.copy')}</DropdownMenuLabel>
+                            {CLIENT_CONFIG_FORMATS.map(format => (
+                              <DropdownMenuItem key={format} data-client-config-format={format} onClick={() => void handleCopyClientConfig(apiKey, format)}>
+                                {t(`apiKeys.clientConfig.formats.${format}`)}
+                              </DropdownMenuItem>
+                            ))}
+                          </DropdownMenuContent>
+                        </DropdownMenu>
                         <Button
                           variant="ghost"
                           size="icon"

@@ -57,7 +57,8 @@ function createInferenceFixture(getPort, record = () => {}, catalogue) {
 }
 
 contextBridge.exposeInMainWorld('electronAPI', {
-  companion: { openCodeModels: async () => ({ models: [], stale: false, updatedAt: Date.now() }) },
+  // The chat workspace chip reads the folder grants on mount (ChatWorkspaceAccess).
+  companion: { openCodeModels: async () => ({ models: [], stale: false, updatedAt: Date.now() }), get: async () => ({ workspaces: [], groups: [], settings: {} }) },
   inference: createInferenceFixture(async () => port, operation => { const calls = JSON.parse(localStorage.getItem('chat-qa-api') || '[]'); localStorage.setItem('chat-qa-api', JSON.stringify([...calls, operation])) }),
   config: { get: async () => config, update: async updates => { config = { ...config, ...updates }; return true }, onConfigChanged: () => () => {} },
   store: { get: async key => key === 'config' ? config : [], set: async (_key, value) => { config = value } },

@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readdir, readFile, writeFile, rm } from 'node:fs/promis
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { SCREEN_TO_SCROLLBACK } from '../../src/shared/terminalRestore.ts'
 
 let TerminalHost
 before(async () => {
@@ -47,7 +48,7 @@ test('damaged saved terminals are skipped or set aside, never fatal to the host'
   const state = host.state()
   assert.deepEqual(state.sessions.map(session => [session.id, session.status]), [[id(1), 'exited']], 'invalid, duplicate and legacy OpenCode entries are dropped')
   assert.equal(state.activeId, id(1))
-  assert.deepEqual(state.preferences, { restoreOnStartup: true, keepRunningOnExit: false })
+  assert.deepEqual(state.preferences, { restoreOnStartup: true, keepRunningOnExit: false, restoreScreen: true })
 
   for (const damaged of ['{"version":1,', JSON.stringify({ version: 2, sessions: [] }), JSON.stringify({ version: 1, preferences: null, sessions: [] })]) {
     await writeFile(file, damaged)
@@ -207,4 +208,96 @@ test('the headless mirror serves reads, names persist, and supervisor input is a
   await restored.initialize()
   assert.equal(restored.state().sessions[0].name, '后端 测试')
   assert.equal(restored.rename(id(1), '').sessions[0].name, undefined, 'an empty name restores the default label')
+})
+
+// Like fakePty, but the shell prints an older line and marks its prompt (OSC 133 A), so commands are recorded.
+const promptPty = `exports.spawn = (file, args, options) => {
+  const data = new Set(), exit = new Set()
+  const emit = (listeners, value) => setImmediate(() => { for (const listener of listeners) listener(value) })
+  emit(data, '\\x1b[31mline from before\\x1b[0m\\r\\n\\x1b]133;A\\x07ready>')
+  return { pid: 2147483644, resize() {}, kill: () => emit(exit, { exitCode: 0 }), write: value => emit(data, value),
+    onData: listener => { data.add(listener); return { dispose: () => data.delete(listener) } },
+    onExit: listener => { exit.add(listener); return { dispose: () => exit.delete(listener) } } }
+}`
+async function promptHosts(t) {
+  const hosts = []
+  const directory = await home(t, async () => { for (const host of hosts) await host.shutdown() })
+  const module = path.join(directory, 'prompt-pty.cjs')
+  await writeFile(module, promptPty)
+  const start = async () => { const host = new TerminalHost(directory, path.resolve('scripts/companion-pty-host.cjs'), module); hosts.push(host); await host.initialize(); await host.sync(context); return host }
+  return { directory, start }
+}
+const until = async (check, label) => { const end = Date.now() + 10000; while (!(await check())) { if (Date.now() > end) throw new Error('Timed out: ' + label); await new Promise(resolve => setTimeout(resolve, 20)) } }
+// The restored lines contain the old prompt too; the new shell's prompt comes after the mark.
+const newPrompt = data => data.includes('restored') && data.lastIndexOf('ready>') > data.indexOf('restored')
+const running = async (host, n, command) => {
+  await until(() => host.poll(id(n), 0).data.includes('ready>'), 'prompt')
+  host.write(id(n), command + '\r', 'brain', command)
+  await until(async () => (await host.inspect(id(n), { mode: 'tail', lines: 5 })).info.lastCommand?.text === command, 'command record')
+}
+
+test('closed terminals reopen from memory with their shell, folder, name, last lines and running command', { skip: !windows && 'CMD terminals require Windows' }, async t => {
+  const { directory, start } = await promptHosts(t)
+  const host = await start()
+  await host.create({ id: id(1), kind: 'cmd', directory: os.tmpdir(), cols: 100, rows: 30 })
+  host.rename(id(1), 'api')
+  await running(host, 1, 'npm run dev')
+  let state = await host.close(id(1))
+  assert.deepEqual(state.closed.map(item => [item.id, item.kind, item.directory, item.name, item.command]), [[id(1), 'cmd', os.tmpdir(), 'api', 'npm run dev']])
+  assert.equal(JSON.stringify(state).includes('line from before'), false, 'the lines stay inside the host')
+  await assert.rejects(readFile(path.join(directory, 'screens.json')), { code: 'ENOENT' }, 'closing writes nothing to disk')
+  // The reopened terminal takes the closed one's shell and folder, whatever the request says.
+  state = await host.create({ id: id(2), kind: 'powershell', directory: 'C:\elsewhere', cols: 100, rows: 30, reopen: id(1) })
+  const reopened = state.sessions.find(session => session.id === id(2))
+  assert.deepEqual([reopened.kind, reopened.directory, reopened.name, reopened.previous?.command], ['cmd', os.tmpdir(), 'api', 'npm run dev'])
+  assert.deepEqual(state.closed, [])
+  await until(() => newPrompt(host.poll(id(2), 0).data), 'reopened prompt')
+  const output = host.poll(id(2), 0).data
+  assert.ok(output.startsWith('\x1b[2m'), 'old lines are dimmed')
+  assert.ok(output.indexOf('line from before') < output.indexOf('restored') && output.indexOf('restored') < output.lastIndexOf('ready>'), 'old lines, then the mark, then the new prompt')
+  assert.equal(output.slice(0, output.indexOf('restored')).includes('\x1b[31m'), false, 'kept as plain text')
+  const moved = output.indexOf(SCREEN_TO_SCROLLBACK)
+  assert.ok(moved > output.indexOf('restored') && moved < output.lastIndexOf('ready>'), 'the old lines leave the live screen before the new shell draws, so ConPTY positions match')
+  await assert.rejects(host.create({ id: id(3), kind: 'cmd', directory: os.tmpdir(), cols: 100, rows: 30, reopen: id(1) }), /no longer be reopened/)
+  host.write(id(2), 'echo hi\r')
+  assert.equal(host.state().sessions.find(session => session.id === id(2)).previous.command, undefined, 'running any command withdraws the offer')
+  for (let n = 1; n <= 11; n++) await host.create({ id: n.toString(16).padStart(8, '0') + '-2222-2222-2222-222222222222', kind: 'cmd', directory: os.tmpdir(), cols: 100, rows: 30 })
+  for (const session of host.state().sessions.filter(session => session.id !== id(2))) await host.close(session.id)
+  assert.equal(host.state().closed.length, 10, 'at most ten closed terminals are kept')
+})
+
+test('on exit the last lines and a running command are saved once, shown dimmed on the next start, then removed', { skip: !windows && 'CMD terminals require Windows' }, async t => {
+  const { directory, start } = await promptHosts(t)
+  const screens = path.join(directory, 'screens.json')
+  const first = await start()
+  await first.create({ id: id(1), kind: 'cmd', directory: os.tmpdir(), cols: 100, rows: 30 })
+  await running(first, 1, 'npm run dev')
+  await first.detach()
+  const saved = JSON.parse(await readFile(screens, 'utf8'))
+  assert.deepEqual(saved.screens.map(item => [item.id, item.command]), [[id(1), 'npm run dev']])
+  assert.ok(saved.screens[0].text.includes('line from before') && !saved.screens[0].text.includes('\x1b'), 'plain text only')
+  assert.ok(JSON.parse(await readFile(path.join(directory, 'sessions.json'), 'utf8')).sessions.every(item => item.output === ''), 'sessions.json still holds no output')
+
+  const second = await start()
+  await assert.rejects(readFile(screens), { code: 'ENOENT' }, 'read once, then removed')
+  assert.equal(second.state().sessions[0].previous.command, 'npm run dev')
+  await until(() => newPrompt(second.poll(id(1), 0).data), 'restored prompt')
+  const output = second.poll(id(1), 0).data
+  assert.ok(output.startsWith('\x1b[2m') && output.indexOf('line from before') < output.indexOf('restored'))
+  assert.ok(output.indexOf(SCREEN_TO_SCROLLBACK) > output.indexOf('restored') && output.indexOf(SCREEN_TO_SCROLLBACK) < output.lastIndexOf('ready>'), 'restored lines go to the scrollback before the new prompt')
+  assert.equal(second.state().sessions[0].info.tail.join('\n').includes('restored'), false, 'restored lines are display only, not part of the live mirror')
+  await second.detach()
+  const again = JSON.parse(await readFile(screens, 'utf8')).screens[0]
+  assert.ok(again.text.includes('restored') && again.text.indexOf('line from before') < again.text.lastIndexOf('ready>'), 'the earlier lines carry over with the new ones')
+  assert.equal(again.command, 'npm run dev', 'an offer not taken stays for the next start')
+
+  const third = await start()
+  await third.setPreferences({ restoreOnStartup: true, keepRunningOnExit: false, restoreScreen: false })
+  await third.detach()
+  await assert.rejects(readFile(screens), { code: 'ENOENT' }, 'with the option off nothing is saved')
+  await writeFile(screens, JSON.stringify({ version: 1, screens: [{ id: id(1), text: 'should not show', savedAt: 1 }] }))
+  const fourth = await start()
+  await until(() => fourth.poll(id(1), 0).data.includes('ready>'), 'plain restore')
+  assert.equal(fourth.poll(id(1), 0).data.includes('should not show'), false)
+  await assert.rejects(readFile(screens), { code: 'ENOENT' })
 })

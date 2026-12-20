@@ -26,6 +26,16 @@ test('blank chats stay out of history while draft-only and image-only chats get 
   assert.equal(conversationSummary(state)?.title, 'photo.png')
 })
 
+test('assistant chat titles and previews name inline text files instead of quoting their content', () => {
+  const block = '\n\n<attached-file name="notes.txt">\nSECRET_FILE_CONTENT\n</attached-file>'
+  const state = createConversation({ ...blank, messages: [
+    { id: '1', role: 'user', content: 'Summarize' + block },
+    { id: '2', role: 'user', content: 'And this' + block },
+  ] })
+  assert.equal(conversationSummary(state)?.title, 'Summarize 📎 notes.txt')
+  assert.equal(conversationSummary(state)?.preview, 'And this 📎 notes.txt')
+})
+
 test('history summaries update immutably, deduplicate, reorder and remove emptied entries', () => {
   const a = createConversation({ ...blank, conversationId: 'a', draft: 'First' }, 10)
   const b = createConversation({ ...blank, conversationId: 'b', draft: 'Second' }, 20)

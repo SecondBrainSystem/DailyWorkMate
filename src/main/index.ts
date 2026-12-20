@@ -3,6 +3,7 @@ import { app, BrowserWindow, nativeTheme, dialog } from 'electron'
 import { join } from 'path'
 import { createWindow, getMainWindow, loadUrl, loadFile, openDevTools, toggleDevTools, confirmDiscardUnsavedChanges } from './window/manager'
 import { createTrayManager, TrayManager } from './tray/TrayManager'
+import { installApplicationMenu } from './window/appMenu'
 import { registerIpcHandlers } from './ipc/handlers'
 import { UpdaterManager } from './updater'
 import { storeManager } from './store/store'
@@ -156,6 +157,7 @@ async function initializeApp(): Promise<void> {
 }
 
 async function setupApp(): Promise<void> {
+  installApplicationMenu()
   const mainWindow = createWindow({
     width: 1200,
     height: 800,

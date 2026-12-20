@@ -26,8 +26,17 @@ test('terminal requests contain only supported fields and cannot inject executab
 })
 
 test('legacy background retention is disabled while preserving the startup restore choice', () => {
-  assert.deepEqual(validateTerminalPreferences({ restoreOnStartup: true, keepRunningOnExit: true }), { restoreOnStartup: true, keepRunningOnExit: false })
-  assert.deepEqual(validateTerminalPreferences({ restoreOnStartup: false, keepRunningOnExit: true }), { restoreOnStartup: false, keepRunningOnExit: false })
+  // Files from before the screen option keep it on.
+  assert.deepEqual(validateTerminalPreferences({ restoreOnStartup: true, keepRunningOnExit: true }), { restoreOnStartup: true, keepRunningOnExit: false, restoreScreen: true })
+  assert.deepEqual(validateTerminalPreferences({ restoreOnStartup: false, keepRunningOnExit: true }), { restoreOnStartup: false, keepRunningOnExit: false, restoreScreen: true })
+  assert.deepEqual(validateTerminalPreferences({ restoreOnStartup: true, keepRunningOnExit: false, restoreScreen: false }), { restoreOnStartup: true, keepRunningOnExit: false, restoreScreen: false })
+  assert.throws(() => validateTerminalPreferences({ restoreOnStartup: true, keepRunningOnExit: false, restoreScreen: 'no' }))
+})
+
+test('reopening names a closed terminal by ID and nothing else', () => {
+  assert.equal(validateTerminalCreate({ ...input, reopen: '87654321-4321-4321-4321-cba987654321' }).reopen, '87654321-4321-4321-4321-cba987654321')
+  assert.throws(() => validateTerminalCreate({ ...input, reopen: '../sessions.json' }), /Invalid terminal ID/)
+  assert.equal('reopen' in validateTerminalCreate(input), false)
 })
 
 test('a split request names an existing pane ID and a direction, nothing else', () => {

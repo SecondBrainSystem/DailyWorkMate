@@ -5,6 +5,7 @@
 
 import { useState, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useSearchParams } from 'react-router-dom'
 import { useToast } from '@/hooks/use-toast'
 import { useProviderRefresh } from '@/hooks/use-provider-refresh'
 import { useProvidersStore } from '@/stores/providersStore'
@@ -34,6 +35,9 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { AddApiProviderDialog } from '@/components/providers/AddApiProviderDialog'
 import { ApiProviderSettings } from '@/components/providers/ApiProviderSettings'
 import type { ApiProviderResult } from '@shared/apiProviders'
+import { ToastAction } from '@/components/ui/toast'
+import { useGuardedNavigate } from '@/components/layout/navigationGuard'
+import { coolingAccountIds, useAccountHealthPolling, useAccountHealthStore } from '@/stores/accountHealthStore'
 
 type ViewMode = 'providers' | 'accounts' | 'account-detail'
 /** Web-account providers (built in) and official API-key providers are listed separately; Ollama nodes have their own page. */
@@ -49,8 +53,23 @@ export function Providers() {
   const store = useProvidersStore()
   useProviderRefresh(error => toast({ title: t('common.error'), description: String(error), variant: 'destructive' }))
   const hasLoadedRef = useRef(false)
-  
-  const [viewMode, setViewMode] = useState<ViewMode>('providers')
+  const navigate = useGuardedNavigate()
+  useAccountHealthPolling()
+  const coolingIds = coolingAccountIds(useAccountHealthStore(state => state.rests))
+  // The open provider and account live in the URL (?provider=…&account=…), so request logs and
+  // other pages can link straight to them and the back button returns to the list.
+  const [searchParams, setSearchParams] = useSearchParams()
+  const accountParam = searchParams.get('account')
+  const providerParam = searchParams.get('provider') || (accountParam ? store.getAccountById(accountParam)?.providerId ?? null : null)
+  const openView = (providerId: string | null, accountId: string | null = null) => {
+    store.setSelectedProviderId(providerId)
+    store.setSelectedAccountId(accountId)
+    setSearchParams(providerId ? { provider: providerId, ...(accountId ? { account: accountId } : {}) } : {})
+  }
+  useEffect(() => {
+    useProvidersStore.getState().setSelectedProviderId(providerParam)
+    useProvidersStore.getState().setSelectedAccountId(accountParam)
+  }, [providerParam, accountParam])
   const [searchQuery, setSearchQuery] = useState('')
   const [typeFilter, setTypeFilter] = useState<FilterType>('all')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
@@ -313,6 +332,12 @@ export function Providers() {
     toast({
       title: result.addedKey ? t('providers.api.keyAdded', { name }) : t('providers.api.added', { name }),
       description: t('providers.api.modelCount', { count: result.models.length }) + (result.sharedModels.length ? ' ' + t('providers.api.shared', { models: result.sharedModels.slice(0, 6).join(', ') + (result.sharedModels.length > 6 ? '…' : '') }) : ''),
+      action: result.models.length ? (
+        <ToastAction altText={t('providers.api.testModels')} data-open-provider-models={result.providerId}
+          onClick={() => navigate(`/connections/models?${new URLSearchParams({ tab: 'list', provider: result.providerId }).toString()}`)}>
+          {t('providers.api.testModels')}
+        </ToastAction>
+      ) : undefined,
     })
   }
 
@@ -330,10 +355,7 @@ export function Providers() {
     }
   }
 
-  const handleManageAccounts = (providerId: string) => {
-    store.setSelectedProviderId(providerId)
-    setViewMode('accounts')
-  }
+  const handleManageAccounts = (providerId: string) => openView(providerId)
 
   const handleSelectBuiltinProvider = async (provider: BuiltinProviderConfig, credentials: Record<string, string>) => {
     let targetProvider = store.providers.find(p => p.id === provider.id)
@@ -367,9 +389,16 @@ export function Providers() {
     }
     
     setShowAddProviderDialog(false)
+    const providerId = targetProvider.id
     toast({
       title: t('providers.addSuccess'),
       description: `${provider.name} ${t('providers.accounts')} ${t('providers.accountAdded')}`,
+      action: (
+        <ToastAction altText={t('providers.api.testModels')} data-open-provider-models={providerId}
+          onClick={() => navigate(`/connections/models?${new URLSearchParams({ tab: 'list', provider: providerId }).toString()}`)}>
+          {t('providers.api.testModels')}
+        </ToastAction>
+      ),
     })
   }
 
@@ -595,7 +624,7 @@ export function Providers() {
     try {
       const fullAccount = await window.electronAPI.accounts.getById(account.id, true)
       setEditingAccount(fullAccount || account)
-      if (returnToList) setViewMode('accounts')
+      if (returnToList) openView(account.providerId)
       setShowAddAccountDialog(true)
     } catch (error) {
       toast({
@@ -606,21 +635,17 @@ export function Providers() {
     }
   }
 
-  const handleViewAccountDetail = (account: Account) => {
-    store.setSelectedAccountId(account.id)
-    setViewMode('account-detail')
-  }
+  const handleViewAccountDetail = (account: Account) => openView(account.providerId, account.id)
 
   const handleBackToProviders = () => {
-    setViewMode('providers')
-    store.setSelectedProviderId(null)
-    store.setSelectedAccountId(null)
+    // Show the section the provider is listed in, so its card is in view.
+    const provider = providerParam ? store.getProviderById(providerParam) : undefined
+    const providerSection = provider ? sectionOf(provider) : null
+    if (providerSection && providerSection !== section) chooseSection(providerSection)
+    openView(null)
   }
 
-  const handleBackToAccounts = () => {
-    setViewMode('accounts')
-    store.setSelectedAccountId(null)
-  }
+  const handleBackToAccounts = () => openView(providerParam)
 
   const stats = {
     total: sectionProviders.length,
@@ -638,17 +663,10 @@ export function Providers() {
     )
   }
 
-  const selectedProvider = store.selectedProviderId 
-    ? store.getProviderById(store.selectedProviderId) 
-    : null
-
-  const selectedAccount = store.selectedAccountId 
-    ? store.getAccountById(store.selectedAccountId) 
-    : null
-
-  const providerAccounts = store.selectedProviderId 
-    ? store.getAccountsByProvider(store.selectedProviderId) 
-    : []
+  const selectedProvider = providerParam ? store.getProviderById(providerParam) : null
+  const selectedAccount = accountParam ? store.getAccountById(accountParam) : null
+  const providerAccounts = selectedProvider ? store.getAccountsByProvider(selectedProvider.id) : []
+  const viewMode: ViewMode = selectedAccount && selectedProvider ? 'account-detail' : selectedProvider ? 'accounts' : 'providers'
 
   if (viewMode === 'account-detail' && selectedAccount && selectedProvider) {
     return (
@@ -758,6 +776,7 @@ export function Providers() {
                 status={store.providerStatuses[provider.id]}
                 accountCount={store.accountCounts[provider.id]?.total || 0}
                 activeAccountCount={store.accountCounts[provider.id]?.active || 0}
+                coolingAccountCount={store.accounts.filter(account => account.providerId === provider.id && coolingIds.has(account.id)).length}
                 onToggle={handleToggleProvider}
                 onEdit={handleEditProvider}
                 onDelete={handleDeleteProvider}

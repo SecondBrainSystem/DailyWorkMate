@@ -21,6 +21,9 @@ export function resolveOllamaRouting(
   // Free pools have their own transport and never require an Ollama node/account.
   const freeModel = forcedModel || (settings?.routeOriginalModel ? requestedModel : '')
   if (freeModel && freeModelSource(freeModel)) return { model: freeModel, ollamaOnly: false }
+  // A forced provider model is routed like a client request: providers, mappings, load balancing.
+  // An absent scope (configs from before the scope existed) keeps the forced model on Ollama.
+  if (forcedModel && settings?.forceModelScope === 'any') return { model: forcedModel, ollamaOnly: false }
   const autoSelectUrl = Boolean(settings?.autoSelectUrl)
   const ollamaOnly = Boolean(forcedModel || settings?.routeOriginalModel)
 

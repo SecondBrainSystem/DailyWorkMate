@@ -22,8 +22,9 @@ import { LocalRecognitionService } from './localRecognition'
 import { DEFAULT_RECOGNITION_WORDS, parseRecognitionWords } from '../../shared/recognition'
 import { storeManager } from '../store/store'
 import { resolveModelConnection } from '../inference/modelConnection'
+import { configureBunRuntime } from '../inference/bunFetch'
 import { listWorkspaceFiles, readWorkspaceFile, resolveWorkspacePath } from './workspaces'
-import { readTodo, setTodoTask, editTodoTask, copyTodoToday } from './dailyTodo'
+import { readTodo, setTodoTask, editTodoTask, copyTodoToday, createDailyTodoFolder } from './dailyTodo'
 import { openLocalDirectory } from './folders'
 import type { CompanionAPI, CompanionSettings, CompanionMessage, AgentInput, CompanionGetOptions } from '../../shared/companion'
 import { agentEngine, boundedText, validateSettings, type AgentEngine } from '../../shared/companion'
@@ -53,6 +54,8 @@ export function registerCompanionHandlers(window: BrowserWindow) {
   // Helpers left by a crashed run are stopped before any new one starts (launches wait for this).
   void startReapingStaleProcesses(storage.home)
   const bundledExecutable = app.isPackaged ? path.join(process.resourcesPath, 'companion-runtime', 'opencode.exe') : runtimeExecutable(storage.home)
+  // The OpenCode runtime is a Bun executable: the OpenCode free lane sends its requests through it (bunFetch.ts).
+  configureBunRuntime(() => managedRuntimeExecutable(storage.home) || bundledExecutable)
   // Set once the terminal supervisor exists (it needs the Work tab services created below).
   let terminalTools: () => { url: string; token: string } | undefined = () => undefined
   let activateTerminalTurn: (grantId: string) => void = () => {}
@@ -116,9 +119,15 @@ export function registerCompanionHandlers(window: BrowserWindow) {
   activateTerminalTurn = brain.activateTurn
   const refreshAccess = async () => { await terminal.refreshAccess(); await claudeTerminal.refreshAccess() }
   resetCompanionData = async () => { await terminal.close(); await claudeTerminal.close(); await claudeAgent.stop(); const state = await manager.synchronize(); for (const session of state.sessions) await manager.command('close', { id: session.id }); await manager.command('preferences', { preferences: { ...state.preferences, restoreOnStartup: false, keepRunningOnExit: false } }); await manager.detach(); await storage.reset() }
-  window.webContents.on('render-process-gone', () => { void terminal.close(); void claudeTerminal.close() })
+  // The page that was following the work is gone: the Work tabs close, and so does a Claude Code chat turn, which
+  // nothing else stops (it kept running, and editing files, with nobody watching; the OpenCode one ends with its tabs).
+  const pageGone = () => {
+    void terminal.close(); void claudeTerminal.close()
+    void claudeAgent.stop().catch(error => console.error('[Companion] Stop Claude Code after the page went away:', error instanceof Error ? error.message : String(error)))
+  }
+  window.webContents.on('render-process-gone', pageGone)
   window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
-    if (shouldCloseWorkTerminalsForNavigation(isInPlace, isMainFrame)) { void terminal.close(); void claudeTerminal.close() }
+    if (shouldCloseWorkTerminalsForNavigation(isInPlace, isMainFrame)) pageGone()
   })
   const updates = new OpenCodeRuntimeUpdates({ home: storage.home, bundledExecutable, isBusy: () => agent.isBusy() || manager.openCodeBusy(), beforeActivate: () => agent.dispose() })
   configureOpenCodeFreeModelCache(path.join(storage.home, 'data', 'opencode-models.json'))
@@ -226,6 +235,20 @@ export function registerCompanionHandlers(window: BrowserWindow) {
     setTodoTask: async (id, relativePath, change) => setTodoTask(await storage.grant(id), relativePath, change),
     editTodoTask: async (id, relativePath, change) => editTodoTask(await storage.grant(id), relativePath, change),
     copyTodoToday: async (id, relativePath, mode) => copyTodoToday(await storage.grant(id), relativePath, new Date(), mode),
+    // "pick": the user chooses where; "app": next to the assistant's own data. Cancelling the picker returns null.
+    createDailyTodoFolder: async location => {
+      if (location !== 'pick' && location !== 'app') throw new Error('Invalid Daily Todo location')
+      let parent = storage.home
+      if (location === 'pick') {
+        const result = await withWindowInputFocus(window, () => dialog.showOpenDialog(window, { properties: ['openDirectory', 'createDirectory'] }))
+        if (result.canceled || !result.filePaths[0]) return null
+        parent = result.filePaths[0]
+      }
+      const folder = await createDailyTodoFolder(parent)
+      await storage.authorizeCreatedFolder(folder, true)
+      await refreshAccess(); await manager.synchronizeIfConnected()
+      return { path: folder, snapshot: await snapshot(false) }
+    },
     transcribe: async (audio: Uint8Array, mime: string) => speech.transcribe((await storage.get()).settings, audio, mime),
     synthesize: async (text: string, settings?: CompanionSettings) => speech.synthesize(settings ? validateSettings(settings) : (await storage.get()).settings, text),
     cancelSpeech: async () => speech.cancel(),

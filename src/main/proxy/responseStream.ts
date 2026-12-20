@@ -160,17 +160,23 @@ export function relayResponseStream(
   const streams = [source as Readable, ...transforms, observer]
   // Keep the client-facing stream writable when the internal pipeline fails.
   observer.pipe(output, { end: false })
+  // The client-facing stream is ended once everything has been handed to it, not when the pipeline reports: that
+  // can be while a slow client is still being waited for, and ending there dropped what was not written yet (the
+  // finish chunk and the end marker, so Claude Code and Codex saw a broken stream and sent the turn again).
+  // The request is reported first, so it is on record before the client sees the end of its response.
+  observer.once('end', () => {
+    complete()
+    if (!output.destroyed && !output.writableEnded) output.end()
+  })
   pipeline(streams, error => {
-    if (settled) return
-    if (error && !output.destroyed && !output.writableEnded) {
-      const detail = { type: 'api_error', message: error.message }
-      const frame = protocol === 'ollama' ? `${JSON.stringify({ error: error.message })}\n`
-        : protocol === 'claude' ? `event: error\ndata: ${JSON.stringify({ type: 'error', error: detail })}\n\n`
-          : `data: ${JSON.stringify({ error: detail })}\n\ndata: [DONE]\n\n`
-      output.write(frame)
-    }
-    complete(error || undefined)
-    output.end()
+    if (settled || !error) return
+    complete(error)
+    if (output.destroyed || output.writableEnded) return
+    const detail = { type: 'api_error', message: error.message }
+    const frame = protocol === 'ollama' ? `${JSON.stringify({ error: error.message })}\n`
+      : protocol === 'claude' ? `event: error\ndata: ${JSON.stringify({ type: 'error', error: detail })}\n\n`
+        : `data: ${JSON.stringify({ error: detail })}\n\ndata: [DONE]\n\n`
+    output.end(frame)
   })
   output.once('close', () => {
     if (!settled) complete(new Error('Client disconnected before the response completed'))

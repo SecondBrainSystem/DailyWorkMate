@@ -16,6 +16,7 @@ import {
 } from './types'
 import { normalizeToolCallingConfig } from '../../shared/toolCalling'
 import { networkExposureError, parseProxyListeners } from '../../shared/proxyListeners'
+import { FORCED_MODEL_SCOPES } from '../../shared/types'
 
 const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 
@@ -34,7 +35,10 @@ function validateFields(errors: string[], name: string, value: unknown, fields: 
 /** Imported backups and API callers may send any JSON; routing and chat code trust these shapes. */
 function validateNestedConfig(config: Partial<AppConfig>, errors: string[]): void {
   if (config.ollamaRouting !== undefined) {
-    validateFields(errors, 'ollamaRouting', config.ollamaRouting, { forceModel: 'boolean', routeOriginalModel: 'boolean', model: 'string', autoSelectUrl: 'boolean', providerId: 'string' })
+    if (validateFields(errors, 'ollamaRouting', config.ollamaRouting, { forceModel: 'boolean', routeOriginalModel: 'boolean', model: 'string', forceModelScope: 'string', autoSelectUrl: 'boolean', providerId: 'string' })) {
+      const scope = config.ollamaRouting.forceModelScope
+      if (typeof scope === 'string' && !FORCED_MODEL_SCOPES.includes(scope)) errors.push(`ollamaRouting.forceModelScope must be one of ${FORCED_MODEL_SCOPES.join(', ')}`)
+    }
   }
   if (config.sessionConfig !== undefined && validateFields(errors, 'sessionConfig', config.sessionConfig, {
     sessionTimeout: 'count', maxMessagesPerSession: 'count', deleteAfterTimeout: 'boolean', maxSessionsPerAccount: 'count',

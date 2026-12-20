@@ -1,4 +1,5 @@
 import { safeConsole } from '../../../shared/safeConsole.ts'
+import { utf8Decoder } from './utf8.ts'
 /**
  * DeepSeek Stream Response Handler
  * Converts DeepSeek SSE stream to OpenAI compatible format
@@ -197,9 +198,10 @@ export class DeepSeekStreamHandler {
     const isSearchSilentModel = this.isSearchSilentModel()
 
     let buffer = ''
+    const decode = utf8Decoder()
 
     stream.on('data', (chunk: Buffer) => {
-      buffer += chunk.toString()
+      buffer += decode(chunk)
       const lines = buffer.split('\n')
       buffer = lines.pop() || ''
 
@@ -465,9 +467,10 @@ export class DeepSeekStreamHandler {
 
     return new Promise((resolve, reject) => {
       let buffer = ''
+      const decode = utf8Decoder()
 
       stream.on('data', (chunk: Buffer) => {
-        buffer += chunk.toString()
+        buffer += decode(chunk)
         const lines = buffer.split('\n')
         buffer = lines.pop() || ''
 

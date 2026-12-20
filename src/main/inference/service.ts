@@ -79,6 +79,7 @@ export async function executeInternalInference(input: InternalInferenceRequest, 
   // Bodies can be up to 50MB; serialize them only when request logging keeps bodies.
   const keepBodies = Boolean(config.requestLogConfig?.enabled && config.requestLogConfig.includeBodies)
   const log = storeManager.addRequestLog({
+    requestId, attempts: dispatched.attempts,
     timestamp: startTime, status: result.success ? 'success' : 'error', statusCode: result.success ? 200 : result.status || 500,
     method: 'POST', url: '/v1/chat/completions', model: request.model, actualModel,
     providerId: selection?.provider.id || freeModelSource(request.model)?.id, providerName: selection?.provider.name || freeModelSource(request.model)?.name,

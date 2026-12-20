@@ -29,6 +29,17 @@ export function listenerUrl(endpoint: ListenerEndpoint): string {
   return `http://${listenerAddress(endpoint)}/v1`
 }
 
+/** The address a client on this machine connects to: a wildcard bind (0.0.0.0, ::) is reached via loopback. */
+export function clientEndpoint(endpoint: ListenerEndpoint): ListenerEndpoint {
+  const host = normalizeListenerHost(endpoint.host)
+  return host === '0.0.0.0' || host === '::' || host === '' ? { ...endpoint, host: '127.0.0.1' } : endpoint
+}
+
+/** OpenAI-compatible base URL (with /v1) a local client should use for this listener. */
+export function clientListenerUrl(endpoint: ListenerEndpoint): string {
+  return listenerUrl(clientEndpoint(endpoint))
+}
+
 export function validateListenerPort(value: string): string | undefined {
   if (!/^\d+$/.test(value) || !Number.isInteger(Number(value))) return 'proxy.portMustBeInteger'
   if (Number(value) < 1 || Number(value) > 65535) return 'proxy.portRangeError'

@@ -212,6 +212,9 @@ app.whenReady().then(async () => {
   const headerToggle = `document.querySelector('.companion-header-toggle')`
   const hostHeight = () => js(`document.querySelector('.unified-terminal-view:not(.is-inactive) .unified-terminal-host').getBoundingClientRect().height`)
   const fullHostHeight = await hostHeight()
+  // The title row with the gap below it: folding must hand all of it to the terminal.
+  const titleRowSpace = await js(`(() => { const el = document.querySelector('.companion-page > .page-header'); return el.getBoundingClientRect().height + parseFloat(getComputedStyle(el).marginBottom) })()`)
+  assert.ok(titleRowSpace > 20, 'the expanded title row takes space: ' + titleRowSpace)
   const expandedOverflow = await js(`(() => { const el = document.querySelector('.app-content'); return el.scrollHeight - el.clientHeight })()`)
   console.log('Expanded Terminal page overflow: ' + expandedOverflow + 'px')
   await click(headerToggle)
@@ -220,7 +223,7 @@ app.whenReady().then(async () => {
   assert.equal(await js(`document.querySelector('.companion-page > .page-header')?.getClientRects().length ?? 0`), 0, 'the page title row folds away')
   assert.equal(await js(`[...document.querySelectorAll('.companion-model-select, [data-companion-hints] > button, .companion-chat-header [data-terminal-options] > button')].every(el => el.getClientRects().length > 0)`), true, 'the model picker, tips and terminal options stay in the one control row')
   assert.equal(await js(`document.querySelector('.companion-tabs').getClientRects().length > 0 && document.querySelector('.companion-focus-toggle').getClientRects().length > 0`), true, 'view tabs and focus mode stay')
-  await sleep(400); assert.ok(await hostHeight() > fullHostHeight + 50, 'the terminal gains the folded space: ' + fullHostHeight + ' -> ' + await hostHeight())
+  await sleep(400); assert.ok(await hostHeight() >= fullHostHeight + titleRowSpace - 1, 'the terminal gains the folded space (' + titleRowSpace + ' px title row): ' + fullHostHeight + ' -> ' + await hostHeight())
   const overflow = await js(`(() => { const el = document.querySelector('.app-content'); return el.scrollHeight - el.clientHeight })()`)
   assert.ok(overflow <= 1, 'the compact layout fits the window without page scrolling (overflow ' + overflow + 'px)')
   await screenshot('compact-header-terminal')

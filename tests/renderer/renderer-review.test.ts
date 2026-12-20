@@ -69,7 +69,9 @@ test('companion page recovers from a failed history load and streams without who
   // Following output scrolls only the list, and only while the reader is at the bottom.
   assert.doesNotMatch(page, /scrollIntoView\(\{ block: 'end', behavior: 'smooth' \}\)/)
   assert.match(page, /if \(list && followOutput\.current\) list\.scrollTop = list\.scrollHeight/)
-  assert.match(page, /textFrame = requestAnimationFrame\(flushText\)/)
+  // Streamed text reaches the page a few times a second through one throttle (lib/streamText), never per chunk or frame.
+  assert.match(page, /const streamed = createTextThrottle\(content => \{/)
+  assert.match(page, /const update = \(content: string\) => \{ output = content; streamed\.push\(content\) \}/)
   assert.match(readFileSync('src/renderer/src/components/companion/CompanionMessageItem.tsx', 'utf8'), /export const CompanionMessageItem = memo\(/)
   assert.match(readFileSync('src/renderer/src/components/chat/MessageMarkdown.tsx', 'utf8'), /export const MessageMarkdown = memo\(/)
 })

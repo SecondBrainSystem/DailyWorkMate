@@ -1,6 +1,8 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { writeFileAtomicSync } from '../lib/atomicFile.ts'
+import { redactSecrets } from '../../shared/redaction.ts'
+import type { AccountRest } from '../../shared/types.ts'
 import type { FailureInfo, FailureKind } from './failureClass.ts'
 
 /** Soft failures (5xx, transport) quarantine an account after this many in a row. */
@@ -15,12 +17,15 @@ export const RATE_RESET_MS = 30 * 60_000
 /** Hard rests without their own duration. */
 const DEFAULT_HARD_REST_MS = 10 * 60_000
 const PERSIST_DEBOUNCE_MS = 1000
+/** Error text kept with a rest, so the UI can say why an account cools down. */
+const MESSAGE_LIMIT = 300
 
 interface HardRest {
   readonly until: number
   readonly kind: FailureKind
   /** When the rest was last set or confirmed by a failure; 0 for rests loaded from disk. */
   readonly setAt: number
+  readonly message?: string
 }
 interface SoftState {
   readonly count: number
@@ -28,8 +33,19 @@ interface SoftState {
   readonly rateStreak: number
   readonly lastRateAt: number
   readonly rateUntil: number
+  /** Kind and text of the latest soft failure. */
+  readonly lastKind?: FailureKind
+  readonly lastMessage?: string
 }
-interface PersistedRest { accountId: string; model?: string; until: number; kind: FailureKind }
+interface PersistedRest { accountId: string; model?: string; until: number; kind: FailureKind; message?: string }
+
+/** Redacted and shortened error text; undefined for an empty or non-string value. */
+function restMessage(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const text = String(redactSecrets(value)).replace(/\s+/g, ' ').trim()
+  if (!text) return undefined
+  return text.length > MESSAGE_LIMIT ? `${text.slice(0, MESSAGE_LIMIT)}…` : text
+}
 
 const EMPTY_SOFT: SoftState = { count: 0, lastFailAt: 0, rateStreak: 0, lastRateAt: 0, rateUntil: 0 }
 const SEPARATOR = '\u0000'
@@ -65,14 +81,16 @@ export class AccountHealth {
     if (this.persistPath) this.load(this.persistPath)
   }
 
-  markFailure(accountId: string, model: string | undefined, info: FailureInfo, quarantine = false): void {
+  /** `message` is the upstream's error text, kept (redacted, shortened) to explain the rest. */
+  markFailure(accountId: string, model: string | undefined, info: FailureInfo, quarantine = false, message?: string): void {
     const now = this.now()
+    const text = restMessage(message)
     if (info.hard) {
       const key = info.scope === 'model' && model ? modelKey(accountId, model) : accountId
       const until = info.resetAt !== undefined && info.resetAt > now ? info.resetAt : now + (info.restMs ?? DEFAULT_HARD_REST_MS)
       const current = this.hard.get(key)
       if (!current || current.until < until) {
-        this.hard = withEntry(this.hard, key, { until, kind: info.kind, setAt: now })
+        this.hard = withEntry(this.hard, key, { until, kind: info.kind, setAt: now, ...(text ? { message: text } : {}) })
         this.schedulePersist()
       } else {
         // The rest is confirmed now: a success that started before this failure must not lift it.
@@ -82,17 +100,42 @@ export class AccountHealth {
     }
     const current = this.currentSoft(accountId, now)
     const count = quarantine ? Math.max(SOFT_FAIL_THRESHOLD, current.count + 1) : current.count + 1
+    const last = { lastKind: info.kind, lastMessage: text ?? current.lastMessage }
     if (info.kind !== 'rate') {
-      this.soft = withEntry(this.soft, accountId, { ...current, count, lastFailAt: now })
+      this.soft = withEntry(this.soft, accountId, { ...current, ...last, count, lastFailAt: now })
       return
     }
     const rateStreak = now - current.lastRateAt > RATE_RESET_MS ? 1 : current.rateStreak + 1
     const backoff = Math.min(RATE_MAX_MS, RATE_BASE_MS * 2 ** (rateStreak - 1))
     const retryAfter = info.resetAt !== undefined ? info.resetAt - now : info.restMs ?? 0
     this.soft = withEntry(this.soft, accountId, {
-      ...current, count, lastFailAt: now, rateStreak, lastRateAt: now,
+      ...current, ...last, count, lastFailAt: now, rateStreak, lastRateAt: now,
       rateUntil: now + Math.max(backoff, retryAfter),
     })
+  }
+
+  /**
+   * Every running rest, for display: hard rests of accounts and of account + model, and one soft
+   * entry per account that is quarantined or backing off after a rate limit. Expired rests are left out.
+   */
+  snapshot(): AccountRest[] {
+    const now = this.now()
+    const hard: AccountRest[] = [...this.hard.entries()]
+      .filter(([, rest]) => rest.until > now)
+      .map(([key, rest]) => {
+        const [accountId, model] = key.split(SEPARATOR)
+        return { accountId, ...(model ? { model } : {}), kind: rest.kind, hard: true, until: rest.until, ...(rest.message ? { message: rest.message } : {}) }
+      })
+    const soft: AccountRest[] = [...this.soft.keys()].flatMap(accountId => {
+      const state = this.currentSoft(accountId, now)
+      const rateUntil = state.rateUntil > now ? state.rateUntil : 0
+      const quarantineUntil = state.count >= SOFT_FAIL_THRESHOLD ? state.lastFailAt + SOFT_RECOVERY_MS : 0
+      const until = Math.max(rateUntil, quarantineUntil)
+      if (until <= now) return []
+      const kind: FailureKind = rateUntil ? 'rate' : state.lastKind ?? 'server'
+      return [{ accountId, kind, hard: false, until, ...(state.lastMessage ? { message: state.lastMessage } : {}) }]
+    })
+    return [...hard, ...soft].sort((a, b) => a.until - b.until)
   }
 
   /**
@@ -225,7 +268,8 @@ export class AccountHealth {
       if (!valid) { expired = true; continue }
       if (entry.until! <= now) { expired = true; continue }
       const key = entry.model ? modelKey(entry.accountId!, entry.model) : entry.accountId!
-      loaded.push([key, { until: entry.until!, kind: entry.kind as FailureKind, setAt: 0 }])
+      const message = restMessage(entry.message)
+      loaded.push([key, { until: entry.until!, kind: entry.kind as FailureKind, setAt: 0, ...(message ? { message } : {}) }])
     }
     this.hard = new Map(loaded)
     if (expired) this.schedulePersist()
@@ -251,7 +295,7 @@ export class AccountHealth {
       .filter(([, rest]) => rest.until > now)
       .map(([key, rest]) => {
         const [accountId, model] = key.split(SEPARATOR)
-        return { accountId, ...(model ? { model } : {}), until: rest.until, kind: rest.kind }
+        return { accountId, ...(model ? { model } : {}), until: rest.until, kind: rest.kind, ...(rest.message ? { message: rest.message } : {}) }
       })
     try {
       mkdirSync(dirname(this.persistPath), { recursive: true })

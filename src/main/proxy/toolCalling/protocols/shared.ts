@@ -15,7 +15,9 @@ export function detectMarkers(buffer: string, markers: string[]): ToolProtocolDe
     return { matched: true, partial: false, markerStart: earliest }
   }
 
-  for (let index = 0; index < buffer.length; index += 1) {
+  // Only an end shorter than the longest marker can be the beginning of one.
+  const longest = Math.max(0, ...markers.map((marker) => marker.length))
+  for (let index = Math.max(0, buffer.length - longest + 1); index < buffer.length; index += 1) {
     const suffix = buffer.slice(index)
     if (markers.some((marker) => marker.startsWith(suffix))) {
       return { matched: false, partial: true, markerStart: index }

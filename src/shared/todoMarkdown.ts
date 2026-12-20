@@ -12,7 +12,7 @@ export interface MarkdownTask {
   line: number; offset: number; text: string; done: boolean; status: TodoTaskStatus
   start: number; end: number; title: string
 }
-export type TodoTaskEdit = { action: 'add'; text: string }
+export type TodoTaskEdit = { action: 'add'; text: string; headingLine?: number }
   | { action: 'edit'; line: number; text: string }
   | { action: 'delete'; line: number }
 export const TODO_TASK_TEXT_LIMIT = 2000
@@ -26,6 +26,15 @@ function maskMetadata(content: string): string {
 function nodeText(node: Nodes): string {
   if ('value' in node) return node.value
   return 'children' in node ? node.children.map(nodeText).join('') : ''
+}
+
+export interface MarkdownHeading { line: number; end: number; text: string }
+
+/** Document headings only: quoted/list-nested headings and code examples are not task sections. */
+export function markdownHeadings(content: string): MarkdownHeading[] {
+  const tree = parser.parse(maskMetadata(content)) as Root
+  return tree.children.flatMap(node => node.type === 'heading' && node.position?.end.offset !== undefined
+    ? [{ line: node.position.start.line - 1, end: node.position.end.offset, text: nodeText(node) }] : [])
 }
 
 /** Use the same GFM parser as the view: examples in code/HTML are never editable tasks. */
@@ -84,10 +93,19 @@ export function editMarkdownTask(content: string, edit: TodoTaskEdit): string {
     throw new Error('请输入不超过 2000 字符的单行待办内容。 / Enter a task on one line, up to 2000 characters.')
   }
   if (edit.action === 'add') {
+    if (edit.headingLine !== undefined && (!Number.isSafeInteger(edit.headingLine) || edit.headingLine < 0)) {
+      throw new Error('Invalid todo heading line')
+    }
+    const heading = edit.headingLine === undefined ? undefined : markdownHeadings(content).find(item => item.line === edit.headingLine)
+    if (edit.headingLine !== undefined && !heading) {
+      throw new Error('标题已变化，请刷新后重试。 / This heading changed; refresh and try again.')
+    }
+    const offset = heading?.end ?? content.length
+    const before = content.slice(0, offset), after = content.slice(offset)
     const newline = content.match(/\r?\n/)?.[0] || '\n'
-    const separator = !content || content === '\uFEFF' ? '' : content.endsWith(newline + newline) ? '' : content.endsWith(newline) ? newline : newline + newline
-    const next = content + separator + '- [ ] ' + edit.text.trim() + newline
-    if (!markdownTasks(next).some(task => task.start === content.length + separator.length)) {
+    const separator = !before || before === '\uFEFF' ? '' : before.endsWith(newline + newline) ? '' : before.endsWith(newline) ? newline : newline + newline
+    const next = before + separator + '- [ ] ' + edit.text.trim() + newline + after
+    if (!markdownTasks(next).some(task => task.start === offset + separator.length)) {
       throw new Error('请先在原文中闭合代码块、HTML 或元数据，再添加待办。 / Close open code, HTML or metadata blocks before adding a task.')
     }
     return next
@@ -134,6 +152,11 @@ export function unfinishedTodoMarkdown(content: string): string {
 }
 
 export const todoFilePattern = /\.(?:md|markdown|txt)$/i
+/** Words that mark a Daily Todo folder, file or chat request (daily, todo, daily notes, 待办, 每日计划 ...). */
+export const DAILY_TODO_PATTERN = /(?:^|[^a-z0-9])(?:daily(?:[\s_-]*(?:to[\s_-]*dos?(?:[\s_-]*lists?)?|notes?|plans?|tasks?))?|to[\s_-]*dos?(?:[\s_-]*lists?)?)(?=$|[^a-z0-9])|待办|每日计划|今日计划/i
+export const isDailyTodoName = (text: string) => DAILY_TODO_PATTERN.test(text)
+/** The folder the assistant creates when the user has none; its name matches DAILY_TODO_PATTERN. */
+export const DAILY_TODO_FOLDER = 'DailyTodo'
 const datePattern = /(?<!\d)(20\d{2})[-_]?([01]\d)[-_]?([0-3]\d)(?!\d)/
 export const todoDate = (name: string) => name.match(datePattern)?.slice(1).join('-') || ''
 export function localTodoDay(date = new Date()): string {

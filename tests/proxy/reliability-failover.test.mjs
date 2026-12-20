@@ -30,7 +30,7 @@ before(async () => {
         electron: `export const app = {isPackaged:false,getVersion:()=> 'QA'}; export const net = {}; export const shell = {}; export const BrowserWindow = { getAllWindows:()=>[] };`,
         management: 'export default []',
         store: `import { DEFAULT_CONFIG } from './src/main/store/types.ts';
-          export const state = { config:{...DEFAULT_CONFIG}, providers:[], accounts:[], logs:[] };
+          export const state = { config:{...DEFAULT_CONFIG}, providers:[], accounts:[], logs:[], requestLogs:[] };
           export const storeManager = {
             getConfig:()=>state.config,getSessionConfig:()=>DEFAULT_CONFIG.sessionConfig,
             getProviders:()=>state.providers,getEffectiveModels:id=>(state.providers.find(p=>p.id===id)?.supportedModels||[]).map(id=>({displayName:id,actualModelId:id})),
@@ -38,7 +38,7 @@ before(async () => {
             getAccountById:id=>state.accounts.find(a=>a.id===id),
             recordApiKeyUsage:()=>{},recordRequestInStats:()=>{},recordTokenUsage:()=>{},recordAccountUsage:()=>{},updateProvider:()=>null,
             addLog:(...args)=>{state.logs=[...state.logs,args]},
-            addRequestLog:log=>({...log,id:'1'}),updateRequestLog:()=>{},
+            addRequestLog:log=>{state.requestLogs=[...state.requestLogs,log];return {...log,id:'1'}},updateRequestLog:()=>{},
           };`,
       }[args.path] }))
     } }],
@@ -102,6 +102,32 @@ let conversation = 0
 const chat = (model = 'model', stream = false) => fetch(endpoint, {
   method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${KEY}` },
   body: JSON.stringify({ model, stream, messages: [{ role: 'user', content: `hello ${++conversation}` }] }),
+})
+
+test('the request log keeps the request ID and every attempt; app log entries share the ID; the cooldown is visible', async () => {
+  api.state.requestLogs = []
+  api.state.logs = []
+  behaviour.A = () => ({ status: 429, body: { error: { message: 'You have reached your usage limit for this plan. 额度已用完' } } })
+  assert.equal((await chat()).status, 200)
+  const [log] = api.state.requestLogs
+  assert.match(log.requestId, /^chatcmpl-/)
+  assert.deepEqual(log.attempts.map(({ accountId, providerName, success, status, failureKind, model }) => ({ accountId, providerName, success, status, failureKind, model })), [
+    { accountId: 'A', providerName: 'Provider A', success: false, status: 429, failureKind: 'quota', model: 'model' },
+    { accountId: 'B', providerName: 'Provider B', success: true, status: 200, failureKind: undefined, model: 'model' },
+  ])
+  assert.match(log.attempts[0].error, /usage limit/)
+  assert.ok(log.attempts.every(attempt => Number.isInteger(attempt.durationMs) && attempt.durationMs >= 0))
+  const failover = api.state.logs.find(([, message]) => message === 'Account failed; trying another account for the same model')
+  assert.equal(failover?.[2].requestId, log.requestId, 'the app log entry of the failover carries the same request ID')
+  // accounts:health reads this snapshot: A rests hard with the reason and the upstream's text.
+  const rest = api.loadBalancer.healthSnapshot().find(entry => entry.accountId === 'A')
+  assert.equal(rest?.hard, true)
+  assert.equal(rest?.kind, 'quota')
+  assert.ok(rest.until > Date.now())
+  assert.match(rest.message, /usage limit/)
+  assert.equal(api.loadBalancer.healthSnapshot().some(entry => entry.accountId === 'B'), false)
+  api.loadBalancer.clearAccountCooldowns('A')
+  assert.equal(api.loadBalancer.healthSnapshot().some(entry => entry.accountId === 'A'), false)
 })
 
 test('a 429 quota on account A moves this request to B, and the next request skips A', async () => {

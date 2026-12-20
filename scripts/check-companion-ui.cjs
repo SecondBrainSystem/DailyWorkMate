@@ -91,6 +91,51 @@ const ready = `!!document.querySelector('[data-companion-ready="true"]')`
 // Folder access: the workspace chip's manage button in Chat, the header button in Work and Terminal.
 const openFolders = `(document.querySelector('.companion-chat-context [data-workspace-manage]') || document.querySelector('[aria-label="Folder access"]'))`
 const idle = `${ready} && document.querySelector('.companion-messages').getAttribute('aria-busy') === 'false'`
+/** A running chat reply keeps going in Work, Terminal and on other pages; a waiting one is answered from Work. */
+async function checkBackgroundReply() {
+  const tab = name => `[...document.querySelectorAll('[role="tab"]')].find(el => el.textContent.trim() === ${JSON.stringify(name)})`
+  const chatTabMark = state => `!!(${tab('Chat')})?.querySelector('.terminal-${state}')`
+  const sidebarMark = `document.querySelector('a[href="#/"] [data-assistant-activity]')?.dataset.assistantActivity`
+  const stops = `${apiCalls}.filter(call => call.operation === 'stopAgent').length`
+  await click(`document.querySelector('[aria-label="New chat"]')`)
+  await waitFor(`document.querySelectorAll('.companion-message').length === 0 && ${ready}`, 'background reply conversation')
+  await select(modelSelector, 'qa-model')
+  await select('select[aria-label="Chat workspace"]', 'none')
+  const stopsBefore = await js(stops)
+  await fill('.companion-composer textarea', 'WAIT_QA')
+  await click(button('Send'))
+  await waitFor(`document.querySelector('.companion-messages').getAttribute('aria-busy') === 'true' && ${agentCalls}.at(-1).input.prompt === 'WAIT_QA'`, 'reply running')
+  await click(tab('Work'))
+  await waitFor(chatTabMark('activity'), 'Chat tab shows the running reply')
+  await click(tab('Chat'))
+  await waitFor(`document.querySelector('.companion-messages').getAttribute('aria-busy') === 'true'`, 'reply still running after Work')
+  await click(`document.querySelector('a[href="#/monitor"]')`)
+  await waitFor(`${sidebarMark} === 'working'`, 'sidebar shows the running reply on another page')
+  await sleep(500)
+  assert.equal(await js(stops), stopsBefore, 'Leaving the chat does not stop the reply')
+  await click(`document.querySelector('a[href="#/"]')`)
+  await waitFor(`document.querySelector('.companion-messages')?.getAttribute('aria-busy') === 'true'`, 'reply still running on return')
+  await click(button('Stop'))
+  await waitFor(idle, 'Stop ends the background reply')
+  assert.equal(await js(chatTabMark('done')), false, 'A reply stopped in the chat leaves no unseen mark')
+  // A workspace task that needs a permission: the request is answered from Work, and the result waits on the Chat tab.
+  await select('select[aria-label="Chat workspace"]', 'folder:qa-folder')
+  await fill('.companion-composer textarea', 'BACKGROUND_PERMISSION_QA')
+  await click(button('Send'))
+  await waitFor(`!!${button('Allow once')}`, 'permission request in the chat')
+  await click(tab('Work'))
+  await waitFor(`!!document.querySelector('.companion-background-approvals') && ${chatTabMark('waiting')}`, 'waiting request shown above Work')
+  await screenshot('companion-background-approval.png')
+  await click(`[...document.querySelectorAll('.companion-background-approvals button')].find(el => el.textContent.trim() === 'Allow once')`)
+  await waitFor(`!document.querySelector('.companion-background-approvals') && ${chatTabMark('done')}`, 'approved reply finishes in the background')
+  await click(tab('Chat'))
+  await waitFor(`${idle} && document.querySelectorAll('.companion-message')[document.querySelectorAll('.companion-message').length - 1].textContent.includes('AGENT_QA_COMPLETE')`, 'background result shown in the chat')
+  assert.equal(await js(chatTabMark('done')), false, 'Showing the chat clears its mark')
+  // The following steps continue from the free model without a workspace, as checkToolRecovery left them.
+  await select('select[aria-label="Chat workspace"]', 'none')
+  await select(modelSelector, 'opencode-free/qa-free')
+  fs.writeFileSync(path.join(output, 'companion-background-reply-results.json'), JSON.stringify({ passed: true, checks: ['tabs stay usable while a reply runs', 'Work and other pages do not stop the reply', 'Chat tab and sidebar marks', 'Stop still ends it', 'permission answered from Work', 'unseen result cleared when the chat is shown'] }, null, 2))
+}
 async function checkToolRecovery() {
   const recoverySelector = 'select[aria-label="Retry tool model"]'
   const retryButton = `document.querySelector('button[aria-label="Retry with selected model"]')`
@@ -227,16 +272,18 @@ async function checkToolRecovery() {
   await click(retryButton)
   await waitFor(`document.querySelector('.companion-messages').getAttribute('aria-busy') === 'true'`, 'retry waits for its fresh snapshot')
   await click(`document.querySelector('a[href="#/monitor"]')`)
-  await sleep(1000)
-  assert.equal(await js(`${agentCalls}.length`), beforeLeaving, 'Leaving during preflight cannot start a background agent')
+  // A retry already sent keeps running on another page; the sidebar marks its unseen result.
+  await waitFor(`${agentCalls}.length === ${beforeLeaving + 1}`, 'retry started before leaving continues in the background')
+  await waitFor(`document.querySelector('a[href="#/"] [data-assistant-activity]')?.dataset.assistantActivity === 'done'`, 'sidebar marks the background retry as finished')
   await click(`document.querySelector('a[href="#/"]')`)
-  await waitFor(idle, 'chat unlocked after hidden preflight is cancelled')
+  await waitFor(`${idle} && document.querySelectorAll('.companion-message')[document.querySelectorAll('.companion-message').length - 1].textContent.includes('RECOVERY_QA_COMPLETE')`, 'background retry result shown on return')
+  assert.equal(await js(`!!document.querySelector('a[href="#/"] [data-assistant-activity]')`), false, 'Returning clears the sidebar mark')
   assert.equal(await js(offer), false, 'Returning does not revive the consumed recovery')
   await sendCase('RECOVERY_CHANGED_SCOPE')
   await select('select[aria-label="Chat workspace"]', 'none')
   assert.equal(await js(offer), false, 'Changing scope clears the candidate')
   await select(modelSelector, 'opencode-free/qa-free')
-  fs.writeFileSync(path.join(output, 'companion-tool-recovery-results.json'), JSON.stringify({ passed: true, checks: ['explicit selection only', 'original attachment and previous history', 'new session same scope', 'no duplicate question', 'original refusal preserved', 'actual model and retry source survive reload', 'cumulative tools and permissions block retry', 'errors and cancellation block retry', 'no workspace blocks retry', 'one retry only', 'fresh grants and persona checked before sending', 'preflight errors visible without empty replies', 'second authorization check catches concurrent persona changes', 'scope and page changes invalidate candidate', 'strict read-only free warning', 'unsent draft preserved'] }, null, 2))
+  fs.writeFileSync(path.join(output, 'companion-tool-recovery-results.json'), JSON.stringify({ passed: true, checks: ['explicit selection only', 'original attachment and previous history', 'new session same scope', 'no duplicate question', 'original refusal preserved', 'actual model and retry source survive reload', 'cumulative tools and permissions block retry', 'errors and cancellation block retry', 'no workspace blocks retry', 'one retry only', 'fresh grants and persona checked before sending', 'preflight errors visible without empty replies', 'second authorization check catches concurrent persona changes', 'scope and page changes invalidate candidate', 'a retry sent before leaving finishes in the background', 'strict read-only free warning', 'unsent draft preserved'] }, null, 2))
 }
 app.whenReady().then(async () => {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -244,7 +291,7 @@ app.whenReady().then(async () => {
   window.webContents.on('console-message', (_event, level, message) => { if (level === 3) errors.push(message) })
   await window.loadFile(path.join(root, 'out/renderer/index.html'))
   await waitFor(ready, 'companion default home')
-  await waitFor(`document.querySelector(${JSON.stringify(modelSelector)}).querySelectorAll('optgroup option').length===4`, 'proxy and native free catalogs load while the proxy is stopped')
+  await waitFor(`document.querySelector(${JSON.stringify(modelSelector)}).querySelectorAll('optgroup:not([label="Recent"]) option').length===4`, 'proxy and native free catalogs load while the proxy is stopped')
   assert.equal(await js(`${apiCalls}.some(call => call.operation === 'proxy:start')`), false)
   await select(modelSelector, 'qa-model-alt')
   await sleep(500)
@@ -276,7 +323,7 @@ app.whenReady().then(async () => {
     assert.equal(discoveryRequests,0)
     assert.equal(requests.length,0)
     assert.deepEqual(errors,[])
-    fs.writeFileSync(path.join(output,'companion-models-results.json'),JSON.stringify({models:await js(`Array.from(document.querySelector(${JSON.stringify(modelSelector)}).querySelectorAll('optgroup option'),option=>option.value)`),selected:await js(`document.querySelector(${JSON.stringify(modelSelector)}).value`),proxyStarts:await js(`${apiCalls}.filter(call=>call.operation==='proxy:start').length`),verificationRequests,discoveryRequests,errors,themes:['light','dark'],widths:[1280,540]},null,2))
+    fs.writeFileSync(path.join(output,'companion-models-results.json'),JSON.stringify({models:await js(`Array.from(document.querySelector(${JSON.stringify(modelSelector)}).querySelectorAll('optgroup:not([label="Recent"]) option'),option=>option.value)`),selected:await js(`document.querySelector(${JSON.stringify(modelSelector)}).value`),proxyStarts:await js(`${apiCalls}.filter(call=>call.operation==='proxy:start').length`),verificationRequests,discoveryRequests,errors,themes:['light','dark'],widths:[1280,540]},null,2))
     console.log('PASS: stopped-proxy model catalog, keyboard model selection, zero automatic checks; light/dark at 1280 and 540 px')
     return
   }
@@ -290,14 +337,14 @@ app.whenReady().then(async () => {
   await click(`document.querySelector('[data-companion-hints] > button')`)
   assert.equal(await js(`document.querySelector('[data-companion-hints] > button').getAttribute('aria-expanded') === 'true' && !document.querySelector('[data-companion-hints] [role=dialog]').hidden`), true)
   assert.equal(await js(`document.querySelector(${JSON.stringify(modelSelector)}).value`), 'qa-model-alt')
-  assert.equal(await js(`document.querySelector(${JSON.stringify(modelSelector)}).querySelectorAll('optgroup option').length`), 3)
+  assert.equal(await js(`document.querySelector(${JSON.stringify(modelSelector)}).querySelectorAll('optgroup:not([label="Recent"]) option').length`), 3)
   assert.equal(await js(`document.querySelector(${JSON.stringify(modelSelector)}).disabled`), false, 'A failed free catalogue must not disable working proxy models')
   await js(`localStorage.setItem('companion-qa-free-error', 'stale')`)
   await click(`document.querySelector('button[aria-label="Refresh free models"]')`)
-  await waitFor(`document.querySelector(${JSON.stringify(modelSelector)}).querySelectorAll('optgroup option').length === 4 && !document.querySelector('button[aria-label="Refresh free models"]').disabled`, 'stale cached free choices remain visible alongside the error')
+  await waitFor(`document.querySelector(${JSON.stringify(modelSelector)}).querySelectorAll('optgroup:not([label="Recent"]) option').length === 4 && !document.querySelector('button[aria-label="Refresh free models"]').disabled`, 'stale cached free choices remain visible alongside the error')
   await js(`localStorage.removeItem('companion-qa-free-error')`)
   await click(`document.querySelector('button[aria-label="Refresh free models"]')`)
-  await waitFor(`!document.querySelector('[data-free-models-status]') && document.querySelector(${JSON.stringify(modelSelector)}).querySelectorAll('optgroup option').length === 4`, 'targeted free catalogue retry restores the choices and clears the warning')
+  await waitFor(`!document.querySelector('[data-free-models-status]') && document.querySelector(${JSON.stringify(modelSelector)}).querySelectorAll('optgroup:not([label="Recent"]) option').length === 4`, 'targeted free catalogue retry restores the choices and clears the warning')
   assert.ok(await js(`!!document.querySelector('.companion-character')`))
   assert.ok(await js(`!!document.querySelector('a[href="#/monitor"]')`))
   await screenshot('companion-home.png')
@@ -397,7 +444,7 @@ app.whenReady().then(async () => {
   // Every provider and Ollama node unavailable: the free OpenCode models stay selectable in Chat, Work and Terminal.
   await js(`localStorage.setItem('companion-qa-no-proxy-models', '1')`)
   await click(`document.querySelector('button[aria-label="Refresh models"]')`)
-  const freeOnly = `(() => { const values = [...document.querySelector(${JSON.stringify(modelSelector)}).querySelectorAll('optgroup option')].map(option => option.value); return values.length > 0 && values.every(value => value.startsWith('opencode-free/')) })()`
+  const freeOnly = `(() => { const values = [...document.querySelector(${JSON.stringify(modelSelector)}).querySelectorAll('optgroup:not([label="Recent"]) option')].map(option => option.value); return values.length > 0 && values.every(value => value.startsWith('opencode-free/')) })()`
   await waitFor(freeOnly, 'with no proxy models the free models are still offered')
   for (const view of ['Work', 'Terminal', 'Chat']) {
     await click(button(view)); await sleep(300)
@@ -410,7 +457,7 @@ app.whenReady().then(async () => {
   }
   await js(`localStorage.removeItem('companion-qa-no-proxy-models')`)
   await click(`document.querySelector('button[aria-label="Refresh models"]')`)
-  await waitFor(`[...document.querySelector(${JSON.stringify(modelSelector)}).querySelectorAll('optgroup option')].some(option => option.value === 'qa-model')`, 'proxy models return')
+  await waitFor(`[...document.querySelector(${JSON.stringify(modelSelector)}).querySelectorAll('optgroup:not([label="Recent"]) option')].some(option => option.value === 'qa-model')`, 'proxy models return')
   await select('select[aria-label="Chat workspace"]', 'folder:qa-folder')
   await waitFor(`document.querySelector('[data-free-model-limit]')?.textContent.includes('strictly read-only')`, 'free model warning covers read-only chat workspaces')
   assert.equal(await js(`JSON.parse(localStorage.getItem('companion-qa')).workspaces.find(folder => folder.id === 'qa-folder').writable`), false, 'A free model selection never elevates folder access')
@@ -425,6 +472,7 @@ app.whenReady().then(async () => {
   assert.ok(!freeInput.sessionId)
   assert.equal(verificationRequests, checksBeforeFree, 'Native free models do not use proxy route verification')
   await checkToolRecovery()
+  await checkBackgroundReply()
   await click(`document.querySelector('[aria-label="New chat"]')`)
   await waitFor(`document.querySelectorAll('.companion-message').length === 0 && ${ready}`, 'new native free conversation')
   assert.equal(await js(`document.querySelector(${JSON.stringify(modelSelector)}).value`), 'opencode-free/qa-free', 'New chat retains the native free model')

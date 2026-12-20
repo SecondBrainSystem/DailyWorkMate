@@ -1,4 +1,6 @@
 import { safeConsole } from '../../../shared/safeConsole.ts'
+import { utf8Decoder } from './utf8.ts'
+import { stripCitations, stripCitationsWithBuffer } from './mimoText.ts'
 /**
  * Mimo Adapter
  * Implements Mimo (Xiaomi AI Studio) API protocol
@@ -165,48 +167,6 @@ export function hasToolCallMarker(text: string): boolean {
 }
 
 const CITATION_PATTERN = '(?:从)?\\(citation:\\d+\\)(?:中[：:])?'
-const CITATION_PATTERN_LOOSE = 'citation:\\d+'
-const CITATION_START = '(citation'
-
-function stripCitations(text: string): string {
-  return text
-    .replace(/从\(citation:\d+\)中[：:]\s*/g, '')
-    .replace(/-?\s*citation:\d+[：:]\s*/g, '')
-    .replace(/[（\(]\s*citation:\d+(?:,\s*citation:\d+)*\s*[）\)]/g, '')
-    .replace(/citation:\d+(?:,\s*citation:\d+)*/g, '')
-    .replace(/\(citation:\d+\)/g, '')
-    .replace(/\[\d+\]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
-function stripCitationsWithBuffer(text: string, buffer: { value: string }): string {
-  const combined = buffer.value + text
-  
-  let cleaned = combined
-    .replace(/从\(citation:\d+\)中[：:]\s*/g, '')
-    .replace(/-?\s*citation:\d+[：:]\s*/g, '')
-    .replace(/[（\(]\s*citation:\d+(?:,\s*citation:\d+)*\s*[）\)]/g, '')
-    .replace(/citation:\d+(?:,\s*citation:\d+)*/g, '')
-    .replace(/\(citation:\d+\)/g, '')
-    .replace(/\[\d+\]/g, '')
-  
-  const lastCitationStart = cleaned.lastIndexOf(CITATION_START)
-  if (lastCitationStart !== -1) {
-    const afterCitation = cleaned.slice(lastCitationStart)
-    if (!afterCitation.includes(')')) {
-      buffer.value = afterCitation
-      cleaned = cleaned.slice(0, lastCitationStart)
-    } else {
-      buffer.value = ''
-    }
-  } else {
-    buffer.value = ''
-  }
-  
-  return cleaned.replace(/\s+/g, ' ').trim()
-}
-
 function stripThinkTags(text: string): string {
   text = text.replace(/\u0000/g, '')
   // Remove opening think tag (including partial ones at the beginning)
@@ -637,9 +597,10 @@ export class MimoStreamHandler {
     let thinkEndTagFound = false
     const thinkEndTag1 = '</think>'
     const thinkEndTag2 = '</thinkgt;'
+    const decode = utf8Decoder()
 
     for await (const chunk of stream) {
-      buffer += chunk.toString()
+      buffer += decode(chunk as Buffer | string)
       const lines = buffer.split('\n')
       buffer = lines.pop() || ''
 
@@ -760,9 +721,10 @@ export class MimoStreamHandler {
   async handleNonStream(stream: NodeJS.ReadableStream): Promise<string> {
     let buffer = ''
     let currentEvent = ''
+    const decode = utf8Decoder()
 
     for await (const chunk of stream) {
-      buffer += chunk.toString()
+      buffer += decode(chunk as Buffer | string)
       const lines = buffer.split('\n')
       buffer = lines.pop() || ''
 

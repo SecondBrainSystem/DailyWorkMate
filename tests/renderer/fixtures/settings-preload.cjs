@@ -1,5 +1,7 @@
-const { contextBridge } = require('electron')
+const { contextBridge, webFrame } = require('electron')
 localStorage.setItem('i18nextLng', 'en-US')
+// A hidden window has no focus, so the real clipboard refuses writes; record them in the page instead.
+void webFrame.executeJavaScript("Object.defineProperty(navigator.clipboard,'writeText',{configurable:true,value:async text=>{window.__qaClipboard=String(text)}})")
 let fail = false, running = true
 const calls = [], listeners = new Set()
 const defaults = {
@@ -28,6 +30,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   proxy:{
     getStatus:async () => ({isRunning:running,port:11434,host:'127.0.0.1'}),
+    getModels:async () => [{id:'qa-model'}],
     onStatusChanged:() => () => {},
     stop:async () => {calls.push('stop');running=false;return true},
   },

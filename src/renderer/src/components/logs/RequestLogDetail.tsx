@@ -9,12 +9,17 @@ import {
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { Copy, Check, Clock, Zap, Server, User, FileJson, AlertCircle, Globe, Brain, Coins } from 'lucide-react'
+import { Copy, Check, Clock, Zap, Server, User, FileJson, AlertCircle, Globe, Brain, Coins, ListOrdered, ScrollText } from 'lucide-react'
 import { toast } from '@/hooks/use-toast'
 import { cn } from '@/lib/utils'
+import { JumpLink } from '@/components/ui/jump-link'
+import { useGuardedNavigate } from '@/components/layout/navigationGuard'
+import type { RequestAttempt } from '@shared/types'
 
 interface RequestLogEntry {
   id: string
+  requestId?: string
+  attempts?: RequestAttempt[]
   timestamp: number
   status: 'success' | 'error'
   statusCode: number
@@ -126,6 +131,20 @@ interface InfoItemProps {
   icon?: React.ReactNode
 }
 
+/** Where a provider or account of a request is managed. */
+function accountLink(providerId?: string, accountId?: string): string | undefined {
+  if (!providerId) return undefined
+  // Ollama nodes are managed on their own page.
+  if (providerId.startsWith('ollama-')) return '/connections/ollama'
+  return `/connections/providers?${new URLSearchParams({ provider: providerId, ...(accountId ? { account: accountId } : {}) }).toString()}`
+}
+
+/** A provider or account name that opens its page; plain text when there is nothing to open. */
+function EntityLink({ label, to, onOpen }: { label: string; to?: string; onOpen: (to: string) => void }) {
+  if (!to) return <>{label}</>
+  return <button type="button" className="text-left font-medium text-primary underline-offset-2 hover:underline" onClick={() => onOpen(to)}>{label}</button>
+}
+
 function InfoItem({ label, value, icon }: InfoItemProps) {
   return (
     <div className="flex min-w-0 flex-col gap-1 rounded-lg border border-border/70 px-3 py-2.5">
@@ -155,7 +174,13 @@ function usageRows(usage: TokenUsageBreakdown): Array<{ key: keyof TokenUsageBre
 
 export function RequestLogDetail({ log, onClose }: RequestLogDetailProps) {
   const { t, i18n } = useTranslation()
-  const [activeTab, setActiveTab] = useState('info')
+  // A failed request opens on its error: that is what the user came for.
+  const [activeTab, setActiveTab] = useState(log.status === 'error' ? 'error' : 'info')
+  const navigate = useGuardedNavigate()
+  const open = (to: string) => { onClose(); navigate(to) }
+  const attempts = log.attempts || []
+  // Free pools have no provider page; only configured providers link.
+  const linkable = (providerId?: string) => providerId && providerId !== 'opencode-free' && providerId !== 'kilo-free' ? providerId : undefined
 
   const formatTime = (timestamp: number) => {
     return new Date(timestamp).toLocaleString(i18n.language, {
@@ -185,7 +210,7 @@ export function RequestLogDetail({ log, onClose }: RequestLogDetailProps) {
     if (!jsonString) return (
       <div className="flex flex-col items-center justify-center py-12 text-muted-foreground">
         <FileJson className="h-12 w-12 mb-3 opacity-30" />
-        <p className="text-sm">{t('logs.noRequestData')}</p><p className="mt-2 text-xs">{t('logs.bodyRecordingHint')}</p>
+        <p className="text-sm">{t('logs.noRequestData')}</p><p className="mt-2 text-xs">{t('logs.bodyRecordingHint')} <JumpLink to="/settings?tab=data">{t('logs.openBodyRecording')}</JumpLink></p>
       </div>
     )
 
@@ -235,7 +260,7 @@ export function RequestLogDetail({ log, onClose }: RequestLogDetailProps) {
         {/* Tabs */}
         <Tabs value={activeTab} onValueChange={setActiveTab} className="flex-1 flex flex-col min-h-0 overflow-hidden">
           <div className="px-6 pt-4 shrink-0 overflow-hidden">
-            <TabsList className="grid w-full grid-cols-5">
+            <TabsList className="grid w-full grid-cols-6">
               <TabsTrigger value="info" className="gap-1.5 text-xs" aria-label={t('logs.tabInfo')}>
                 <FileJson className="h-3.5 w-3.5 shrink-0" />
                 <span className="hidden truncate sm:inline">{t('logs.tabInfo')}</span>
@@ -255,6 +280,10 @@ export function RequestLogDetail({ log, onClose }: RequestLogDetailProps) {
               <TabsTrigger value="error" className="gap-1.5 text-xs" aria-label={t('logs.tabError')}>
                 <AlertCircle className="h-3.5 w-3.5 shrink-0" />
                 <span className="hidden truncate sm:inline">{t('logs.tabError')}</span>
+              </TabsTrigger>
+              <TabsTrigger value="attempts" className="gap-1.5 text-xs" aria-label={t('logs.attempts.title')}>
+                <ListOrdered className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden truncate sm:inline">{t('logs.attempts.title')}{attempts.length ? ` (${attempts.length})` : ''}</span>
               </TabsTrigger>
             </TabsList>
           </div>
@@ -282,13 +311,13 @@ export function RequestLogDetail({ log, onClose }: RequestLogDetailProps) {
                   label={t('logs.url')} 
                   value={<span className="font-mono text-xs break-all">{log.url}</span>}
                 />
-                <InfoItem 
-                  label={t('logs.provider')} 
-                  value={log.providerName || log.providerId || '-'}
+                <InfoItem
+                  label={t('logs.provider')}
+                  value={<EntityLink label={log.providerName || log.providerId || '-'} to={accountLink(linkable(log.providerId))} onOpen={open} />}
                 />
-                <InfoItem 
-                  label={t('logs.account')} 
-                  value={log.accountName || log.accountId || '-'}
+                <InfoItem
+                  label={t('logs.account')}
+                  value={<EntityLink label={log.accountName || log.accountId || '-'} to={log.accountId ? accountLink(linkable(log.providerId), log.accountId) : undefined} onOpen={open} />}
                 />
                 <InfoItem 
                   label={t('logs.stream')} 
@@ -315,7 +344,20 @@ export function RequestLogDetail({ log, onClose }: RequestLogDetailProps) {
                     icon={<Server className="h-3 w-3" />}
                   />
                 )}
+                {log.requestId && (
+                  <InfoItem
+                    label={t('logs.requestId')}
+                    value={<span className="font-mono text-xs break-all">{log.requestId}</span>}
+                  />
+                )}
               </div>
+              {log.requestId && (
+                <div className="mt-3">
+                  <Button variant="outline" size="sm" className="gap-1.5" onClick={() => open(`/monitor/events?${new URLSearchParams({ requestId: log.requestId! }).toString()}`)} data-related-app-logs={log.requestId}>
+                    <ScrollText className="h-3.5 w-3.5" />{t('logs.relatedAppLogs')}
+                  </Button>
+                </div>
+              )}
               {(log.usage || log.status === 'success') && (
                 <section className="mt-5" data-testid="request-log-usage" aria-label={t('logs.usage.title')}>
                   <SectionHeader title={t('logs.usage.title')} icon={<Coins className="h-4 w-4" />} />
@@ -416,6 +458,42 @@ export function RequestLogDetail({ log, onClose }: RequestLogDetailProps) {
                 <div className="flex flex-col items-center justify-center py-12 text-muted-foreground">
                   <AlertCircle className="h-12 w-12 mb-3 opacity-30" />
                   <p className="text-sm">{t('logs.noError')}</p>
+                </div>
+              )}
+              {log.errorMessage && (log.requestId || attempts.length > 1) && (
+                <div className="mt-4 flex flex-wrap gap-2">
+                  {attempts.length > 1 && <Button variant="outline" size="sm" onClick={() => setActiveTab('attempts')}>{t('logs.attempts.show', { count: attempts.length })}</Button>}
+                  {log.requestId && <Button variant="outline" size="sm" className="gap-1.5" onClick={() => open(`/monitor/events?${new URLSearchParams({ requestId: log.requestId! }).toString()}`)}><ScrollText className="h-3.5 w-3.5" />{t('logs.relatedAppLogs')}</Button>}
+                </div>
+              )}
+            </TabsContent>
+
+            {/* Attempts Tab */}
+            <TabsContent value="attempts" className="mt-0">
+              {attempts.length ? (
+                <ol className="space-y-2" data-request-attempts={attempts.length}>
+                  {attempts.map((attempt, index) => (
+                    <li key={index} data-attempt-status={attempt.success ? 'success' : 'error'} className={cn('rounded-lg border px-3 py-2.5 text-sm', attempt.success ? 'border-success/30 bg-success/5' : 'border-danger/30 bg-danger/5')}>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="w-5 shrink-0 text-xs text-muted-foreground tabular-nums">{index + 1}</span>
+                        <Badge variant="outline" className={cn('font-mono tabular-nums', getStatusColor(attempt.success ? 'success' : 'error', attempt.status || 0))}>{attempt.status ?? '—'}</Badge>
+                        <span className="min-w-0 break-all font-mono text-xs">{attempt.model}</span>
+                        {attempt.member && attempt.member !== attempt.model && <span className="break-all text-xs text-muted-foreground">({t('logs.attempts.member')}: {attempt.member})</span>}
+                        <span className="ml-auto text-xs tabular-nums text-muted-foreground">{formatLatency(attempt.durationMs)}</span>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-7 text-xs text-muted-foreground">
+                        {attempt.providerName || attempt.providerId ? <EntityLink label={attempt.providerName || attempt.providerId || ''} to={accountLink(linkable(attempt.providerId))} onOpen={open} /> : <span>{t('logs.attempts.noUpstream')}</span>}
+                        {attempt.accountId && <><span aria-hidden="true">·</span><EntityLink label={attempt.accountName || attempt.accountId} to={accountLink(linkable(attempt.providerId), attempt.accountId)} onOpen={open} /></>}
+                        {attempt.failureKind && <><span aria-hidden="true">·</span><span>{t(`providers.health.kinds.${attempt.failureKind}`, { defaultValue: attempt.failureKind })}</span></>}
+                      </div>
+                      {attempt.error && <p className="mt-1 break-words pl-7 text-xs text-danger">{attempt.error}</p>}
+                    </li>
+                  ))}
+                </ol>
+              ) : (
+                <div className="flex flex-col items-center justify-center py-12 text-muted-foreground">
+                  <ListOrdered className="h-12 w-12 mb-3 opacity-30" />
+                  <p className="text-sm">{t('logs.attempts.none')}</p>
                 </div>
               )}
             </TabsContent>

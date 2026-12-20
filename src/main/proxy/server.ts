@@ -156,6 +156,8 @@ export class ProxyServer {
           const keepBodies = Boolean(logConfig?.enabled && logConfig.includeBodies)
           const body = ctx.state.responseLogBody || (ctx.body && typeof ctx.body === 'object' && !('pipe' in ctx.body) ? JSON.stringify(ctx.body) : '')
           storeManager.addRequestLog({
+            requestId: typeof ctx.state.requestId === 'string' ? ctx.state.requestId : undefined,
+            attempts: Array.isArray(ctx.state.requestAttempts) ? ctx.state.requestAttempts : undefined,
             timestamp: startTime, status: failed ? 'error' : 'success', statusCode: failure ? 502 : ctx.status,
             method: ctx.method, url: ctx.path, model: String(request?.model || ''),
             actualModel: selected?.actualModel || free?.apiModel,

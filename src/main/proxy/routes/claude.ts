@@ -27,6 +27,9 @@ const CJK_RANGES: ReadonlyArray<readonly [number, number]> = [
   [0x3400, 0x4dbf], [0x4e00, 0x9fff], [0xac00, 0xd7af], [0xf900, 0xfaff], [0xff00, 0xffef],
 ]
 const isCjkUnit = (code: number): boolean => {
+  // Everything below the first range (all of ASCII and Latin) is decided at once: this runs for every character of
+  // a request body, and walking the ranges for each took ten times as long (31 ms for a 2 MB body).
+  if (code < 0x1100) return false
   for (const [low, high] of CJK_RANGES) if (code >= low && code <= high) return true
   return false
 }
@@ -127,9 +130,11 @@ router.post('/messages', async (ctx: Context) => {
   const passthrough: AnthropicPassthrough = { body: request as Record<string, unknown>, ...(beta ? { headers: { 'anthropic-beta': beta } } : {}) }
   const hubRequest: ChatCompletionRequest = { ...openAIRequest, [ANTHROPIC_PASSTHROUGH]: passthrough }
   const signal = clientAbortSignal(ctx)
+  // Unique per request: the request log and the application log entries of this request share it.
+  const requestId = `msg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
   const dispatched = await dispatchChatCompletion(
     hubRequest,
-    `msg-${Date.now().toString(36)}`,
+    requestId,
     ctx.ip,
     ctx.headers,
     signal,
@@ -137,6 +142,8 @@ router.post('/messages', async (ctx: Context) => {
   ctx.state.dispatchSelection = dispatched.selection
   ctx.state.routedModel = dispatched.routedModel
   ctx.state.servedModel = dispatched.routedModel
+  ctx.state.requestId = requestId
+  ctx.state.requestAttempts = dispatched.attempts
   if (!dispatched.result.success) {
     const retry = dispatched.result.retryAfterMs
     if (retry && Number.isFinite(retry) && retry > 0) ctx.set('Retry-After', String(Math.ceil(retry / 1000)))

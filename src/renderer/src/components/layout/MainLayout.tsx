@@ -6,13 +6,19 @@ import { Outlet, useLocation } from 'react-router-dom'
 import { Sidebar } from './Sidebar'
 import { Header } from './Header'
 import { NavigationGuardDialog } from './navigationGuard'
+import { ShortcutsDialog } from './ShortcutsDialog'
 import { TYPOGRAPHY_FONTS } from '../../../../shared/typography'
 const Companion = lazy(() => import('@/pages/Companion').then(m => ({ default: m.Companion })))
+const Chat = lazy(() => import('@/pages/Chat').then(m => ({ default: m.Chat })))
 
 export function MainLayout() {
   const { pathname } = useLocation()
   const [companionLoaded, setCompanionLoaded] = useState(pathname === '/')
   useEffect(() => { if (pathname === '/') setCompanionLoaded(true) }, [pathname])
+  // AI Chat also stays mounted once opened, so a reply keeps running while another page is shown.
+  const [chatLoaded, setChatLoaded] = useState(pathname === '/chat')
+  useEffect(() => { if (pathname === '/chat') setChatLoaded(true) }, [pathname])
+  const kept = pathname === '/' || pathname === '/chat'
   const typography = useSettingsStore(state => state.uiTypography)
   const sidebarHidden = useSettingsStore(state => state.sidebarHidden)
   useEffect(() => {
@@ -35,13 +41,15 @@ export function MainLayout() {
         <Header />
         <main className="app-content">
           {companionLoaded && <div className="app-page" hidden={pathname !== '/'}><ErrorBoundary><Suspense fallback={null}><Companion visible={pathname === '/'} /></Suspense></ErrorBoundary></div>}
-          {/* "/" renders nothing here (the Assistant above stays mounted); an empty padded page would add a page scroll. */}
-          <div className="app-page" key={pathname} hidden={pathname === '/'}>
+          {chatLoaded && <div className="app-page" hidden={pathname !== '/chat'}><ErrorBoundary><Suspense fallback={null}><Chat visible={pathname === '/chat'} /></Suspense></ErrorBoundary></div>}
+          {/* "/" and "/chat" render nothing here (those pages above stay mounted); an empty padded page would add a page scroll. */}
+          <div className="app-page" key={pathname} hidden={kept}>
             <ErrorBoundary><Outlet /></ErrorBoundary>
           </div>
         </main>
       </div>
       <NavigationGuardDialog />
+      <ShortcutsDialog />
     </div>
   )
 }

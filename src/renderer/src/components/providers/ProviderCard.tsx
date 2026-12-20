@@ -23,6 +23,7 @@ import {
   Download,
   Settings,
   Server,
+  Snowflake,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { Provider, ProviderStatus } from '@/types/electron'
@@ -35,6 +36,8 @@ interface ProviderCardProps {
   status?: ProviderStatus
   accountCount: number
   activeAccountCount: number
+  /** Accounts of this provider kept out of selection by a cooldown. */
+  coolingAccountCount?: number
   onToggle: (id: string, enabled: boolean) => void
   onEdit: (id: string) => void
   onDelete: (id: string) => void
@@ -59,6 +62,7 @@ export function ProviderCard({
   status,
   accountCount,
   activeAccountCount,
+  coolingAccountCount = 0,
   onToggle,
   onEdit,
   onDelete,
@@ -216,6 +220,7 @@ export function ProviderCard({
               <dt className="text-xs text-muted-foreground">{t('providers.accounts')}</dt>
               <dd className="mt-0.5 font-medium tabular-nums">
                 {activeAccountCount} / {accountCount} <span className="font-normal text-muted-foreground">{t('providers.online').toLowerCase()}</span>
+                {coolingAccountCount > 0 && <span className="ml-2 inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning/10 px-1.5 text-xs font-medium text-warning" data-provider-cooling={coolingAccountCount} title={t('providers.health.providerHint')}><Snowflake className="h-3 w-3" aria-hidden="true" />{coolingAccountCount} {t('providers.health.coolingCount')}</span>}
               </dd>
             </div>
             <div className="min-w-0">

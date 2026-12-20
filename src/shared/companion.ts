@@ -41,6 +41,8 @@ export interface CompanionMessage {
   id: string; role: 'user' | 'assistant'; content: string; mode: CompanionMode; createdAt: number
   tools?: AgentTool[]; toolStatus?: 'none' | 'used'; error?: string
   model?: string; retryOf?: string
+  /** 'stopped': the user stopped this answer (it may hold part of the reply). Saved with the chat history. */
+  status?: 'stopped' | 'error'
 }
 export interface OpenCodeRuntimeStatus {
   currentVersion: string; latestVersion: string; checkedAt: number; releaseUrl: string
@@ -145,6 +147,8 @@ export interface CompanionAPI {
   setTodoTask: (id: string, relativePath: string, change: TodoTaskChange) => Promise<TodoDocument>
   editTodoTask: (id: string, relativePath: string, change: TodoTaskEditRequest) => Promise<TodoDocument>
   copyTodoToday: (id: string, relativePath: string, mode?: TodoCopyMode) => Promise<TodoCopy>
+  /** Creates and authorizes (writable) a Daily Todo folder; null when the folder picker was cancelled. */
+  createDailyTodoFolder: (location: 'pick' | 'app') => Promise<{ path: string; snapshot: CompanionSnapshot } | null>
   transcribe: (audio: Uint8Array, mime: string) => Promise<string>
   synthesize: (text: string, settings?: CompanionSettings) => Promise<SpeechAudio>
   cancelSpeech: () => Promise<void>

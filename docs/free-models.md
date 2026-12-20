@@ -4,10 +4,10 @@
 
 | 来源 | 模型目录 | 推理方式 |
 | --- | --- | --- |
-| OpenCode | 官方在线列表与 models.dev 零价格条目的交集 | 桌面使用 OpenCode v2 原生运行时；公共代理按目录中的协议直连 `/inference/v1/chat/completions`、`/inference/v1/responses` 或 `/inference/v1/messages` |
-| Kilo | `https://api.kilo.ai/api/gateway/models` 的 `isFree: true` 文本模型 | 主进程请求 `https://api.kilo.ai/api/gateway/chat/completions`，不携带账号或 Key |
+| OpenCode | 官方在线列表与 models.dev 零价格条目的交集 | 桌面使用 OpenCode v2 原生运行时；公共代理按 OpenCode 2.2.3 的请求形状、经 Bun 子进程按目录中的协议请求 `/inference/openai/v1/chat/completions`、`/inference/openai/v1/responses` 或 `/inference/anthropic/v1/messages` |
+| Kilo | `https://ai-gateway.kilo.ai/api/v1/models` 的 `isFree: true` 文本模型 | 主进程请求 `https://ai-gateway.kilo.ai/api/v1/chat/completions`，不携带账号或 Key |
 
-> **状态（2026-10-31）**：OpenCode 免费通道经公共代理转发的在线验证未通过（上游返回 429，可能被客户端检查拦截），见下文“上游指纹时间线”。Kilo 和 Cline 的新请求头尚未在线验证。
+> **状态（2026-12-07）**：OpenCode 免费通道改按 OpenCode 2.2.3 的请求形状、经 Bun 发送后，公共代理在线检查通过（`deepseek-v4.1-flash-free` 非流式与流式、带工具调用与续答；Responses 协议的 `subq-savant-1.4-free` 带工具调用与续答），见下文“OpenCode 免费层检查什么”和“OpenCode 请求经 Bun 发送”。Kilo 换到文档公布的网关地址后在线检查通过。Cline 的请求头尚未在线验证。
 
 Kilo 模型以 `kilo-free/<upstream-id>` 保存，避免与配置模型重名；支持 `kilo-auto/free` 等上游明确标记的免费路由。模型列表与能力均来自上游，代码不保存静态模型名单。目录内存缓存 15 分钟，失败后普通请求冷却 30 秒，手动刷新可立即重试。目录过期或刷新失败后停止生成，不回退到缓存中的免费资格，也不自动换模型。模型列表响应单独携带 Kilo 状态，其他配置模型仍可选择。
 
@@ -48,7 +48,7 @@ Invoke-RestMethod "$base/v1/chat/completions" -Method Post -Headers $headers -Co
 
 ### 将全部 API 请求统一到免费模型
 
-进入 **Ollama 节点 → 全局模型路由**，点击“刷新免费模型”，从 **OpenCode Free** 或 **Kilo Free** 分组选择模型，然后打开“强制使用指定模型”。保存即时生效，不需要添加 Ollama 节点或账号；免费模型列表通过内部 IPC 加载，不依赖公共端口是否启动。外部调用仍需启动本地代理。
+进入 **API 服务 → 服务设置 → 基础配置 → 强制使用指定模型**（原在 Ollama 节点页，2026-11-04 移到这里），需要时点刷新按钮重新读取模型列表，从 **OpenCode Free** 或 **Kilo Free** 分组选择模型，然后打开“强制使用指定模型”。保存即时生效，不需要添加 Ollama 节点或账号；免费模型列表通过内部 IPC 加载，不依赖公共端口是否启动。外部调用仍需启动本地代理。
 
 启用后，公共 OpenAI Chat/Completions、Responses、Ollama `/api/chat` 和 Anthropic `/v1/messages` 请求统一转到所选模型，包括客户端指定了另一免费模型的情况。关闭后恢复按客户端模型路由。桌面内部推理始终使用聊天界面中的明确选择；公共调用只有显式发送 `X-DailyWorkmate-Model-Selection: explicit` 时才跳过全局覆盖。
 
@@ -66,59 +66,93 @@ Invoke-RestMethod "$base/v1/chat/completions" -Method Post -Headers $headers -Co
 
 截至 2026-10-22，[Kilo 官方说明](https://kilo.ai/docs/gateway/usage-and-billing)规定免费请求（包括已认证请求）按公网 IP 限制为每小时 200 次。因此共享网络出口可能导致首次使用本应用也收到 429。[OpenCode 官方 FAQ](https://opencode.ai/go)说明免费层有每日 200 次请求配额；仅凭 `Free usage limit reached` 无法判定某个用户的具体计数或恢复时间。
 
+Kilo 背后是 OpenRouter：某个免费模型的供应商共享额度用完时，Kilo 返回 429 “Provider returned error”，并在 `metadata.raw` 里附上供应商自己的原因（例如 “temporarily rate-limited upstream”）。这种限流与你的 IP 无关，换一个模型或稍后重试即可；应用会显示“Kilo 免费模型背后的供应商暂时限流”及供应商原文和名称，而不是“按公网 IP 限流”的提示。
+
 应用会保留上游原始错误和 `Retry-After`，并把免费限制解释为上游限制，不再笼统显示“操作未完成”。上游限制无法在本地重置；等待恢复或选择其他已配置的服务。刷新模型目录仅更新可用模型，不会重置使用额度。
 
 ### OpenCode 的三种上游协议
 
-OpenCode 目录中的每个免费模型都标明了协议。公共代理支持其中三种；客户端一侧不变，仍按 OpenAI Chat（或本应用的其他入站协议）调用，代理负责转换：
+OpenCode 目录中的每个免费模型都标明了协议。公共代理支持其中三种；客户端一侧不变，仍按 OpenAI Chat（或本应用的其他入站协议）调用，代理负责转换。上游地址是 OpenCode 2.x 客户端使用的“族路径”（旧的扁平路径 `/inference/v1/...` 仍可用，但客户端不再使用）：
 
 | 目录协议 | 上游地址 | 请求与回复 |
 | --- | --- | --- |
-| `chat-completions` | `/inference/v1/chat/completions` | 原样的 Chat 请求；`Authorization: Bearer public` |
-| `responses` | `/inference/v1/responses` | Chat 请求转换为 Responses 请求，回复再转回 Chat。环境块放进 `instructions`；开启思考时附带 `summary: 'auto'`，否则上游不返回思考文本。`seed` 和 penalty 参数被丢弃，带 `stop` 时返回 400 |
-| `messages` | `/inference/v1/messages` | Chat 请求转换为 Anthropic Messages 请求，回复再转回 Chat。环境块放进 `system`；鉴权按插件的做法发 `x-api-key: public`，不发 Bearer；`anthropic-version` 默认 `2023-06-01`，客户端的 `anthropic-beta` 会转发 |
+| `chat-completions` | `/inference/openai/v1/chat/completions` | Chat 请求；官方提示放进第一条 system 消息；没有输出上限时按客户端的做法发 `max_completion_tokens: min(32000, 模型输出上限)` |
+| `responses` | `/inference/openai/v1/responses` | Chat 请求转换为 Responses 请求，回复再转回 Chat。官方提示放进 `instructions`；未指定时 `tool_choice: auto`；开启思考时附带 `summary: 'auto'`，否则上游不返回思考文本。`seed` 和 penalty 参数被丢弃，带 `stop` 时返回 400 |
+| `messages` | `/inference/anthropic/v1/messages?beta=true` | Chat 请求转换为 Anthropic Messages 请求，回复再转回 Chat。官方提示放进 `system`；附带客户端自己的 `anthropic-beta: interleaved-thinking-2025-05-14`；调用方的 `anthropic-version` / `anthropic-beta` 不转发 |
 
-三种协议共用同一套会话头、UA、占位工具规则和工具调用校验（都在转换成 Chat 分片之后执行）。目录中出现其他协议的模型时，公共目录不列出它，明确指定时返回不支持协议的错误。目前目录里不一定有 Responses 或 Messages 协议的免费模型，这两种协议的转发尚未在线验证。
+三种协议共用同一套请求头、会话、官方提示与工具规则，以及工具调用校验（都在转换成 Chat 分片之后执行）。目录中出现其他协议的模型时，公共目录不列出它，明确指定时返回不支持协议的错误。2026-12-07 在线检查时，`subq-savant-1.4-free`（Responses）带工具调用与续答均正常；`tinsel-alpha-free`（Responses）返回 403 “This model is not available in your country”（上游的地区限制，不是代理问题）。目录里暂时没有 Messages 协议的免费模型，这条线未在线验证。
 
 会话 ID 不合法（为空、超过 256 个字符或含控制字符）时返回 400，报错为中英双语。模型列表和免费价格判断仍以官方来源为准，禁止按名称猜测免费资格。
 
-OpenCode 适配层参考 `dsh-our-free-model` 的 v2 兼容协议和 magpie `zen-free` 插件：固定官方端点、`Bearer public`、v2 User-Agent（`OPENCODE_USER_AGENT`，`opencode/latest/2.0.26/cli`）、四个同值会话头、OpenCode 环境块和占位工具。代码保留参考来源与 MIT 声明。会话优先使用 `X-OpenCode-Session-Id` / `X-OpenCode-Session` / `X-Session-Id` 或 `session_id` / `sessionId`，否则以首条用户消息及本地客户端身份派生稳定会话；重试不轮换会话。
+### OpenCode 免费层检查什么（2.2.3 形状）
 
-占位工具默认使用 stub 风格（`opencodeToolDefinitions.ts` 的 `STUB_STYLE = 'stub'`）：补齐客户端未提供的 `bash`、`edit`、`glob`、`grep`、`read`，每个只有一个字符串参数，描述为 `Not available. Never call this tool.`；客户端已有同名工具时使用客户端的定义，不再补。请求中不再附加“protocol placeholders”或“Answer directly”之类的固定说明。模型调用占位工具时，代理把这些调用从输出中丢弃；若这一轮只调用了占位工具，以 `finish_reason: stop` 结束，尚无正文时补一句“（模型请求了当前会话不可用的工具。） / (The model asked for a tool this session doesn't have.)”。客户端要求 `tool_choice: required` 或指定工具而模型只调用了占位工具时，仍返回 502。调用客户端未声明的其他工具仍返回 502；代理不读取文件或执行命令。旧的 `read` / `shell` 原样定义保留为 `VERBATIM_TOOLS`，把 `STUB_STYLE` 改为 `'verbatim'` 即可切回；该模式下调用方同名工具会别名化并同步历史、`tool_choice`，响应侧完整还原。工具片段在名称校验后返回，普通正文保持流式。
+OpenCode 免费层只为“OpenCode 客户端自己的请求”服务，任何一项不符都返回 429 `FreeUsageLimitError`（"Free usage limit reached. Free models work in OpenCode"），看起来像额度用完，其实是被识别为其他客户端。代理按 `dsh-our-free-model`（`d7fa6a4`）的实测结果发送 OpenCode **2.2.3** 的请求形状，代码在 `src/main/inference/opencodeShape.ts`：
+
+| 项目 | 发送的内容 |
+| --- | --- |
+| 传输 | **只有 Bun 的 TLS/HTTP 客户端被放行**。请求经一个短命的 Bun 子进程发出（`bunFetch.ts`），见下文 |
+| 请求头 | `Authorization: Bearer public`、`User-Agent: opencode/latest/2.2.3/cli`、`x-opencode-client: cli`、`x-opencode-project`（由会话派生的 40 位十六进制）、`traceparent` / `b3`（每次随机），以及四个同值的会话头 `x-opencode-session`、`x-opencode-session-id`、`x-session-affinity`、`x-session-id`。`Accept` 由 Bun 自己补 `*/*`，与客户端一致 |
+| 会话 ID | `ses_` + 12 位十六进制 + 14 位 base62。十六进制部分是补码存储的“时间 << 12 \| 计数”，上游会解码并检查时间是否“近期”：哈希出来的时间落在周期内任意位置，会被拒绝。代理按会话铸造一次（今天 UTC 零点往前至多 30 天），进程内保持不变；客户端自带的、时间合理的 OpenCode 会话 ID 原样使用。重试不轮换会话 |
+| 系统提示 | OpenCode 2.2.3 的官方提示原文（含工具指引）+ `Model:` 行 + `<env>`（工作目录、工作区根目录、平台、当天日期）+ skills 行，放在调用方自己的 system 内容**之前**；已含官方提示开头的请求不重复添加 |
+| 工具 | 2.2.3 的 13 个官方工具（`edit`、`glob`、`grep`、`patch`、`question`、`read`、`shell`、`skill`、`subagent`、`todowrite`、`webfetch`、`websearch`、`write`），描述与参数 schema 逐字一致（`shell` 的描述按平台写 Windows/powershell 或 Linux、macOS/bash） |
+| 调用方工具 | 一律改名为 `mcp_<sha256(名称)前12位>` 发送，顶层描述中的 ASCII 空格换成不换行空格（模型读到的文字不变），参数 schema 不动；`tool_choice` 和历史中的调用同步改名，回复中的调用名还原为调用方的名字。只有与官方定义逐字相同的工具才能保留官方名 |
+| 附加说明 | 注入官方工具时，在 system 末尾加一句“Do not call `edit`, … in this session. Use the other tools declared for this request. If there are no others, respond directly.”（只点名注入的工具） |
+| 历史 | 调用方声明了工具时，历史里调用“本次没有声明的工具”的记录连同其结果一起去掉 |
+| 标题请求 | 不带工具、像“生成对话标题”的短请求原样发送，不加官方提示和工具 |
+
+官方提示与工具定义来自 `src/main/inference/opencode-assets/`（OpenCode v2.2.3，sst/opencode，MIT，经 dsh-our-free-model 生成），**不要手改**：改一个字就是 429。上游客户端升级后，从 dsh-our-free-model 重新取这两份资产并同步 `OPENCODE_CLIENT_VERSION`。
+
+模型调用了注入的官方工具时，代理把这些调用从输出中丢弃，从不映射到调用方的同名工具；若这一轮只调用了官方工具，以 `finish_reason: stop` 结束，尚无正文时补一句“（模型请求了当前会话不可用的工具。） / (The model asked for a tool this session doesn't have.)”。客户端要求 `tool_choice: required` 或指定工具而模型只调用了官方工具时，仍返回 502。调用双方都没声明的工具返回 502；代理不读取文件或执行命令。`tool_choice: none` 时不发送调用方的工具，只发官方工具（其调用一律丢弃）。
+
+### OpenCode 请求经 Bun 发送
+
+2026-12-07 实测（同一出口、同一分钟）：
+
+| 发送方 | 结果 |
+| --- | --- |
+| 官方 OpenCode CLI（v2.1.4、v2.0.24，均为 Bun 编译的可执行文件）直连 | 200 |
+| 同一条官方请求经 mitmproxy 转发（Python 的 TLS） | 429 |
+| 同一条官方请求的原始字节，用 Node 的 `https` 或 `fetch` 重放 | 429 |
+| 同一条官方请求的原始字节，用 Bun 的 `fetch` 重放 | 200 |
+| 本应用旧的请求形状（stub 工具、旧环境块、哈希会话）经 Bun | 429 |
+| 2.2.3 形状经 Bun | 200 |
+
+所以两样都需要：2.2.3 的请求形状，以及 Bun 的客户端。应用内置的 OpenCode 运行时本身就是 Bun 单文件可执行程序，设置 `BUN_BE_BUN=1` 时它就作为 Bun 运行，因此**不需要另装 Bun**。查找顺序（`findBunRuntime`）：
+
+1. 环境变量 `DAILYWORKMATE_BUN` 指定的可执行文件；
+2. 应用使用的 OpenCode 运行时（受管更新版本优先，其次是安装包内置的 `companion-runtime/opencode.exe`，开发时为 `companion/runtime/opencode-v2/.../opencode.exe`）；
+3. 已安装的 Bun：`BUN_INSTALL/bin`、`~/.bun/bin`、`PATH`。Windows 上只接受 `.exe`，不执行 `.cmd`/`.ps1` 外壳脚本。
+
+都找不到时返回 503 和中英双语说明，不下载任何东西。每个请求启动一个 Bun 子进程（约 0.2 秒），请求经 stdin 传入（不进命令行），响应头一行加原始字节经 stdout 流回；客户端断开或超时会结束子进程，不重试。Bun 自己读取系统的 `HTTPS_PROXY` 等代理变量。
+
+离线测试会替换 `fetch`；`scripts/test.cjs` 设置 `DAILYWORKMATE_OPENCODE_TRANSPORT=node`，让 OpenCode 通道改用 Node 的 `fetch`（仅用于测试与排查，免费层本身拒绝 Node 的客户端）。
 
 ### 上游指纹时间线
 
-OpenCode 免费层会判断请求是否来自 OpenCode 本身，判定为否时返回 429 `FreeUsageLimitError`（"Free models work in OpenCode"）或 403 `FreeTierError`。以下时间来自 magpie `zen-free` 插件的记录与社区反馈，日期为 2026 年：
+以下时间来自 magpie `zen-free` 插件、dsh-our-free-model 的记录与本项目的实测，日期为 2026 年：
 
 | 日期 | 上游变化 | 本应用的对应 |
 | --- | --- | --- |
 | 10-13 | 免费层只接受 OpenCode 自己的请求 | 使用 OpenCode v2 的端点、凭据、会话头与工具定义 |
-| 10-25 | 系统消息中没有 OpenCode 环境块（`<env>` … `Working directory:` … `</env>`）的请求，只有少量每日额度，之后返回 429 | 在第一条 system 消息末尾追加 OpenCode 2.2.0 原样的环境块 |
-| 10-26 | 拒绝 OpenCode 1.19.0 的 User-Agent（`opencode/1.19.0 ai-sdk/...`） | 使用 v2 格式 `opencode/latest/2.0.26/cli` |
-| 10-29 | 检查只有代理才会发送的固定文本，例如 `Working directory: unknown` | 环境块写真实目录；删除固定的占位工具说明；占位工具改为 stub 风格 |
+| 10-25 | 系统消息中没有 OpenCode 环境块的请求只有少量每日额度 | 追加环境块（已由 12-07 的官方提示取代） |
+| 10-26 | 拒绝 OpenCode 1.x 的 User-Agent | 使用 v2 格式（现为 `opencode/latest/2.2.3/cli`） |
+| 10-28 | 会话 ID 内嵌时间不可信（哈希派生）即 429；缺官方系统提示即 429 | 12-07 起慢钟铸造会话、发送官方提示 |
+| 11-16 | 工具名前缀 `clint_` 被识别 | 调用方工具改用 `mcp_` 句柄 |
+| 11-20 | 调用方工具描述的原文被比对 | 描述中的空格换成不换行空格 |
+| 11-21 | 官方工具的描述与 schema 必须逐字一致 | 使用 2.2.3 原样资产 |
+| 11-22 | 官方工具名下出现非官方定义即 429 | 只有逐字相同的定义才能用官方名 |
+| 12-07 | Node / Python 的 TLS 客户端被拒，Bun 放行（本项目实测，见上节） | 经 Bun 子进程发送 |
 
-上游规则随时可能再变。**当前 OpenCode 免费通道的在线验证未通过**：按上述调整后，2026-10-30 和 2026-10-31（UTC 0 点额度重置之后）两次在线检查中，非流式请求 `opencode-free/deepseek-v4.1-flash-free` 都返回 429 "Free usage limit reached. Free models work in OpenCode"。额度重置后仍然失败，请求可能被上游的客户端检查拦截，原因尚未确定；流式请求尚未在线验证。出现新的 429/403 时，先用 `node scripts/check-free-proxy-live.cjs --source opencode` 复现，再对照 magpie `zen-free` 插件的最新记录。
+上游规则随时可能再变。出现新的 429/403 时，先用 `node scripts/check-free-proxy-live.cjs --source opencode` 复现（会消耗免费额度），再对照 dsh-our-free-model 的 `docs/free-lane-wire.md` 最新记录。判断“是不是被识别为其他客户端”最快的办法是用本机的官方 CLI 对照：`opencode run --standalone -m opencode/<模型> "Reply with only PONG."`；它也失败时才是额度或地区问题。
 
-### 环境块会发送什么目录
+### 官方提示写的工作目录
 
-环境块格式与 OpenCode 2.2.0 一致：
-
-```
-Here is some useful information about the environment you are running in:
-<env>
-  Working directory: <dir>
-  Workspace root folder: <dir>
-  Is directory a git repo: <yes|no>
-  Platform: <运行 Chat2API 的系统，如 win32>
-</env>
-```
-
-`<dir>` 按以下顺序确定：
+`<env>` 中的工作目录按以下顺序确定：
 
 1. 客户端在 system/developer 消息或第一条 user 消息里写明的绝对路径，例如 `<cwd>C:\work\app</cwd>`、`Working directory: /home/me/app`、``The current working directory is `~/app` ``。支持 `/…`、`~/…`、`C:\…`、`C:/…`、`\\…`；`/` 和 `~/` 不算。
-2. 客户端没有写明时，使用运行 Chat2API 那台机器的主目录（`os.homedir()`，例如 `C:\Users\<用户名>`）。
+2. 客户端没有写明时，使用运行本应用那台机器的主目录（`os.homedir()`，例如 `C:\Users\<用户名>`）。
 
-不使用伪造目录。**注意：这个路径可能包含你的用户名，会随请求发给 OpenCode。** 只有该目录在本机存在且含 `.git` 时才写 `yes`。客户端自己的 system 消息里已经有环境块时，原样保留不再追加；同样的输入总是得到同样的环境块，不影响提示缓存。
+不使用伪造目录。**注意：这个路径可能包含你的用户名，会随请求发给 OpenCode。** 路径中的换行会被替换成空格。平台写运行本应用的系统（如 `win32`），日期是当天的 UTC 日期，因此同一会话跨天时提示的最后几行会变化。
 
 上游 403/429 与目录错误会返回客户端，不自动更换来源或模型；429 保留可解析的 `Retry-After`。协议指纹可能随上游更新，不能保证所有模型持续可用。
 
@@ -138,9 +172,9 @@ Kilo 请求带上 Kilo CLI 的客户端标识，有利于上游的提示缓存�
 - 会话 ID 在本地用 SHA-256 算出，输入是本地代理 Key、`request.user`，以及客户端会话头或首条用户消息；这些原值都不会发给 Kilo。同一对话发给 Kilo 和 OpenCode 时，会话 ID 相同。
 - 会话头不合法时返回 400（与 OpenCode 一致，防止请求头注入）。
 - 从不发送 `Authorization`：Kilo 无法校验的 Bearer 会得到 401。
-- 上游基址仍是 `/api/gateway`。
+- 上游基址是 Kilo 文档公布的 `https://ai-gateway.kilo.ai/api/v1`（2026-12-07 起；旧地址 `https://api.kilo.ai/api/gateway` 返回相同目录，仍可用）。
 
-这些请求头尚未在线验证；可用 `node scripts/check-kilo-live.cjs` 检查。
+2026-12-07 在线检查通过（目录 13 个免费模型，逐个发送“Reply with only OK.”，10 个直接回答；`scaledown/toolcall:free` 只接受带工具的请求；另外两个返回其供应商的临时限流）。可用 `node scripts/check-kilo-live.cjs` 或 `node scripts/check-free-proxy-live.cjs --source kilo` 检查。
 
 Kilo 请求只转发支持的标准参数，限制输出预算并校验图片、工具和思考能力。思考控制转换为 `reasoning`；部分模型强制思考，上游拒绝关闭时保留错误。免费通道没有实现联网搜索或深度研究。流式解析按响应内容判断 SSE/JSON，支持拆分的 UTF-8、思考字段、工具调用与用量尾包；空流、中断和上游错误不会标记为成功。停止会取消目录等待或上游请求。共享目录刷新不会被单个请求取消。
 

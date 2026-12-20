@@ -1,11 +1,10 @@
 import type { CompanionAPI, CompanionMessage, WorkspaceGrant } from '../../../shared/companion'
-import { markdownTasks, setMarkdownTask, todoTaskMarker, type TodoTaskStatus } from '../../../shared/todoMarkdown.ts'
+import { isDailyTodoName, markdownTasks, setMarkdownTask, todoTaskMarker, type TodoTaskStatus } from '../../../shared/todoMarkdown.ts'
 
-const DAILY = /(?:^|[^a-z0-9])(?:daily(?:[\s_-]*(?:to[\s_-]*dos?(?:[\s_-]*lists?)?|notes?|plans?|tasks?))?|to[\s_-]*dos?(?:[\s_-]*lists?)?)(?=$|[^a-z0-9])|待办|每日计划|今日计划/i
 const TEXT_FILE = /\.(?:md|markdown|txt)$/i
 const SKIP_DIRECTORY = /^(?:[._].*|node_modules|vendor|dist|build|out|target|coverage)$/i
 export const DAILY_NOTE_LIMIT = 20000
-export const mentionsDailyTodo = (text: string) => DAILY.test(text)
+export const mentionsDailyTodo = isDailyTodoName
 
 export interface DailyTodoSource {
   id: string

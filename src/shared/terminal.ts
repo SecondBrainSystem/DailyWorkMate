@@ -9,14 +9,30 @@ export interface TerminalPreferences {
   restoreOnStartup: boolean
   /** Legacy, always false: terminals stop with the application. Kept so saved files and older callers stay valid. */
   keepRunningOnExit: boolean
+  /**
+   * With `restoreOnStartup`: on exit, keep the last lines of each terminal as plain text (at most SCREEN_LINES lines,
+   * SCREEN_CHARS characters) and the command still running, shown dimmed when that terminal starts again. Absent: on.
+   */
+  restoreScreen?: boolean
 }
-export const DEFAULT_TERMINAL_PREFERENCES: TerminalPreferences = { restoreOnStartup: true, keepRunningOnExit: false }
+export const DEFAULT_TERMINAL_PREFERENCES: TerminalPreferences = { restoreOnStartup: true, keepRunningOnExit: false, restoreScreen: true }
+/** What a restored or reopened terminal shows from before: the last lines, saved as plain text. */
+export const SCREEN_LINES = 200
+export const SCREEN_CHARS = 16_000
+/** Closed terminals that can be reopened during this run; kept in memory only. */
+export const MAX_CLOSED_TERMINALS = 10
 export interface TerminalCreateInput {
   id: string; kind: ShellKind; directory: string; cols: number; rows: number
   opencode?: Omit<AgentInput, 'prompt' | 'history'>
   /** Open as a new pane next to `beside`, in that pane's tab, instead of as a new tab. */
   split?: { beside: string; direction: SplitDirection }
+  /** Reopen this closed terminal (an entry of `TerminalState.closed`): its shell, folder, name and last lines. */
+  reopen?: string
 }
+/** A terminal closed during this run. Its last lines stay in the terminal host's memory, never on disk. */
+export interface ClosedTerminal { id: string; kind: ShellKind; directory: string; name?: string; closedAt: number; command?: string }
+/** Shown with a restored or reopened terminal: when its old lines were kept, and the command that was still running. */
+export interface PreviousTerminal { savedAt: number; command?: string }
 export interface TerminalSession {
   id: string; kind: ShellKind; title: string; directory: string; cols: number; rows: number
   status: 'starting' | 'running' | 'exited' | 'error'; error: string; createdAt: number
@@ -25,6 +41,8 @@ export interface TerminalSession {
   name?: string
   /** Live state from the host's headless mirror (not saved). */
   info?: TerminalLiveInfo
+  /** This terminal continues one from before (restored at startup or reopened); not saved. */
+  previous?: PreviousTerminal
 }
 export interface TerminalState {
   defaultDirectory: string
@@ -32,6 +50,8 @@ export interface TerminalState {
   shells: Array<{ kind: ShellKind; available: boolean; reason: string }>
   /** Pane layout per tab; `activeId` is the focused pane of the active tab. Absent: one pane per tab. */
   tabs?: TerminalTab[]
+  /** Terminals closed during this run, newest first (at most MAX_CLOSED_TERMINALS). */
+  closed?: ClosedTerminal[]
 }
 export interface TerminalOutput { data: string; cursor: number; reset: boolean; session: TerminalSession }
 export interface TerminalManagerAPI {
@@ -56,8 +76,10 @@ export function terminalId(value: unknown): string {
 }
 export function validateTerminalPreferences(value: TerminalPreferences): TerminalPreferences {
   if (!value || typeof value.restoreOnStartup !== 'boolean' || typeof value.keepRunningOnExit !== 'boolean') throw new Error('Invalid terminal preferences')
+  if (value.restoreScreen !== undefined && typeof value.restoreScreen !== 'boolean') throw new Error('Invalid terminal preferences')
   // Accept the legacy field when reading saved tabs, but never retain ordinary processes on exit.
-  return { restoreOnStartup: value.restoreOnStartup, keepRunningOnExit: false }
+  // Files from before `restoreScreen` existed keep the default (on).
+  return { restoreOnStartup: value.restoreOnStartup, keepRunningOnExit: false, restoreScreen: value.restoreScreen !== false }
 }
 export function validateTerminalCreate(value: TerminalCreateInput): TerminalCreateInput {
   if (!value || !['powershell', 'cmd', 'wsl', 'opencode'].includes(value.kind)) throw new Error('Invalid terminal type')
@@ -73,5 +95,6 @@ export function validateTerminalCreate(value: TerminalCreateInput): TerminalCrea
       groupId: boundedText(opencode.groupId || '', 'group ID', 80), relativePath: boundedText(opencode.relativePath || '', 'relative path', 4096),
       accessScope: opencode.accessScope || 'group', sessionId: boundedText(opencode.sessionId || '', 'OpenCode session ID', 140),
     } } : {}),
-    ...(split ? { split: { beside: terminalId(split.beside), direction: split.direction } } : {}) }
+    ...(split ? { split: { beside: terminalId(split.beside), direction: split.direction } } : {}),
+    ...(value.reopen !== undefined ? { reopen: terminalId(value.reopen) } : {}) }
 }

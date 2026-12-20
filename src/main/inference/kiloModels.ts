@@ -1,6 +1,7 @@
 import { KILO_FREE_PREFIX, isKiloFreeModel, type KiloFreeCatalogue, type KiloFreeModel } from '../../shared/freeModels.ts'
 
-export const KILO_BASE_URL = 'https://api.kilo.ai/api/gateway'
+/** The gateway base Kilo's docs publish; the older `https://api.kilo.ai/api/gateway` answers the same. */
+export const KILO_BASE_URL = 'https://ai-gateway.kilo.ai/api/v1'
 export const KILO_CATALOGUE_TTL = 15 * 60_000
 const RETRY_DELAY = 30_000
 const MAX_JSON_BYTES = 16 * 1024 * 1024

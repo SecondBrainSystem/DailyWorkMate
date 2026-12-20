@@ -1,4 +1,5 @@
 import { safeConsole } from '../../../shared/safeConsole.ts'
+import { utf8Decoder } from './utf8.ts'
 import { PassThrough } from 'stream'
 import { parseToolCallsFromText } from '../utils/toolParser'
 import { 
@@ -129,9 +130,10 @@ export class PerplexityStreamHandler {
     const transStream = new PassThrough()
     let buffer = ''
     let doneCalled = false
+    const decode = utf8Decoder()
 
     stream.on('data', (chunk: Buffer) => {
-      const chunkStr = chunk.toString()
+      const chunkStr = decode(chunk)
       buffer += chunkStr
       const lines = buffer.split('\n')
       buffer = lines.pop() || ''
@@ -359,9 +361,10 @@ export class PerplexityStreamHandler {
   async handleNonStream(stream: NodeJS.ReadableStream): Promise<any> {
     return new Promise((resolve, reject) => {
       let buffer = ''
+      const decode = utf8Decoder()
 
       stream.on('data', (chunk: Buffer) => {
-        buffer += chunk.toString()
+        buffer += decode(chunk)
         const lines = buffer.split('\n')
         buffer = lines.pop() || ''
 

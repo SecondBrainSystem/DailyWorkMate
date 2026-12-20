@@ -64,3 +64,13 @@ test('OpenAI chat route honors forced Ollama model/node and normal routing', asy
     assert.deepEqual(module.getSelection(), expected)
   }
 })
+
+test('a forced provider model (scope any) goes through normal account selection, not Ollama', async () => {
+  module.setConfig({ ollamaRouting: { forceModel: true, model: 'deepseek-chat', forceModelScope: 'any', providerId: 'node-1', autoSelectUrl: false }, loadBalanceStrategy: 'round-robin' })
+  const response = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: 'requested', messages: [{ role: 'user', content: 'hi' }] }) })
+  assert.equal(response.status, 503)
+  const body = await response.json()
+  // The fixed node is not a provider pin for a non-Ollama model, and no upstream kind is required.
+  assert.deepEqual(module.getSelection(), ['deepseek-chat', 'round-robin', undefined, 'normal-account', undefined])
+  assert.match(body.error.message, /No available account for model: deepseek-chat/)
+})

@@ -59,7 +59,9 @@ export class TerminalRegistry {
     if (event.type === 'sessions') { this.scheduleRefresh(); return }
     const known = this.known.get(event.id)
     if (!known) { this.scheduleRefresh(); return }
-    this.update({ ...known, ...event.info })
+    // The live information leaves `waitingFor` out when nothing is waiting: without clearing it first, a terminal
+    // that had asked for approval was still reported as waiting after it went on working and finished.
+    this.update({ ...known, waitingFor: undefined, ...event.info })
   }
   private update(next: TerminalInfo) {
     const previous = this.known.get(next.id)

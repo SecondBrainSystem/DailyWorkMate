@@ -1,5 +1,5 @@
 import { useShallow } from 'zustand/react/shallow'
-import { useState, useEffect, useRef, useMemo } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Card, CardContent, CardHeading } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -26,11 +26,11 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { useProxyStore } from '@/stores/proxyStore'
-import { useNavigationStore } from '@/stores/navigationStore'
 import { useToast } from '@/hooks/use-toast'
+import { useErrorText } from '@/lib/errors'
 import type { ModelMapping, Provider, Account } from '@/types/electron'
 import { LoadError } from '@/components/ui/load-error'
-import { ArrowRight, Plus, Pencil, Trash2, Search, Sparkles, Save, RotateCcw, AlertTriangle, Lock } from 'lucide-react'
+import { ArrowRight, Plus, Pencil, Trash2, Search, Sparkles, RotateCcw, Lock, Loader2 } from 'lucide-react'
 
 interface ModelMappingConfigProps {
   onConfigChange?: () => void
@@ -43,7 +43,6 @@ interface MappingFormData {
   preferredAccountId: string
 }
 
-const BLOCKER_ID = 'model-mapping-changes'
 const MODEL_OPTION_SEPARATOR = '::'
 
 const createModelOptionValue = (providerId: string, model: string): string =>
@@ -68,8 +67,8 @@ const DEFAULT_MODEL_MAPPING_KEYS = new Set(Object.keys(DEFAULT_MODEL_MAPPINGS))
 export function ModelMappingConfig({ onConfigChange }: ModelMappingConfigProps) {
   const { t } = useTranslation()
   const { modelMappings, setModelMappings, saveAppConfig, isLoading } = useProxyStore(useShallow(state => ({ modelMappings: state.modelMappings, setModelMappings: state.setModelMappings, saveAppConfig: state.saveAppConfig, isLoading: state.isLoading })))
-  const { registerBlocker, unregisterBlocker } = useNavigationStore()
   const { toast } = useToast()
+  const errorText = useErrorText()
   
   const [mappings, setMappings] = useState<ModelMapping[]>([])
   const [originalMappings, setOriginalMappings] = useState<ModelMapping[]>([])
@@ -80,8 +79,8 @@ export function ModelMappingConfig({ onConfigChange }: ModelMappingConfigProps) 
   const [isDialogOpen, setIsDialogOpen] = useState(false)
   const [isRestoreDialogOpen, setIsRestoreDialogOpen] = useState(false)
   const [editingMapping, setEditingMapping] = useState<ModelMapping | null>(null)
-  const [hasChanges, setHasChanges] = useState(false)
-  const isInitializedRef = useRef(false)
+  // Every change is saved at once; nothing is shown as done before the save succeeded.
+  const [isSaving, setIsSaving] = useState(false)
   
   const [formData, setFormData] = useState<MappingFormData>({
     requestModel: '',
@@ -103,34 +102,36 @@ export function ModelMappingConfig({ onConfigChange }: ModelMappingConfigProps) 
   }, [])
 
   useEffect(() => {
-    if (!isInitializedRef.current || !hasChanges) {
-      setMappings([...modelMappings])
-      setOriginalMappings([...modelMappings])
-      isInitializedRef.current = true
-    }
+    setMappings([...modelMappings])
+    setOriginalMappings([...modelMappings])
   }, [modelMappings])
 
-  useEffect(() => {
-    if (hasChanges) {
-      registerBlocker(BLOCKER_ID, t('proxy.unsavedChangesDescription'))
-    } else {
-      unregisterBlocker(BLOCKER_ID)
-    }
-    return () => unregisterBlocker(BLOCKER_ID)
-  }, [hasChanges, registerBlocker, unregisterBlocker, t])
-
-  useEffect(() => {
-    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (hasChanges) {
-        e.preventDefault()
-        e.returnValue = t('proxy.unsavedChangesWarning')
-        return e.returnValue
+  /**
+   * Save the whole list. On failure nothing changes on screen (the change is not applied), and when
+   * the stored mappings changed elsewhere meanwhile, those are shown so the user can redo the change.
+   */
+  const persistMappings = async (next: ModelMapping[]): Promise<boolean> => {
+    setIsSaving(true)
+    try {
+      const latest = await window.electronAPI.config.get()
+      const stored = Object.values(latest.modelMappings || {})
+      if (JSON.stringify(stored) !== JSON.stringify(originalMappings)) {
+        setModelMappings(stored)
+        toast({ title: t('providers.updateFailed'), description: t('proxy.mappingsChangedElsewhere'), variant: 'destructive' })
+        return false
       }
+      const record: Record<string, ModelMapping> = Object.fromEntries(next.map(mapping => [mapping.requestModel, mapping]))
+      if (!await saveAppConfig({ modelMappings: record })) throw new Error(useProxyStore.getState().error || t('proxy.configSaveFailed'))
+      setModelMappings(next)
+      onConfigChange?.()
+      return true
+    } catch (error) {
+      toast({ title: t('providers.updateFailed'), description: errorText(error, t('proxy.configSaveFailed')), variant: 'destructive' })
+      return false
+    } finally {
+      setIsSaving(false)
     }
-
-    window.addEventListener('beforeunload', handleBeforeUnload)
-    return () => window.removeEventListener('beforeunload', handleBeforeUnload)
-  }, [hasChanges, t])
+  }
 
   // Providers and accounts feed the target pickers; if either fails the pickers would look empty, so say so.
   const fetchProviders = async () => {
@@ -218,88 +219,36 @@ export function ModelMappingConfig({ onConfigChange }: ModelMappingConfigProps) 
       preferredAccountId: formData.preferredAccountId === AUTO_SELECT_VALUE ? undefined : formData.preferredAccountId || undefined,
     }
 
-    if (editingMapping) {
-      const updatedMappings = mappings.map(m =>
-        m.requestModel === editingMapping.requestModel ? mapping : m
-      )
-      setMappings(updatedMappings)
-    } else {
-      if (mappings.some(m => m.requestModel === mapping.requestModel)) {
-        toast({
-          title: t('proxy.validationFailed'),
-          description: t('proxy.mappingExists'),
-          variant: 'destructive',
-        })
-        return
-      }
-      setMappings([...mappings, mapping])
+    if (!editingMapping && mappings.some(m => m.requestModel === mapping.requestModel)) {
+      toast({
+        title: t('proxy.validationFailed'),
+        description: t('proxy.mappingExists'),
+        variant: 'destructive',
+      })
+      return
     }
+    const updatedMappings = editingMapping
+      ? mappings.map(m => m.requestModel === editingMapping.requestModel ? mapping : m)
+      : [...mappings, mapping]
 
-    setHasChanges(true)
-    onConfigChange?.()
+    // The dialog stays open with the input when the save fails.
+    if (!await persistMappings(updatedMappings)) return
     handleCloseDialog()
-    
     toast({
       title: editingMapping ? t('providers.updateSuccess') : t('providers.addSuccess'),
-      description: t(editingMapping ? 'proxy.mappingUpdatedPending' : 'proxy.mappingAddedPending', { model: mapping.requestModel }),
+      description: t(editingMapping ? 'proxy.mappingUpdatedSaved' : 'proxy.mappingAddedSaved', { model: mapping.requestModel }),
     })
   }
 
-  const handleDeleteMapping = (requestModel: string) => {
+  const handleDeleteMapping = async (requestModel: string) => {
     if (DEFAULT_MODEL_MAPPING_KEYS.has(requestModel)) {
       return
     }
 
-    const updatedMappings = mappings.filter(m => m.requestModel !== requestModel)
-    setMappings(updatedMappings)
-    setHasChanges(true)
-    onConfigChange?.()
-    
+    if (!await persistMappings(mappings.filter(m => m.requestModel !== requestModel))) return
     toast({
       title: t('providers.deleteSuccess'),
-      description: t('proxy.mappingDeletedPending', { model: requestModel }),
-    })
-  }
-
-  const handleSaveAll = async () => {
-    let latest
-    try { latest = await window.electronAPI.config.get() }
-    catch (error) { setLoadError(String(error)); return }
-    if (JSON.stringify(Object.values(latest.modelMappings)) !== JSON.stringify(originalMappings)) {
-      setLoadError(t('proxy.unsavedChangesWarning') + ' ' + t('common.refresh'))
-      return
-    }
-    const mappingRecord: Record<string, ModelMapping> = {}
-    for (const mapping of mappings) {
-      mappingRecord[mapping.requestModel] = mapping
-    }
-
-    const success = await saveAppConfig({
-      modelMappings: mappingRecord,
-    })
-
-    if (success) {
-      setModelMappings(mappings)
-      setOriginalMappings([...mappings])
-      setHasChanges(false)
-      toast({
-        title: t('providers.updateSuccess'),
-        description: t('proxy.configSaved'),
-      })
-    } else {
-      toast({
-        title: t('providers.updateFailed'),
-        description: t('proxy.configSaveFailed'),
-        variant: 'destructive',
-      })
-    }
-  }
-
-  const handleReset = () => {
-    setMappings([...originalMappings])
-    setHasChanges(false)
-    toast({
-      description: t('proxy.changesDiscarded'),
+      description: t('proxy.mappingDeletedSaved', { model: requestModel }),
     })
   }
 
@@ -310,10 +259,7 @@ export function ModelMappingConfig({ onConfigChange }: ModelMappingConfigProps) 
     })
 
     if (success) {
-      setMappings(defaultMappings)
       setModelMappings(defaultMappings)
-      setOriginalMappings(defaultMappings)
-      setHasChanges(false)
       setIsRestoreDialogOpen(false)
       toast({
         title: t('providers.updateSuccess'),
@@ -423,39 +369,11 @@ export function ModelMappingConfig({ onConfigChange }: ModelMappingConfigProps) 
   }
 
   return (
-    <Card className={hasChanges ? 'ring-2 ring-warning/40' : ''}>
+    <Card>
       <CardHeading icon={ArrowRight} title={t('proxy.modelMappingConfig')} description={t('proxy.modelMappingDesc')} />
       <CardContent className="space-y-6">
         {loadError && <LoadError message={loadError} onRetry={() => { void loadTargets() }} />}
-        {hasChanges && (
-          <div className="rounded-xl border border-warning/30 bg-warning/10 p-4">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex items-center gap-2 text-sm">
-                <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
-                <span className="font-medium text-foreground">{t('proxy.unsavedChangesHint')}</span>
-              </div>
-              <div className="flex shrink-0 gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={handleReset}
-                  disabled={isLoading}
-                >
-                  <RotateCcw className="h-4 w-4 mr-2" />
-                  {t('common.reset')}
-                </Button>
-                <Button
-                  size="sm"
-                  onClick={handleSaveAll}
-                  disabled={isLoading}
-                >
-                  <Save className="h-4 w-4 mr-2" />
-                  {isLoading ? t('providers.saving') : t('proxy.saveConfig')}
-                </Button>
-              </div>
-            </div>
-          </div>
-        )}
+        <p className="text-xs text-muted-foreground">{t('proxy.mappingSavedImmediately')}</p>
 
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="relative min-w-[12rem] flex-1">
@@ -556,8 +474,8 @@ export function ModelMappingConfig({ onConfigChange }: ModelMappingConfigProps) 
                           <Button
                             variant="ghost"
                             size="icon"
-                            onClick={() => handleDeleteMapping(mapping.requestModel)}
-                            disabled={isBuiltInMapping}
+                            onClick={() => void handleDeleteMapping(mapping.requestModel)}
+                            disabled={isBuiltInMapping || isSaving}
                             className="h-8 w-8 text-destructive hover:text-destructive hover:bg-destructive/10"
                             title={isBuiltInMapping ? t('proxy.builtInMappingReadonly') : t('common.delete')}
                             aria-label={`${t('common.delete')} ${mapping.requestModel}`}
@@ -699,8 +617,9 @@ export function ModelMappingConfig({ onConfigChange }: ModelMappingConfigProps) 
             <Button variant="outline" onClick={handleCloseDialog}>
               {t('common.cancel')}
             </Button>
-            <Button onClick={handleSaveMapping}>
-              {editingMapping ? t('providers.updateSuccess') : t('common.add')}
+            <Button onClick={() => void handleSaveMapping()} disabled={isSaving} data-mapping-save="">
+              {isSaving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              {editingMapping ? t('common.save') : t('common.add')}
             </Button>
           </DialogFooter>
         </DialogContent>
