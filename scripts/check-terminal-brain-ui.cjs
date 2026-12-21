@@ -129,7 +129,11 @@ app.whenReady().then(async () => {
     assert.match(toolMessage.content, /nothing to commit/)
     assert.match(requests[0].messages[0].content, /T1 "后端": shell/, 'the system prompt lists the shared terminal')
     await screenshot('3-answer')
-    // Without the avatar the chat is wide enough for the tabs and the model controls on one row.
+    // Without the avatar and the note (the note is there by default) the chat is wide enough for the tabs and the
+    // model controls on one row.
+    await wait(`document.querySelector('button[aria-label="Hide Daily Todo"]')?.disabled === false`, 'the note can be closed')
+    await js(`document.querySelector('button[aria-label="Hide Daily Todo"]').click()`)
+    await wait(`!document.querySelector('.daily-todo-note')`, 'note closed')
     await js(`[...document.querySelectorAll('button')].find(button => button.textContent.trim() === 'Hide avatar').click()`)
     await wait(`!!document.querySelector('.companion-layout.is-avatar-hidden')`, 'avatar hidden')
     await sleep(200)

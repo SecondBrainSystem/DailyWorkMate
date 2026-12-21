@@ -28,27 +28,27 @@ export function Settings() {
       <PageHeader icon={SettingsIcon} title={t('settings.title')} description={t('settings.description')} />
 
       <Tabs value={activeTab} onValueChange={value => setParams({ tab: value })} className="w-full">
-        <TabsList className="flex w-full flex-wrap h-auto">
+        <TabsList className="flex h-auto w-fit max-w-full flex-wrap">
           {tabs.map(({ value, icon: Icon, label }) => (
-            <TabsTrigger key={value} value={value} className="flex flex-1 items-center gap-2 py-2">
+            <TabsTrigger key={value} value={value} className="flex items-center gap-1.5">
               <Icon className="h-4 w-4" />
               <span>{label}</span>
             </TabsTrigger>
           ))}
         </TabsList>
 
-        <TabsContent value="appearance" className="mt-6">
+        <TabsContent value="appearance">
           <AppearanceSettings />
         </TabsContent>
 
-        <TabsContent value="general" className="mt-6">
+        <TabsContent value="general">
           <GeneralSettings />
         </TabsContent>
 
-        <TabsContent value="data" className="mt-6">
+        <TabsContent value="data">
           <DataManagement />
         </TabsContent>
-        <TabsContent value="about" className="mt-6">
+        <TabsContent value="about">
           <Suspense fallback={<p role="status">{t('common.loading')}</p>}><About /></Suspense>
         </TabsContent>
       </Tabs>

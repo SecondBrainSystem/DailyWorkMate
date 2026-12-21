@@ -38,10 +38,12 @@ const workspaceTabs = [
 ] as const
 
 /**
- * The only proxy switch, theme picker and language switch in the app;
- * pages link here instead of repeating these controls.
+ * The window's toolbar, drawn where the title bar was (a macOS unified toolbar): the sidebar switch, the tabs of a
+ * sidebar entry with several pages (`navSlot`, filled by SectionLayout), the shown page's title and actions
+ * (`pageSlot`, filled by PageHeader), and the only proxy switch, theme picker and language switch in the app; pages
+ * link here instead of repeating these controls. Empty parts of the bar move the window.
  */
-export function Header() {
+export function Header({ pageSlot, navSlot }: { pageSlot: (element: HTMLDivElement | null) => void; navSlot: (element: HTMLDivElement | null) => void }) {
   const { t } = useTranslation()
   const { theme, setTheme, isDark } = useTheme()
   const { setLanguage, sidebarHidden, toggleSidebarHidden } = useSettingsStore(useShallow(state => ({ setLanguage: state.setLanguage, sidebarHidden: state.sidebarHidden, toggleSidebarHidden: state.toggleSidebarHidden })))
@@ -131,77 +133,85 @@ export function Header() {
   }
 
   const proxyAction = proxyEnabled ? serviceCount > 1 ? t('proxyStatus.stopAll') : t('proxyStatus.stop') : t('proxyStatus.start')
+  // The switch's selected segment already names a conversation page; its title would only repeat it.
+  const switchNamesPage = sidebarHidden && workspaceTabs.some(tab => tab.href === pathname)
 
   return (
-    <header className="app-topbar">
-      <div className="flex min-w-0 items-center gap-2">
-      <button
-        onClick={toggleSidebarHidden}
-        className="topbar-icon-btn"
-        title={sidebarHidden ? t('nav.showSidebar') : t('nav.hideSidebar')}
-        aria-label={sidebarHidden ? t('nav.showSidebar') : t('nav.hideSidebar')}
-        aria-pressed={!sidebarHidden}
-      >
-        <PanelLeft />
-      </button>
-
-      <div className="workspace-switch" role="tablist" aria-label={t('nav.switchWorkspace')}>
-        {workspaceTabs.map(({ href, labelKey, icon: Icon }) => (
-          <button
-            key={href}
-            role="tab"
-            aria-label={t(labelKey)}
-            aria-selected={pathname === href}
-            className="workspace-switch-tab"
-            onClick={() => guardedNavigate(href)}
-          >
-            <Icon aria-hidden="true" />
-            <span>{t(labelKey)}</span>
-          </button>
-        ))}
-      </div>
-
-      <div className={cn('proxy-pill', proxyEnabled && 'proxy-toggle-active')}>
-        <span className={cn('proxy-pill-dot', proxyLoading && 'animate-pulse')} />
-        <span className="proxy-pill-state">
-          {proxyEnabled ? t('dashboard.running') : t('dashboard.stopped')}
-        </span>
-        <button type="button" className="proxy-pill-label" title={t('proxyStatus.manage')} onClick={() => guardedNavigate('/proxy')}>
-          {listenerAddress({ host, port })}
-          {serviceCount > 1 && ` +${serviceCount - 1}`}
-        </button>
+    <header className={cn('app-topbar', switchNamesPage && 'is-page-named')}>
+      <div className="topbar-leading">
         <button
-          onClick={handleToggleProxy}
-          disabled={proxyLoading}
-          className={cn(
-            'proxy-pill-btn disabled:cursor-not-allowed disabled:opacity-60',
-            proxyEnabled && 'proxy-toggle-btn-active'
-          )}
-          title={proxyAction}
-          aria-label={proxyAction}
+          onClick={toggleSidebarHidden}
+          className="topbar-icon-btn"
+          title={sidebarHidden ? t('nav.showSidebar') : t('nav.hideSidebar')}
+          aria-label={sidebarHidden ? t('nav.showSidebar') : t('nav.hideSidebar')}
+          aria-pressed={!sidebarHidden}
         >
-          {proxyLoading ? (
-            <Loader2 className="h-3 w-3 animate-spin" />
-          ) : proxyEnabled ? (
-            <Pause className="h-3 w-3" />
-          ) : (
-            <Play className="h-3 w-3" />
-          )}
+          <PanelLeft />
         </button>
-      </div>
-      {forcedModel && (
-        <button type="button" className="inline-flex h-7 min-w-0 max-w-[16rem] items-center gap-1.5 rounded-full border border-warning/40 bg-warning/10 px-3 text-xs font-medium text-warning transition-colors hover:bg-warning/15" data-forced-model-pill={forcedModel}
-          title={t('header.forcedModelHint', { model: forcedModel })} onClick={() => guardedNavigate(FORCED_MODEL_SETTING)}>
-          <Crosshair className="h-3 w-3 shrink-0" aria-hidden="true" />
-          <span className="truncate">{t('header.forcedModel', { model: forcedModel })}</span>
-        </button>
-      )}
+
+        {/* With the sidebar shown its entries are one click away; hidden, the two conversation pages keep this switch. */}
+        {sidebarHidden && (
+          <div className="workspace-switch" role="tablist" aria-label={t('nav.switchWorkspace')}>
+            {workspaceTabs.map(({ href, labelKey, icon: Icon }) => (
+              <button
+                key={href}
+                role="tab"
+                aria-label={t(labelKey)}
+                aria-selected={pathname === href}
+                className="workspace-switch-tab"
+                onClick={() => guardedNavigate(href)}
+              >
+                <Icon aria-hidden="true" />
+                <span>{t(labelKey)}</span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="toolbar-nav" ref={navSlot} />
+      <div className="toolbar-page" ref={pageSlot} />
+
+      <div className="topbar-trailing">
+        <div className={cn('proxy-pill', proxyEnabled && 'proxy-toggle-active')}>
+          <span className={cn('proxy-pill-dot', proxyLoading && 'animate-pulse')} />
+          <span className="proxy-pill-state">
+            {proxyEnabled ? t('dashboard.running') : t('dashboard.stopped')}
+          </span>
+          <button type="button" className="proxy-pill-label" title={t('proxyStatus.manage')} onClick={() => guardedNavigate('/proxy')}>
+            {listenerAddress({ host, port })}
+            {serviceCount > 1 && ` +${serviceCount - 1}`}
+          </button>
+          <button
+            onClick={handleToggleProxy}
+            disabled={proxyLoading}
+            className={cn(
+              'proxy-pill-btn disabled:cursor-not-allowed disabled:opacity-60',
+              proxyEnabled && 'proxy-toggle-btn-active'
+            )}
+            title={proxyAction}
+            aria-label={proxyAction}
+          >
+            {proxyLoading ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : proxyEnabled ? (
+              <Pause className="h-3 w-3" />
+            ) : (
+              <Play className="h-3 w-3" />
+            )}
+          </button>
+        </div>
+        {forcedModel && (
+          <button type="button" className="forced-model-pill" data-forced-model-pill={forcedModel}
+            title={t('header.forcedModelHint', { model: forcedModel })} onClick={() => guardedNavigate(FORCED_MODEL_SETTING)}>
+            <Crosshair className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span className="truncate">{t('header.forcedModel', { model: forcedModel })}</span>
+          </button>
+        )}
+        <span className="topbar-divider" aria-hidden="true" />
         <button
           onClick={() => useShortcutHelp.getState().setOpen(true)}
-          className="topbar-icon-btn"
+          className="topbar-icon-btn topbar-shortcuts"
           title={t('shortcuts.title') + ' (' + shortcutLabel('Mod+/') + ')'}
           aria-label={t('shortcuts.title')}
           aria-keyshortcuts="Control+/"

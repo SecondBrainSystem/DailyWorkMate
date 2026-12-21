@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlertCircle, ArrowDown, ArrowUpRight, Bot, Briefcase, ChevronLeft, ChevronsDown, ChevronsUp, CodeXml, Cpu, Eye, EyeOff, FileText, ListTodo, Paperclip, Folder, FolderCog, History, LoaderCircle, Maximize2, Mic, Minimize2, Pencil, Plus, RefreshCw, Send, Settings2, Sparkles, Square, Terminal, Upload, Volume2, VolumeX, X } from 'lucide-react'
+import { AlertCircle, ArrowDown, ArrowUpRight, Bot, Briefcase, ChevronLeft, CodeXml, Cpu, Eye, EyeOff, FileText, ListTodo, Paperclip, Folder, FolderCog, History, LoaderCircle, Maximize2, Mic, Minimize2, Pencil, Plus, RefreshCw, Send, Settings2, Sparkles, Square, Terminal, Upload, Volume2, VolumeX, X } from 'lucide-react'
 import { ErrorText } from '@/components/ui/error-text'
 import { JumpLink } from '@/components/ui/jump-link'
 import { inOtherField, popoverOpen, shortcutLabel, useShortcuts } from '@/lib/shortcuts'
@@ -74,8 +74,6 @@ const VIEW_KEY = 'dailyworkmate.companion.view'
 const readView = () => { try { const view = localStorage.getItem(VIEW_KEY) || 'chat'; return view === 'command' ? 'agent' : view } catch { return 'chat' } }
 const STAGE_OPTIONS_KEY = 'dailyworkmate.companion.stageOptions'
 // Work and Terminal can fold everything above the sessions into the tab row, leaving the space to the terminal.
-const COMPACT_HEADER_KEY = 'dailyworkmate.companion.compactHeader'
-const readCompactHeader = () => { try { return localStorage.getItem(COMPACT_HEADER_KEY) === 'true' } catch { return false } }
 const readStageOptions = () => { try { return localStorage.getItem(STAGE_OPTIONS_KEY) === 'true' } catch { return false } }
 type View = 'chat' | 'agent' | 'terminal'
 const saveView = (view: View) => { try { localStorage.setItem(VIEW_KEY, view) } catch { /* per-viewer convenience only */ } }
@@ -119,10 +117,8 @@ export function Companion({ visible = true }: { visible?: boolean }) {
   // Avatar and reading options stay folded under the avatar until opened.
   const [stageOptionsOpen, setStageOptionsOpen] = useState(readStageOptions)
   const saveStageOptions = (open: boolean) => { setStageOptionsOpen(open); try { localStorage.setItem(STAGE_OPTIONS_KEY, String(open)) } catch { /* per-viewer convenience only */ } }
-  const [compactHeader, setCompactHeader] = useState(readCompactHeader)
   // The Terminal panel renders its options button into this slot of the control row (see TerminalPanel).
   const [terminalToolsSlot, setTerminalToolsSlot] = useState<HTMLDivElement | null>(null)
-  const toggleCompactHeader = () => setCompactHeader(value => { try { localStorage.setItem(COMPACT_HEADER_KEY, String(!value)) } catch { /* per-viewer convenience only */ } return !value })
   // The Terminal panel (and its host process) loads the first time it is opened, then stays mounted.
   const [terminalMounted, setTerminalMounted] = useState(false)
   const [remoteFolderOpen, setRemoteFolderOpen] = useState(false)
@@ -1143,11 +1139,11 @@ export function Companion({ visible = true }: { visible?: boolean }) {
     setFoldersOpen(false)
   }, showError, chatView && !foldersOpen ? files => { void attachFiles(files) } : undefined)
 
-  return <div {...drop.handlers} ref={page} className={'companion-page' + (!chatView ? ' is-work' : '') + (!chatView && compactHeader ? ' is-header-collapsed' : '') + (focusMode.active ? ' is-focus-mode' : '')} data-companion-ready={!!snapshot && !!conversation && !historyBusy}>
+  return <div {...drop.handlers} ref={page} className={'companion-page' + (!chatView ? ' is-work' : '') + (focusMode.active ? ' is-focus-mode' : '')} data-companion-ready={!!snapshot && !!conversation && !historyBusy}>
     {drop.dragging && <div className="folder-drop-overlay" role="status"><Folder size={30} /><span>{t(chatView && !foldersOpen ? 'companion.page.dropOverlayChat' : 'companion.page.dropOverlay')}</span></div>}
-    <PageHeader icon={Sparkles} title={copy.title} description={copy.subtitle} actions={<><button type="button" role="switch" aria-checked={speechEnabled} aria-label={t('companion.page.readRepliesAloud')} className="companion-speech-switch" disabled={savingControl || !snapshot} onClick={() => { void toggleSpeech() }}>{speechEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}{speechEnabled ? t('companion.page.readAloudOn') : t('companion.page.readAloudOff')}</button>
-      {chatView && <Button variant="outline" size="sm" disabled={locked || !snapshot} onClick={() => { void control(() => api.saveSettings({ ...settings, avatarVisible: !avatarVisible })) }}>{avatarVisible ? <EyeOff className="mr-2 h-3.5 w-3.5" /> : <Eye className="mr-2 h-3.5 w-3.5" />}{avatarVisible ? t('companion.page.hideAvatar') : t('companion.page.showAvatar')}</Button>}
-      <Button variant="outline" size="sm" disabled={locked || !snapshot} onClick={() => { setContinuous(false); voice.stop(); setSettingsOpen(true) }}><Settings2 className="mr-2 h-3.5 w-3.5" />{copy.settings}</Button></>} />
+    <PageHeader icon={Sparkles} title={copy.title} description={copy.subtitle} actions={<><button type="button" role="switch" aria-checked={speechEnabled} aria-label={t('companion.page.readRepliesAloud')} title={t('companion.page.readRepliesAloud')} className="companion-speech-switch" disabled={savingControl || !snapshot} onClick={() => { void toggleSpeech() }}>{speechEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}{speechEnabled ? t('companion.page.readAloudOn') : t('companion.page.readAloudOff')}</button>
+      {chatView && <Button variant="outline" size="sm" title={avatarVisible ? t('companion.page.hideAvatar') : t('companion.page.showAvatar')} disabled={locked || !snapshot} onClick={() => { void control(() => api.saveSettings({ ...settings, avatarVisible: !avatarVisible })) }}>{avatarVisible ? <EyeOff className="mr-2 h-3.5 w-3.5" /> : <Eye className="mr-2 h-3.5 w-3.5" />}{avatarVisible ? t('companion.page.hideAvatar') : t('companion.page.showAvatar')}</Button>}
+      <Button variant="outline" size="sm" title={copy.settings} disabled={locked || !snapshot} onClick={() => { setContinuous(false); voice.stop(); setSettingsOpen(true) }}><Settings2 className="mr-2 h-3.5 w-3.5" />{copy.settings}</Button></>} />
     {snapshot?.avatarModelError && dismissedAvatarError !== snapshot.avatarModelError && <p role="alert" className="companion-error"><span>{errorText(snapshot.avatarModelError)}</span><button aria-label={copy.cancel} onClick={() => setDismissedAvatarError(snapshot.avatarModelError || '')}><X size={13} /></button></p>}
     {snapshot?.warnings?.map(warning => <p key={warning} role="status" className="companion-notice">{errorText(warning)}</p>)}
     {chatView && voice.notice && <p role="status" className="mb-3 rounded-lg border border-[var(--glass-border)] bg-[var(--glass-bg)] px-4 py-3 text-sm text-[var(--text-secondary)]">{voice.notice}<button className="ml-3" aria-label={copy.cancel} onClick={voice.clearNotice}><X size={13} /></button></p>}
@@ -1210,9 +1206,6 @@ export function Companion({ visible = true }: { visible?: boolean }) {
               aria-busy={focusMode.pending} onClick={() => void focusMode.toggle()}>
               {focusMode.active ? <Minimize2 size={16} aria-hidden="true" /> : <Maximize2 size={16} aria-hidden="true" />}
             </button>}
-            {(workView || terminalOpen) && <button type="button" className="companion-icon-button companion-header-toggle" aria-expanded={!compactHeader}
-              aria-label={compactHeader ? t('companion.page.header.expand') : t('companion.page.header.collapse')} title={compactHeader ? t('companion.page.header.expandTitle') : t('companion.page.header.collapseTitle')}
-              onClick={toggleCompactHeader}>{compactHeader ? <ChevronsDown size={16} aria-hidden="true" /> : <ChevronsUp size={16} aria-hidden="true" />}</button>}
           </div>
         </div>
         {!runTab && isKiloFreeModel(shownModel) && <p className="companion-notice">{t('freeModels.kiloPrivacy')}</p>}

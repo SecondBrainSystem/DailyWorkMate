@@ -34,38 +34,38 @@ export function Models() {
       <PageHeader icon={Cpu} title={t('models.title')} description={t('models.description')} />
 
       <Tabs value={activeTab} onValueChange={handleTabChange} className="w-full">
-        <TabsList className="flex h-auto w-full flex-wrap">
-          <TabsTrigger value="list" className="flex items-center gap-2 py-2">
+        <TabsList className="flex h-auto w-fit max-w-full flex-wrap">
+          <TabsTrigger value="list" className="flex items-center gap-1.5">
             <Database className="h-4 w-4" />
             <span>{t('models.modelList')}</span>
           </TabsTrigger>
-          <TabsTrigger value="mapping" className="flex items-center gap-2 py-2">
+          <TabsTrigger value="mapping" className="flex items-center gap-1.5">
             <ArrowRight className="h-4 w-4" />
             <span>{t('models.modelMapping')}</span>
           </TabsTrigger>
-          <TabsTrigger value="groups" className="flex items-center gap-2 py-2">
+          <TabsTrigger value="groups" className="flex items-center gap-1.5">
             <GitBranch className="h-4 w-4" />
             <span>{t('models.routingGroups')}</span>
           </TabsTrigger>
-          <TabsTrigger value="prompts" className="flex items-center gap-2 py-2">
+          <TabsTrigger value="prompts" className="flex items-center gap-1.5">
             <Wrench className="h-4 w-4" />
             <span>{t('models.prompts')}</span>
           </TabsTrigger>
         </TabsList>
 
-        <TabsContent value="list" className="mt-6">
+        <TabsContent value="list">
           <ModelList />
         </TabsContent>
 
-        <TabsContent value="mapping" className="mt-6">
+        <TabsContent value="mapping">
           <ModelMappingConfig />
         </TabsContent>
 
-        <TabsContent value="groups" className="mt-6">
+        <TabsContent value="groups">
           <RoutingGroupsPanel />
         </TabsContent>
 
-        <TabsContent value="prompts" className="mt-6">
+        <TabsContent value="prompts">
           <ToolCallingPanel />
         </TabsContent>
       </Tabs>

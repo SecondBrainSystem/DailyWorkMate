@@ -17,15 +17,15 @@ The sidebar groups related features into six destinations, with their settings o
 | **Usage monitor** | Explore token usage, trends and model distribution; inspect request and application logs. |
 | **Model connections** | Manage providers and accounts, Ollama nodes, model lists and mappings. |
 | **API service** | Configure listeners, local API keys, load balancing, sessions, context and advanced options. |
-| **Settings** | Adjust theme, language, fonts and display preferences, and view application information. |
+| **Settings** | Adjust theme, language, fonts and display preferences, and view application information. **About** checks for updates of the application and of the OpenCode V2 runtime, and installs them. |
 
 ## Assistant and Daily Todo
 
 ![Assistant with a sample daily plan](docs/screenshots/assistant.png)
 
 - **Chat and plan:** streaming replies, conversation history and model selection, with an editable assistant name and persona.
-- **Todo notes:** a paper-style Markdown note appears when you open it with the list button in the chat tab row, mention DailyTodo, Daily or Todo, or when a related document is found in an authorized workspace; the same button (or ✕ on the note) hides it again. Notes support headings, nested checklists, tables, quotes and code.
-- **A folder for daily notes:** when no authorized folder looks like a Daily Todo folder, the note first asks where to keep them: **Choose location…** creates `DailyTodo` in a folder you pick, **Create in the app folder** creates it next to the assistant's data, and **Add later** uses a blank note for now (its **Create folder** button asks again). The new folder is authorized for editing and starts with today's empty note.
+- **Todo notes:** a paper-style Markdown note sits beside the chat from the start, also while there are no notes yet (then it is an empty page to write on). ✕ on the note hides it; the list button in the chat tab row brings it back. Notes support headings, nested checklists, tables, quotes and code.
+- **A folder for daily notes:** when no authorized folder looks like a Daily Todo folder, a `DailyNote` folder is created next to the assistant's data without a question, authorized for editing, and starts with today's empty note; the note says where it is. To keep the notes somewhere else, authorize a folder named like `DailyNote` or `DailyTodo` and pick it at the top of the note. If the folder cannot be created, the note shows why and offers **Choose location…**, **Create in the app folder** and **Add later** (a blank note for now; its **Create folder** button opens the choices again).
 - **Manage tasks directly:** each Markdown section heading has an **Add task** button that opens an inline form and inserts the new task directly below that heading. The bottom button still appends to the note. Edit and delete tasks with confirmation; switch between To do, Doing and Done. Edits preserve task details and subtasks, and saving checks for external file changes. Personal notes stay local; workspace notes follow folder permissions.
 - **Carry plans forward:** **Copy latest** duplicates the complete note. **Copy unfinished** carries over open tasks and unfinished subtasks. Copies use today's date and leave the original intact.
 - **Voice and character:** microphone input with live local transcription (text appears while you speak; a sentence starting or ending with "send"/"发送" or "run"/"运行" is sent without pressing Send), an optional spoken-reply switch, full or summarized reading, system voices, optional local speech and compatible speech APIs. Choose the included octopus, a custom image or a supported GLB/GLTF avatar.
@@ -102,7 +102,7 @@ The terminal uses a real PTY. On Windows, it supports **PowerShell, CMD, Git Bas
 - **Server tools in the side panel:** browse, edit, upload and download files; forward ports in both directions or through a SOCKS5 proxy; watch CPU, memory, disks, network and processes.
 - **Commands at hand:** saved snippets and a private command history that skips commands containing secrets. Ctrl+Shift+P opens terminals, servers and snippets by name.
 - **Output controls:** search (Ctrl+Shift+F), saving output to a file, clickable links, highlighted errors and addresses, selection copying, adjustable scrollback, display redraw and fullscreen focus mode.
-- **Same input everywhere:** type once into all panes of a tab. Pasting several lines that would run at once asks first.
+- **Same input everywhere:** switch on "Broadcast input" in the terminal options to type once into all panes of a tab. Pasting several lines that would run at once asks first.
 - **Appearance:** colour schemes, font, size (Ctrl+wheel), cursor and GPU acceleration.
 - **Controlled shutdown:** quitting waits for ordinary terminal and work processes to stop. Detected psmux sessions can be closed or retained, or quitting can be cancelled. Minimizing to the tray keeps the app running.
 

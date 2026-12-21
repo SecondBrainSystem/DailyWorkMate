@@ -5,6 +5,7 @@ import { registerCopyContextMenu } from './copyContextMenu'
 import { TrayManager } from '../tray/TrayManager'
 import { registerWindowInputFocus, restoreWindowInputFocus, withWindowInputFocus } from './inputFocus'
 import { readWindowState, trackWindowState, visibleBounds } from './state'
+import { titleBarOverlay, windowBackground, windowChrome } from './chrome'
 
 let mainWindow: BrowserWindow | null = null
 
@@ -46,8 +47,8 @@ export function createWindow(options: WindowOptions = {}): BrowserWindow {
     title,
     show,
     autoHideMenuBar: true,
-    frame: true,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1a1a1a' : '#ffffff',
+    ...windowChrome(process.platform, nativeTheme.shouldUseDarkColors),
+    backgroundColor: windowBackground(nativeTheme.shouldUseDarkColors),
     icon: app.isPackaged ? join(process.resourcesPath, 'build/icon.png') : join(app.getAppPath(), 'build/icon.png'),
   })
 
@@ -114,7 +115,16 @@ export function createWindow(options: WindowOptions = {}): BrowserWindow {
     }
   })
 
+  // The Windows caption buttons are drawn over the page's toolbar; they follow the theme chosen in the app
+  // (applyNativeTheme sets nativeTheme.themeSource from it), so they never show as a band of the other theme.
+  const window = mainWindow
+  const followTheme = () => {
+    if (!window.isDestroyed()) window.setTitleBarOverlay(titleBarOverlay(nativeTheme.shouldUseDarkColors))
+  }
+  if (process.platform === 'win32') nativeTheme.on('updated', followTheme)
+
   mainWindow.on('closed', () => {
+    nativeTheme.off('updated', followTheme)
     mainWindow = null
   })
 

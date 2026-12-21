@@ -4,6 +4,7 @@ import {
   Server,
   Settings2,
   FileText,
+  ScrollText,
   Settings,
   Key,
   Cpu,
@@ -61,7 +62,7 @@ export const sectionNavigation: Record<'monitor' | 'connections' | 'api', NavIte
   monitor: [
     { titleKey: 'nav.usage', href: '/monitor/usage', icon: LayoutDashboard },
     { titleKey: 'logs.requestLogs', href: '/monitor/requests', icon: FileText },
-    { titleKey: 'logs.appLogs', href: '/monitor/events', icon: FileText },
+    { titleKey: 'logs.appLogs', href: '/monitor/events', icon: ScrollText },
   ],
   connections: [
     { titleKey: 'nav.providers', href: '/connections/providers', icon: Server },

@@ -1,13 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CompanionAPI, CompanionMessage, CompanionSnapshot, TodoCopyMode, WorkspaceGrant } from '@shared/companion'
-import { DAILY_NOTE_LIMIT, dailyChatDraft, dailySourceId, discoverDailyTodos, mentionsDailyTodo, parseDailyMemo, rankDailySources, type DailyMemo, type DailyTodoDiscovery } from '@/lib/dailyTodo'
+import { DAILY_NOTE_LIMIT, dailyChatDraft, dailySourceId, discoverDailyTodos, parseDailyMemo, rankDailySources, type DailyMemo, type DailyTodoDiscovery } from '@/lib/dailyTodo'
 import { editMarkdownTask, setMarkdownTask, type TodoTaskEdit, type TodoTaskStatus } from '@shared/todoMarkdown'
 
 const emptyDiscovery: DailyTodoDiscovery = { sources: [], matched: false, errors: [], limited: false }
-// Global (every workspace): the user closed the note, or chose to add a Daily Todo folder later.
+// Global (every workspace): the user closed the note; and what was settled about a folder for the notes, so that one
+// is neither made nor offered a second time: 'later' (a blank note for now) or 'created' (a folder was made; when
+// its authorization is removed afterwards, it is not made again unasked).
 const HIDDEN_KEY = 'dailyworkmate.dailyTodo.hidden'
 const FOLDER_SETUP_KEY = 'dailyworkmate.dailyTodo.folderSetup'
+type FolderChoice = '' | 'later' | 'created'
 const readFlag = (key: string, value: string) => { try { return localStorage.getItem(key) === value } catch { return false } }
+const readFolderChoice = (): FolderChoice => {
+  try { const value = localStorage.getItem(FOLDER_SETUP_KEY); return value === 'later' || value === 'created' ? value : '' } catch { return '' }
+}
 const writeFlag = (key: string, value: string | null) => {
   try { if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, value) }
   catch (error) { console.warn('[DailyTodo] Save preference:', error) }
@@ -33,7 +39,11 @@ export function useDailyTodo({ api, workspaces, messages, workspaceId, active, b
   const [revision, setRevision] = useState(0)
   const [loading, setLoading] = useState(false)
   const [hidden, setHidden] = useState(() => readFlag(HIDDEN_KEY, 'true'))
-  const [folderLater, setFolderLater] = useState(() => readFlag(FOLDER_SETUP_KEY, 'later'))
+  const [folderChoice, setFolderChoice] = useState<FolderChoice>(readFolderChoice)
+  // The folder choices are shown when the user asks for them, or when the default folder could not be made.
+  const [asking, setAsking] = useState(false)
+  // The authorized folders for which the default folder was already tried, so a failure is not repeated.
+  const [autoTried, setAutoTried] = useState('')
   const [folderSetup, setFolderSetup] = useState<{ busy: '' | 'pick' | 'app'; error: string; created: string }>({ busy: '', error: '', created: '' })
   // Snapshot refreshes create new arrays. Only real authorization changes restart discovery.
   const grantsIdentity = JSON.stringify(workspaces.map(({ id, name, path, writable }) => ({ id, name, path, writable })))
@@ -46,10 +56,6 @@ export function useDailyTodo({ api, workspaces, messages, workspaceId, active, b
   const context = key + grantsIdentity + (source?.id || '')
   const currentContext = useRef(context)
   currentContext.current = context
-  // Looked for when a message is added or removed and when a reply ends, not for every streamed piece of the
-  // reply: the search reads the whole conversation.
-  const mentioned = useMemo(() => messages.some(message => mentionsDailyTodo(message.content)),
-    [messages.length, messages[0]?.id, messages[messages.length - 1]?.id, busy]) // eslint-disable-line react-hooks/exhaustive-deps
   const draft = useMemo(() => busy ? '' : dailyChatDraft(messages), [messages, busy])
 
   useEffect(() => {
@@ -62,11 +68,6 @@ export function useDailyTodo({ api, workspaces, messages, workspaceId, active, b
     try { localStorage.setItem(key, JSON.stringify(value)); setStorageError('') }
     catch (error) { setStorageError(String(error)); console.warn('[DailyTodo] Save note:', error) }
   }, [key])
-
-  useEffect(() => {
-    if (!memo || !mentioned || memo.enabled) return
-    save({ ...memo, enabled: true })
-  }, [mentioned, memo, save])
 
   useEffect(() => {
     // Keep the completed plan across new conversations and restarts. Manual edits always win.
@@ -181,7 +182,7 @@ export function useDailyTodo({ api, workspaces, messages, workspaceId, active, b
       if (currentContext.current === context) setWriteError(String(error))
     } finally { operating.current = false; setOperation(''); setRevision(value => value + 1) }
   }
-  const createFolder = async (location: 'pick' | 'app') => {
+  const createFolder = async (location: 'pick' | 'app', unasked = false) => {
     if (!api || folderSetup.busy) return
     setFolderSetup({ busy: location, error: '', created: '' })
     try {
@@ -189,29 +190,45 @@ export function useDailyTodo({ api, workspaces, messages, workspaceId, active, b
       if (!result) { setFolderSetup({ busy: '', error: '', created: '' }); return }
       // Show the new folder's note rather than a previously chosen personal note.
       save({ enabled: true, text: memo?.text || '', ...(memo?.edited ? { edited: true } : {}) })
-      writeFlag(FOLDER_SETUP_KEY, null); setFolderLater(false)
+      writeFlag(FOLDER_SETUP_KEY, 'created'); setFolderChoice('created'); setAsking(false)
       onSnapshot(result.snapshot)
       setFolderSetup({ busy: '', error: '', created: result.path })
     } catch (error) {
       console.warn('[DailyTodo] Create folder:', error)
+      // The choices show the reason and the ways on: another place, once more, or a blank note for now.
+      if (unasked) setAsking(true)
       setFolderSetup({ busy: '', error: error instanceof Error ? error.message : String(error), created: '' })
     }
   }
+  // The note is there without a folder too, and gets its default home without a question: DailyNote next to the
+  // assistant's data, made and authorized when it is missing. Once per set of authorized folders; not when one of
+  // them could not be looked through (the notes may be in it), and not after the user settled it another way.
+  const autoDue = scanned && !found.matched && !found.errors.length && !found.limited && !folderChoice && !asking && autoTried !== grantsIdentity
+  useEffect(() => {
+    if (!autoDue || !api || !active || hidden || folderSetup.busy) return
+    setAutoTried(grantsIdentity)
+    void createFolder('app', true)
+  }, [autoDue, api, active, hidden, folderSetup.busy, grantsIdentity]) // eslint-disable-line react-hooks/exhaustive-deps
+  const creating = !asking && (autoDue || folderSetup.busy === 'app')
   return {
-    visible: !hidden && (mentioned || !!memo?.enabled || found.matched),
-    /** No authorized folder looks like a Daily Todo folder: ask before showing the note, unless the user chose "later". */
-    folderSetup: !scanned ? 'checking' as const : found.matched ? 'done' as const : folderLater ? 'later' as const : 'ask' as const,
+    /** Shown until the user closes it, with or without notes: an empty note keeps its place beside the chat. */
+    visible: !hidden,
+    /**
+     * 'creating': the default folder is being made. 'ask': the folder choices are open. 'later': a blank note without
+     * a folder, which can still get one.
+     */
+    folderSetup: !scanned ? 'checking' as const : found.matched ? 'done' as const : asking ? 'ask' as const : creating ? 'creating' as const : 'later' as const,
     folderBusy: folderSetup.busy, folderError: folderSetup.error, folderCreated: folderSetup.created,
     createFolder: (location: 'pick' | 'app') => { void createFolder(location) },
-    postponeFolder: () => { writeFlag(FOLDER_SETUP_KEY, 'later'); setFolderLater(true); setFolderSetup({ busy: '', error: '', created: '' }) },
-    askFolder: () => { writeFlag(FOLDER_SETUP_KEY, null); setFolderLater(false) },
+    postponeFolder: () => { writeFlag(FOLDER_SETUP_KEY, 'later'); setFolderChoice('later'); setAsking(false); setFolderSetup({ busy: '', error: '', created: '' }) },
+    askFolder: () => setAsking(true),
     show: () => { writeFlag(HIDDEN_KEY, null); setHidden(false); save({ ...(memo || { text: '' }), enabled: true }) },
     hide: () => { writeFlag(HIDDEN_KEY, 'true'); setHidden(true) },
     sources, source, content, personal, draft, writable, operation, writeError, copiedPath, changeTask, editTask, copyToday,
     identity: context,
-    ready: !source || reading.id === source.id && !!reading.revision && !reading.error,
+    ready: !creating && (!source || reading.id === source.id && !!reading.revision && !reading.error),
     clearWriteError: () => setWriteError(''),
-    loading: loading || (!!source && (reading.id !== source.id || reading.loading)),
+    loading: loading || creating || (!!source && (reading.id !== source.id || reading.loading)),
     error: source && reading.id === source.id ? reading.error : '',
     discoveryErrors: found.errors, limited: found.limited, storageError,
     refresh: () => setRevision(value => value + 1),

@@ -2,6 +2,7 @@ import './branding'
 import { app, BrowserWindow, nativeTheme, dialog } from 'electron'
 import { join } from 'path'
 import { createWindow, getMainWindow, loadUrl, loadFile, openDevTools, toggleDevTools, confirmDiscardUnsavedChanges } from './window/manager'
+import { windowBackground } from './window/chrome'
 import { createTrayManager, TrayManager } from './tray/TrayManager'
 import { installApplicationMenu } from './window/appMenu'
 import { registerIpcHandlers } from './ipc/handlers'
@@ -174,7 +175,7 @@ async function setupApp(): Promise<void> {
   try {
     const theme = storeManager.getConfig().theme
     const dark = theme === 'dark' || (theme === 'system' && nativeTheme.shouldUseDarkColors)
-    mainWindow.setBackgroundColor(dark ? '#09090b' : '#ffffff')
+    mainWindow.setBackgroundColor(windowBackground(dark))
   } catch (error) { console.error('Unable to read startup theme:', error) }
 
   // Without a tray (some Linux desktops) the window must still load, or nothing would be visible at all.

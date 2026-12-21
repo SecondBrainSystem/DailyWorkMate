@@ -13,6 +13,7 @@ import {
   RefreshCw,
 } from 'lucide-react'
 import logoIcon from '@/assets/icons/icons.png'
+import { OpenCodeRuntimeCard } from '@/components/settings/OpenCodeRuntimeCard'
 
 type UpdatePhase = 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
 
@@ -419,6 +420,8 @@ export function About() {
             </div>
           )}
         </div>
+
+        <OpenCodeRuntimeCard />
 
         <div className="text-center space-y-3 pt-8 pb-4 border-t border-[var(--glass-border)] opacity-60">
           <p className="text-[11px] font-bold tracking-[0.2em] text-[var(--text-dim)] uppercase">

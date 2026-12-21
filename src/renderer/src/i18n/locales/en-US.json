@@ -127,7 +127,7 @@
     "hide": "Hide Daily Todo",
     "hideTitle": "Hide Daily Todo (reopen it from the chat tab row)",
     "setup": {
-      "title": "No Daily Todo folder yet",
+      "title": "Where to keep the notes",
       "body": "Create a {{folder}} folder for your daily todos (Markdown files). You can copy them day by day and check items off, and the assistant can read them.",
       "pick": "Choose location…",
       "pickHint": "Create {{folder}} inside a folder you choose",
@@ -137,7 +137,7 @@
       "failed": "Couldn't create the folder.",
       "create": "Create folder",
       "createTitle": "Create and authorize a {{folder}} folder",
-      "created": "Created and authorized {{path}}"
+      "created": "Notes are saved in {{path}}"
     },
     "discoveryWarning": "Some folders could not be checked",
     "limited": "Folder scan limit reached. Authorize the Daily/Todo folder directly to include deeper notes."
@@ -1597,6 +1597,8 @@
     "documentation": "Documentation",
     "reportIssue": "Report Issue",
     "appUpdates": "Application Updates",
+    "opencodeHint": "The runtime behind the Assistant's chat, Work sessions and the OpenCode free models.",
+    "opencodeDaily": "Official releases are checked once a day. Install a new one here.",
     "credits": "Made with ❤️ by the Open Source Community",
     "builtWith": "Built with Electron, React, TypeScript, Tailwind CSS, Zustand, Koa and other amazing open source projects."
   },
@@ -2319,12 +2321,6 @@
       "readAloudOff": "Read aloud off",
       "hideAvatar": "Hide avatar",
       "showAvatar": "Show avatar",
-      "header": {
-        "collapse": "Collapse header",
-        "expand": "Expand header",
-        "collapseTitle": "Fold the title, model and options rows into the tab bar to give the terminal more room",
-        "expandTitle": "Show the title, model and options rows again"
-      },
       "focus": {
         "exitLabel": "Exit focus mode",
         "enterLabel": "Enter focus mode",
@@ -2555,7 +2551,7 @@
     },
     "broadcast": {
       "label": "Broadcast input",
-      "start": "Broadcast input: type in one pane, every pane receives it",
+      "hint": "What you type in one pane goes to every pane of this tab, for running the same command on several servers. It applies to this tab only and is not saved.",
       "stop": "Stop broadcasting input",
       "on": "Broadcasting",
       "needsPanes": "Split the tab into panes first"

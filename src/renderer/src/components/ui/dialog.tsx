@@ -20,7 +20,7 @@ const DialogOverlay = React.forwardRef<
   <DialogPrimitive.Overlay
     ref={ref}
     className={cn(
-      "fixed inset-0 z-50 bg-overlay animate-in",
+      "dialog-overlay fixed z-50 bg-overlay animate-in",
       className
     )}
     {...props}
@@ -40,7 +40,7 @@ const DialogContent = React.forwardRef<
       ref={ref}
       className={cn(
         // Taller than the window (large font, small window) it scrolls instead of losing its title and buttons.
-        "fixed left-[50%] top-[50%] z-50 grid max-h-[calc(100dvh-2rem)] w-full max-w-lg translate-x-[-50%] translate-y-[-50%] gap-4 overflow-y-auto border bg-card p-6 shadow-overlay animate-in sm:rounded-2xl",
+        "dialog-sheet fixed left-[50%] z-50 grid max-h-[calc(100dvh-var(--topbar-height)-2rem)] w-full max-w-lg translate-x-[-50%] translate-y-[-50%] gap-5 overflow-y-auto border bg-card p-6 shadow-overlay animate-in sm:rounded-xl",
         className
       )}
       {...props}

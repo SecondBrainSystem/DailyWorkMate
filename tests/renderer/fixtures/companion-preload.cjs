@@ -92,7 +92,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   ...(process.argv.includes('--command-ui') ? { orchestration: {
     ...Object.fromEntries(['programs', 'list', 'get', 'create', 'send', 'approve', 'reject', 'stop', 'remove', 'editTask', 'retryTask', 'cancelTask', 'messageTask', 'taskPatch', 'applyTask', 'discardTask'].map(name => [name, (...args) => ipcRenderer.invoke('orchestration:' + name, ...args)])),
     onChange: listener => { const handler = (_event, id) => listener(id); ipcRenderer.on('orchestration:event', handler); return () => ipcRenderer.removeListener('orchestration:event', handler) },
-  } } : {}),
+  // The New session dialog asks which agent programs are installed; a check without those handlers has none.
+  } } : { orchestration: { programs: async () => [], onChange: () => () => {} } }),
   // The real channels of commander tabs, served by the real handlers in scripts/check-commander-ui.cjs.
   ...(process.argv.includes('--commander-ui') ? { commander: {
     ...Object.fromEntries(['state', 'stop', 'setup', 'clear'].map(name => [name, (...args) => ipcRenderer.invoke('commander:' + name, ...args)])),
@@ -133,7 +134,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     editTodoTask: (id, relativePath, change) => ipcRenderer.invoke('qa:daily:editTodoTask', id, relativePath, change),
     copyTodoToday: (id, relativePath, mode) => ipcRenderer.invoke('qa:daily:copyTodoToday', id, relativePath, mode),
     // QA: the folder picker is "cancelled", so the setup card stays and the call is recorded.
-    createDailyTodoFolder: async location => { record('createDailyTodoFolder', location); return null },
+    createDailyTodoFolder: async location => {
+      record('createDailyTodoFolder', location)
+      const failure = localStorage.getItem('companion-qa-daily-folder-error')
+      if (failure) throw new Error(failure)
+      return null
+    },
     openTerminal: input => ipcRenderer.invoke('qa:openTerminal', input),
     pollTerminal: (id, cursor) => ipcRenderer.invoke('qa:pollTerminal', id, cursor),
     writeTerminal: (id, data) => ipcRenderer.invoke('qa:writeTerminal', id, data),

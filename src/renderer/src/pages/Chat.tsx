@@ -786,19 +786,19 @@ export function Chat({ visible = true }: { visible?: boolean }) {
   }
 
   return (
-    <div data-chat-ready={historyReady && !historyBusy} className="flex min-h-[calc(100dvh-var(--page-chrome-height))] flex-col gap-3 lg:h-[calc(100vh-var(--page-chrome-height))] lg:min-h-[560px]">
+    <div data-chat-ready={historyReady && !historyBusy} className="chat-page flex min-h-[calc(100dvh-var(--surface-chrome-height))] flex-col gap-[var(--surface-gap)] lg:h-[calc(100vh-var(--surface-chrome-height))] lg:min-h-[560px]">
       <PageHeader
         icon={Bot}
         title={t('chat.title')}
         description={t('chat.description')}
         actions={<>
-          <Button variant="outline" size="sm" title={shortcutLabel('Mod+H')} aria-keyshortcuts="Control+H" onClick={() => { setHistoryOpen(true); void refreshHistory() }} disabled={historyBusy}>
+          <Button variant="outline" size="sm" title={t('chat.history.title') + ' (' + shortcutLabel('Mod+H') + ')'} aria-keyshortcuts="Control+H" onClick={() => { setHistoryOpen(true); void refreshHistory() }} disabled={historyBusy}>
             <History className="mr-2 h-4 w-4" />{t('chat.history.title')}
           </Button>
-          <Button variant="outline" size="sm" title={shortcutLabel('Mod+N')} aria-keyshortcuts="Control+N" onClick={() => void changeConversation()} disabled={!historyReady || historyBusy}>
+          <Button variant="outline" size="sm" title={t('chat.newChat') + ' (' + shortcutLabel('Mod+N') + ')'} aria-keyshortcuts="Control+N" onClick={() => void changeConversation()} disabled={!historyReady || historyBusy}>
             <Plus className="mr-2 h-4 w-4" />{t('chat.newChat')}
           </Button>
-          <Button variant="outline" size="sm" onClick={() => void changeConversation(undefined, true)} disabled={!historyReady || historyBusy || (messages.length === 0 && !input && attachments.length === 0 && !isReadingFiles && !isSending)}>
+          <Button variant="outline" size="sm" title={t('chat.deleteChat')} onClick={() => void changeConversation(undefined, true)} disabled={!historyReady || historyBusy || (messages.length === 0 && !input && attachments.length === 0 && !isReadingFiles && !isSending)}>
             <Trash2 className="mr-2 h-4 w-4" />{t('chat.deleteChat')}
           </Button>
         </>}
@@ -810,7 +810,7 @@ export function Chat({ visible = true }: { visible?: boolean }) {
       {openCodeModelsError && <LoadError message={openCodeModelsError} onRetry={() => { void loadWorkspace(true) }} retrying={isLoadingModels} />}
       {kiloModelsError && <LoadError message={kiloModelsError} onRetry={() => { void loadWorkspace(true) }} retrying={isLoadingModels} />}
 
-      <div className="rounded-xl border bg-card px-4 py-3 shadow-card">
+      <div className="glass-card px-5 py-3.5">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-3">
           <div className="flex w-full min-w-0 flex-none items-center gap-2 sm:w-auto">
           <Select value={model} onValueChange={chooseModel} disabled={modelMenuDisabled}>
@@ -836,9 +836,9 @@ export function Chat({ visible = true }: { visible?: boolean }) {
         {isKiloFreeModel(model) && <p className="mt-2 text-xs text-muted-foreground">{t('freeModels.kiloPrivacy')}</p>}
       </div>
 
-      <div className={cn('grid min-h-[440px] flex-1 gap-4 lg:min-h-0', !tasksCollapsed && 'lg:grid-cols-[240px_minmax(0,1fr)]')}>
+      <div className={cn('grid min-h-[440px] flex-1 gap-[var(--surface-gap)] lg:min-h-0', !tasksCollapsed && 'lg:grid-cols-[15rem_minmax(0,1fr)]')}>
         <Card className={cn('hidden min-h-0 flex-col overflow-hidden', !tasksCollapsed && 'lg:flex')}>
-          <div className="flex items-center gap-2 border-b px-4 py-3 font-semibold" title={t('chat.tasksHint')}>
+          <div className="flex items-center gap-2 border-b px-5 py-3.5 font-semibold" title={t('chat.tasksHint')}>
             <Sparkles className="h-4 w-4 text-primary" />{t('chat.tasks')}
             <Button variant="ghost" size="icon" className="ml-auto h-7 w-7" onClick={() => toggleTasks(true)} title={t('chat.collapseTasks')} aria-label={t('chat.collapseTasks')}><PanelLeftClose className="h-4 w-4" /></Button>
           </div>
@@ -879,7 +879,7 @@ export function Chat({ visible = true }: { visible?: boolean }) {
         </Card>
 
         <Card className="flex min-h-0 flex-col overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-3">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               {tasksCollapsed && <Button variant="ghost" size="icon" className="hidden h-8 w-8 lg:inline-flex" onClick={() => toggleTasks(false)} title={t('chat.showTasks')} aria-label={t('chat.showTasks')}><PanelLeftOpen className="h-4 w-4" /></Button>}
               <Badge variant={selectedPrompt ? 'default' : 'secondary'} className="max-w-[320px] truncate">
@@ -902,7 +902,7 @@ export function Chat({ visible = true }: { visible?: boolean }) {
             {selectedPrompt && <Button className={cn(!tasksCollapsed && 'lg:hidden')} variant="outline" size="sm" disabled={isSending} onClick={() => openPromptEditor(selectedPrompt)}><Pencil className="mr-1 h-3 w-3" />{t('common.edit')}</Button>}
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5" onScroll={event => { const el = event.currentTarget; followOutputRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 100 }}>
+          <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6" onScroll={event => { const el = event.currentTarget; followOutputRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 100 }}>
             {messages.length === 0 ? (
               <div className="flex h-full min-h-[260px] flex-col items-center justify-center text-center">
                 <div className="mb-4 rounded-2xl bg-primary/10 p-4"><Bot className="h-9 w-9 text-primary" /></div>
@@ -968,7 +968,7 @@ export function Chat({ visible = true }: { visible?: boolean }) {
           </div>
 
           <div
-            className={cn('border-t p-4 transition-colors', isDragging && 'bg-primary/10')}
+            className={cn('border-t px-6 py-4 transition-colors', isDragging && 'bg-primary/10')}
             onDragEnter={event => { event.preventDefault(); setIsDragging(true) }}
             onDragOver={event => event.preventDefault()}
             onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setIsDragging(false) }}

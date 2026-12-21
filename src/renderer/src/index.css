@@ -4,12 +4,15 @@
 @tailwind components;
 @tailwind utilities;
 
-.section-layout { display: flex; flex-direction: column; gap: 1.25rem; min-width: 0; }
-.section-navigation { display: flex; gap: 0.25rem; overflow-x: auto; padding: 0.25rem; border-bottom: 1px solid var(--glass-border); }
-.section-navigation-link { display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem; flex-shrink: 0; padding: 0.6rem 0.9rem; border-radius: 8px; color: var(--text-muted); font-size: 0.8rem; transition: background 150ms, color 150ms; }
-.section-navigation-link svg { width: 1rem; height: 1rem; }
-.section-navigation-link:hover { color: var(--text-primary); background: var(--bg-tertiary); }
-.section-navigation-link.is-active { color: var(--accent-primary); background: var(--accent-soft); box-shadow: inset 0 -2px var(--accent-primary); }
+.section-layout { display: flex; flex-direction: column; gap: var(--section-gap); min-width: 0; }
+/* The pages of one sidebar entry: a macOS segmented control in the toolbar (SectionLayout), so the page below starts
+   with its content instead of a second row of tabs. */
+.section-navigation { display: inline-flex; align-self: flex-start; max-width: 100%; gap: 2px; height: 1.875rem; overflow: hidden; padding: 2px; border-radius: var(--radius-control); background: var(--segment-track); }
+.section-navigation-link { display: inline-flex; align-items: center; justify-content: center; gap: 0.4375rem; flex-shrink: 0; padding: 0 0.75rem; border-radius: 6px; color: var(--text-secondary); font-size: 0.8125rem; font-weight: 500; white-space: nowrap; transition: background 150ms, color 150ms, box-shadow 150ms; }
+.section-navigation-link svg { width: 0.9375rem; height: 0.9375rem; flex-shrink: 0; }
+.section-navigation-link:hover { color: var(--text-primary); }
+.section-navigation-link.is-active { color: var(--text-primary); background: var(--segment-selected); box-shadow: var(--segment-shadow); font-weight: 600; }
+.section-navigation-link.is-active svg { color: var(--accent-primary); }
 .section-navigation-link:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: -2px; }
 
 /* App text is selectable, including headings, metadata and labels. xterm owns its own selection. */
@@ -22,7 +25,8 @@ body { user-select: text; -webkit-user-select: text; }
 
 /* ------------------------------------------------------------------ */
 /* Design tokens                                                       */
-/* One brand (violet) on cool neutrals; both themes share every role.  */
+/* macOS neutrals with the brand violet as the accent; both themes     */
+/* share every role.                                                   */
 /* ------------------------------------------------------------------ */
 
 :root {
@@ -34,30 +38,54 @@ body { user-select: text; -webkit-user-select: text; }
   text-rendering: optimizeLegibility;
   font-feature-settings: "cv11", "ss01";
 
-  --sidebar-width: 15rem;
-  --sidebar-collapsed-width: 72px;
-  --topbar-height: 2.5rem;
-  /* Height taken by the top bar and page padding; full-height pages subtract it. */
-  --page-chrome-height: 4.75rem;
-  --content-max-width: 1440px;
+  --sidebar-width: 13.5rem;
+  --sidebar-collapsed-width: 3.75rem;
+  /* The toolbar takes the title bar's place (src/main/window/chrome.ts, TITLE_BAR_HEIGHT). On Windows the system
+     reports the area left of its caption buttons through the titlebar-area variables; elsewhere they fall back to a
+     48 px bar with nothing on the right. */
+  --titlebar-height: env(titlebar-area-height, 48px);
+  --titlebar-controls-width: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));
+  /* One pixel taller than the caption buttons, so the toolbar's bottom hairline runs under them too. */
+  --topbar-height: calc(var(--titlebar-height) + 1px);
+
+  /* Spacing, in rem so it grows with the interface font size. One rhythm for every page:
+     window edge to content (page-pad), card to card (section-gap), card edge to its content (card-pad).
+     Work surfaces (Assistant, AI Chat) use the tighter surface-pad, since their panels are the content. */
+  --page-pad-y: 1.125rem;
+  --page-pad-x: 1.5rem;
+  --section-gap: 1.125rem;
+  --card-pad: 1.5rem;
+  --surface-pad: 0.875rem;
+  --surface-gap: 0.875rem;
+  /* Forms and tables stop growing here; only very wide windows reach it. */
+  --page-max: 92rem;
+  /* Chat text keeps a readable measure inside a wide panel. */
+  --reading-max: 50rem;
+  --radius-card: 14px;
+  --radius-control: 8px;
+  /* Height taken by the toolbar and the margin around a work surface; full-height surfaces subtract it. */
+  --surface-chrome-height: calc(var(--topbar-height) + 2 * var(--surface-pad));
 }
 
 html,
 html[data-theme="light"] {
   color-scheme: light;
 
-  /* Surfaces */
-  --bg-primary: #f5f6f8;
+  /* Surfaces: page and toolbar #f5f5f7 (the Windows caption buttons are drawn on the same colour), the sidebar a
+     shade darker, cards and fields white. */
+  --bg-primary: #f5f5f7;
   --bg-secondary: #ffffff;
-  --bg-tertiary: #eceef2;
-  --bg-deep: #e9ebf0;
-  --bg-sidebar: #fbfbfc;
+  --bg-tertiary: #ececf0;
+  --bg-deep: #e6e6ea;
+  --bg-sidebar: #ebebee;
+  --bg-toolbar: #f5f5f7;
+  --separator: rgba(0, 0, 0, 0.1);
 
-  /* "glass" names are kept for existing components; they are solid, quiet surfaces now. */
+  /* "glass" names are kept for existing components; they are solid, quiet surfaces. */
   --glass-bg: #ffffff;
-  --glass-bg-hover: #fafbfc;
-  --glass-border: rgba(16, 19, 35, 0.08);
-  --glass-border-hover: rgba(16, 19, 35, 0.15);
+  --glass-bg-hover: #fafafa;
+  --glass-border: rgba(0, 0, 0, 0.08);
+  --glass-border-hover: rgba(0, 0, 0, 0.16);
 
   /* Brand */
   --accent-primary: #5b4ee6;
@@ -67,16 +95,28 @@ html[data-theme="light"] {
   --accent-teal: #0f9f8a;
   --accent-soft: rgba(91, 78, 230, 0.08);
   --accent-soft-strong: rgba(91, 78, 230, 0.14);
+  /* The highlighted menu item: accent fill with white text (5.6:1). The selected sidebar row is a quiet tint with
+     accent-coloured text (6.4:1 on it), so the content keeps the eye. */
+  --selection-fill: #5b4ee6;
+  --menu-highlight: #5b4ee6;
+  --selection-soft: rgba(91, 78, 230, 0.11);
+  --selection-soft-text: #4338ca;
+
+  /* Segmented controls and borderless toolbar buttons */
+  --segment-track: rgba(0, 0, 0, 0.06);
+  --segment-selected: #ffffff;
+  --segment-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  --control-hover: rgba(0, 0, 0, 0.06);
 
   /* Chart series (validated for CVD separation and contrast on this surface) */
   --chart-primary: #5b4ee6;
   --chart-critical: #e5484d;
 
-  /* Text */
-  --text-primary: #15161d;
-  --text-secondary: #3a3d4a;
-  --text-muted: #5f6373;
-  --text-dim: #696d7d;
+  /* Text: muted and dim stay at least 4.5:1 on the page, the sidebar and white. */
+  --text-primary: #1d1d1f;
+  --text-secondary: #3a3a3f;
+  --text-muted: #5e5e64;
+  --text-dim: #67676c;
 
   /* Status: at least 4.5:1 as small text on white, on grey badges and on their own 10% tint. */
   --success: #0a7a50;
@@ -89,38 +129,40 @@ html[data-theme="light"] {
   --accent-success: var(--success);
   --accent-error: var(--error);
 
-  /* Elevation */
-  --shadow-xs: 0 1px 2px rgba(16, 19, 35, 0.05);
-  --shadow-sm: 0 1px 2px rgba(16, 19, 35, 0.04), 0 1px 3px rgba(16, 19, 35, 0.04);
-  --shadow-md: 0 4px 12px -2px rgba(16, 19, 35, 0.08), 0 2px 4px -2px rgba(16, 19, 35, 0.05);
-  --shadow-lg: 0 18px 48px -12px rgba(16, 19, 35, 0.22), 0 4px 12px -4px rgba(16, 19, 35, 0.08);
+  /* Elevation: hairlines and soft shadows, as macOS draws them */
+  --shadow-xs: 0 0.5px 1px rgba(0, 0, 0, 0.08);
+  /* Cards rest on the page: a hairline of shadow and a wide, faint one below. */
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 12px -6px rgba(0, 0, 0, 0.07);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05), 0 0 0 0.5px rgba(0, 0, 0, 0.03);
+  --shadow-md: 0 4px 14px -2px rgba(0, 0, 0, 0.1), 0 1px 3px rgba(0, 0, 0, 0.05);
+  --shadow-lg: 0 20px 50px -12px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(0, 0, 0, 0.1);
   --soft-sm: var(--shadow-sm);
   --soft-lg: var(--shadow-md);
   --glow-primary: 0 6px 20px -6px rgba(91, 78, 230, 0.45);
   --glow-secondary: 0 6px 20px -6px rgba(139, 92, 246, 0.4);
-  --overlay-bg: rgba(15, 17, 26, 0.36);
-  --neumorphic-inset-shadow: inset 0 1px 2px rgba(16, 19, 35, 0.08);
-  --neumorphic-inset-highlight: inset 0 0 0 1px rgba(16, 19, 35, 0.04);
+  --overlay-bg: rgba(0, 0, 0, 0.3);
+  --neumorphic-inset-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.08);
+  --neumorphic-inset-highlight: inset 0 0 0 1px rgba(0, 0, 0, 0.04);
 
   /* shadcn roles (HSL channels) */
-  --background: 225 17% 96.5%;
-  --foreground: 233 14% 10%;
+  --background: 240 11% 96.5%;
+  --foreground: 240 3% 12%;
   --card: 0 0% 100%;
-  --card-foreground: 233 14% 10%;
+  --card-foreground: 240 3% 12%;
   --popover: 0 0% 100%;
-  --popover-foreground: 233 14% 10%;
+  --popover-foreground: 240 3% 12%;
   --primary: 244 76% 60%;
   --primary-foreground: 0 0% 100%;
-  --secondary: 228 16% 94%;
-  --secondary-foreground: 233 14% 14%;
-  --muted: 228 16% 94.5%;
-  --muted-foreground: 229 8% 41%;
+  --secondary: 240 7% 93%;
+  --secondary-foreground: 240 3% 14%;
+  --muted: 240 7% 94%;
+  --muted-foreground: 240 3% 38%;
   --accent: 244 80% 96.5%;
   --accent-foreground: 244 55% 42%;
   --destructive: 358 64% 48%;
   --destructive-foreground: 0 0% 100%;
-  --border: 228 14% 89.5%;
-  --input: 228 13% 86%;
+  --border: 240 6% 88%;
+  --input: 240 5% 81%;
   --ring: 244 76% 60%;
   --radius: 10px;
 }
@@ -128,16 +170,18 @@ html[data-theme="light"] {
 html[data-theme="dark"] {
   color-scheme: dark;
 
-  --bg-primary: #0d0e12;
-  --bg-secondary: #14151b;
-  --bg-tertiary: #1c1e26;
-  --bg-deep: #09090c;
-  --bg-sidebar: #101116;
+  --bg-primary: #1e1e20;
+  --bg-secondary: #28282b;
+  --bg-tertiary: #313134;
+  --bg-deep: #18181a;
+  --bg-sidebar: #262629;
+  --bg-toolbar: #1e1e20;
+  --separator: rgba(255, 255, 255, 0.09);
 
-  --glass-bg: #14151b;
-  --glass-bg-hover: #181a21;
-  --glass-border: rgba(255, 255, 255, 0.07);
-  --glass-border-hover: rgba(255, 255, 255, 0.13);
+  --glass-bg: #28282b;
+  --glass-bg-hover: #2d2d30;
+  --glass-border: rgba(255, 255, 255, 0.08);
+  --glass-border-hover: rgba(255, 255, 255, 0.14);
 
   --accent-primary: #9488ff;
   --accent-primary-rgb: 148, 136, 255;
@@ -146,14 +190,23 @@ html[data-theme="dark"] {
   --accent-teal: #2dd4bf;
   --accent-soft: rgba(148, 136, 255, 0.1);
   --accent-soft-strong: rgba(148, 136, 255, 0.18);
+  --selection-fill: #5b4ee6;
+  --menu-highlight: #5b4ee6;
+  --selection-soft: rgba(148, 136, 255, 0.17);
+  --selection-soft-text: #c4bcff;
+
+  --segment-track: rgba(255, 255, 255, 0.07);
+  --segment-selected: #4a4a4f;
+  --segment-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --control-hover: rgba(255, 255, 255, 0.07);
 
   --chart-primary: #8a7cff;
   --chart-critical: #f2555a;
 
-  --text-primary: #ececf1;
-  --text-secondary: #c5c7d1;
-  --text-muted: #9c9fad;
-  --text-dim: #868a9c;
+  --text-primary: #f2f2f5;
+  --text-secondary: #d1d1d6;
+  --text-muted: #a5a5ab;
+  --text-dim: #919197;
 
   --success: #3ecf8e;
   --error: #f2555a;
@@ -162,34 +215,35 @@ html[data-theme="dark"] {
   --warning-rgb: 245 165 36;
   --error-rgb: 242 85 90;
 
-  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.025);
-  --shadow-md: 0 8px 24px -6px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.03);
-  --shadow-lg: 0 24px 64px -12px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --shadow-xs: 0 1px 1px rgba(0, 0, 0, 0.3);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3), inset 0 0.5px 0 rgba(255, 255, 255, 0.04);
+  --shadow-md: 0 8px 24px -6px rgba(0, 0, 0, 0.5), 0 0 0 0.5px rgba(255, 255, 255, 0.06);
+  --shadow-lg: 0 24px 64px -12px rgba(0, 0, 0, 0.65), 0 0 0 0.5px rgba(255, 255, 255, 0.1);
   --glow-primary: 0 6px 24px -6px rgba(148, 136, 255, 0.45);
   --glow-secondary: 0 6px 24px -6px rgba(183, 148, 255, 0.4);
-  --overlay-bg: rgba(0, 0, 0, 0.6);
+  --overlay-bg: rgba(0, 0, 0, 0.55);
   --neumorphic-inset-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.4);
   --neumorphic-inset-highlight: inset 0 0 0 1px rgba(255, 255, 255, 0.04);
 
-  --background: 230 16% 6%;
-  --foreground: 240 12% 93%;
-  --card: 231 13% 9%;
-  --card-foreground: 240 12% 93%;
-  --popover: 231 13% 10.5%;
-  --popover-foreground: 240 12% 93%;
+  --background: 240 3% 12%;
+  --foreground: 240 12% 95%;
+  --card: 240 3% 16.3%;
+  --card-foreground: 240 12% 95%;
+  --popover: 240 3% 18%;
+  --popover-foreground: 240 12% 95%;
   --primary: 246 80% 65%;
   --primary-foreground: 0 0% 100%;
-  --secondary: 231 12% 15%;
-  --secondary-foreground: 240 12% 93%;
-  --muted: 231 12% 13.5%;
-  --muted-foreground: 232 8% 65%;
-  --accent: 246 40% 17%;
+  --secondary: 240 3% 20%;
+  --secondary-foreground: 240 12% 95%;
+  --muted: 240 3% 18.5%;
+  --muted-foreground: 240 3% 66%;
+  --accent: 246 30% 24%;
   --accent-foreground: 246 100% 86%;
   --destructive: 358 66% 52%;
   --destructive-foreground: 0 0% 100%;
-  --border: 231 11% 17%;
-  --input: 231 11% 21%;
+  --border: 240 3% 23%;
+  --input: 240 3% 29%;
   --ring: 246 90% 72%;
   --radius: 10px;
 }
@@ -231,6 +285,12 @@ body {
   outline-color: var(--accent-primary);
 }
 
+/* A highlighted menu row is its own focus mark, as in macOS menus. */
+[role^="menuitem"]:focus-visible,
+[role="option"]:focus-visible {
+  outline: none;
+}
+
 /* ------------------------------------------------------------------ */
 /* App shell                                                           */
 /* ------------------------------------------------------------------ */
@@ -241,17 +301,6 @@ body {
   height: 100vh;
   overflow: hidden;
   background: var(--bg-primary);
-}
-
-/* Faint brand light in the top corner so the canvas is not flat. */
-.app-shell::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background:
-    radial-gradient(60rem 28rem at 100% -10%, rgba(var(--accent-primary-rgb), 0.07), transparent 60%),
-    radial-gradient(40rem 24rem at 20% -20%, rgba(var(--accent-primary-rgb), 0.04), transparent 60%);
 }
 
 .app-main {
@@ -267,20 +316,34 @@ body {
   flex: 1;
   overflow: auto;
   scrollbar-gutter: stable;
+  /* Drives the toolbar's hairline (see .app-topbar). */
+  scroll-timeline: --page-scroll block;
 }
 
+/* Pages use the width beside the sidebar, with an even margin around the content. Forms and tables stop growing at
+   --page-max, which only very wide windows reach; the work surfaces below never stop. */
 .app-page {
   width: 100%;
-  max-width: var(--content-max-width);
-  margin: 0 auto;
-  /* Keep in sync with --page-chrome-height (top bar + vertical padding). */
-  padding: 1rem 1.5rem 1.25rem;
+  max-width: calc(var(--page-max) + 2 * var(--page-pad-x));
+  margin-inline: auto;
+  padding: var(--page-pad-y) var(--page-pad-x);
   animation: page-in 0.28s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-@media (max-width: 767px) {
-  .app-page {
-    padding: 1rem 0.875rem 1.25rem;
+/* Work surfaces: the Assistant and AI Chat fill the window, with a slimmer margin around their panels
+   (keep in sync with --surface-chrome-height). */
+.app-page:has(> :is(.companion-page, .chat-page)) {
+  max-width: none;
+  padding: var(--surface-pad);
+}
+
+@media (max-width: 900px) {
+  :root {
+    --page-pad-y: 0.875rem;
+    --page-pad-x: 1rem;
+    --card-pad: 1.125rem;
+    --surface-pad: 0.625rem;
+    --surface-gap: 0.625rem;
   }
 }
 
@@ -295,7 +358,7 @@ body {
   }
 }
 
-/* Sidebar ---------------------------------------------------------- */
+/* Sidebar: a macOS source list ------------------------------------- */
 
 .app-sidebar {
   position: relative;
@@ -305,7 +368,7 @@ body {
   flex-direction: column;
   width: var(--sidebar-width);
   background: var(--bg-sidebar);
-  border-right: 1px solid var(--glass-border);
+  border-right: 1px solid var(--separator);
   transition: width 0.25s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
@@ -313,14 +376,17 @@ body {
   width: var(--sidebar-collapsed-width);
 }
 
+/* Level with the toolbar, and like it, dragging it moves the window. */
 .sidebar-brand {
   display: flex;
   align-items: center;
   gap: 0.625rem;
-  height: 3.5rem;
-  padding: 0 1rem;
+  height: var(--topbar-height);
+  padding: 0 1.125rem;
   flex-shrink: 0;
   overflow: hidden;
+  -webkit-app-region: drag;
+  user-select: none;
 }
 
 .is-collapsed .sidebar-brand {
@@ -328,19 +394,25 @@ body {
   padding: 0;
 }
 
+/* macOS keeps its traffic lights at the top left of the sidebar. */
+html[data-platform="mac"] .sidebar-brand {
+  padding-left: 5rem;
+}
+
+html[data-platform="mac"] .is-collapsed .sidebar-brand > * {
+  display: none;
+}
+
 .sidebar-brand-mark {
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
+  width: 1.625rem;
+  height: 1.625rem;
   flex-shrink: 0;
-  border-radius: 9px;
-  background: var(--glass-bg);
-  box-shadow: var(--shadow-xs), 0 0 0 1px var(--glass-border);
 }
 
 .sidebar-brand-name {
-  font-size: 0.8125rem;
+  font-size: 0.875rem;
   font-weight: 650;
   letter-spacing: -0.01em;
   color: var(--text-primary);
@@ -349,47 +421,45 @@ body {
 }
 
 .sidebar-brand-tag {
-  font-size: 0.6875rem;
-  color: var(--text-dim);
-  white-space: nowrap;
+  display: none;
 }
 
 .sidebar-scroll {
   flex: 1;
   overflow-x: hidden;
   overflow-y: auto;
-  padding: 0.25rem 0.625rem 0.75rem;
+  padding: 0.5rem 0.625rem 1rem;
 }
 
 .sidebar-section + .sidebar-section {
-  margin-top: 0.875rem;
+  margin-top: 1.125rem;
 }
 
+/* Section headings: small and grey, in sentence case, as in Finder and Mail. */
 .sidebar-section-label {
-  padding: 0.375rem 0.625rem 0.3125rem;
+  padding: 0 0.625rem 0.375rem;
   font-size: 0.6875rem;
   font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  letter-spacing: 0.01em;
   color: var(--text-dim);
   white-space: nowrap;
 }
 
+.is-collapsed .sidebar-section + .sidebar-section {
+  margin-top: 0;
+}
+
 .is-collapsed .sidebar-section-label {
   height: 1px;
-  margin: 0.5rem 0.75rem;
+  margin: 0.625rem 0.75rem;
   padding: 0;
   overflow: hidden;
   color: transparent;
-  background: var(--glass-border);
+  background: var(--separator);
 }
 
 .is-collapsed .sidebar-section:first-child .sidebar-section-label {
   display: none;
-}
-
-.sidebar-section + .sidebar-section:has(.sidebar-section-label) {
-  margin-top: 0.75rem;
 }
 
 .sidebar-nav-item {
@@ -397,26 +467,29 @@ body {
   display: flex;
   align-items: center;
   width: 100%;
-  min-height: 2.25rem;
-  padding: 0.375rem 0.625rem;
-  margin: 1px 0;
+  min-height: 2.125rem;
+  padding: 0.3125rem 0.625rem;
+  margin: 2px 0;
   border-radius: 8px;
-  font-size: 0.875rem;
+  font-size: 0.8125rem;
   font-weight: 500;
-  border: 1px solid transparent;
-  transition: background-color 0.15s ease, color 0.15s ease;
+  color: var(--text-primary);
+  transition: background-color 0.12s ease, color 0.12s ease;
   cursor: pointer;
 }
 
-.sidebar-nav-item svg {
-  width: 1.125rem;
-  height: 1.125rem;
+/* Entry icons carry the accent colour, as Finder's sidebar icons do. */
+.sidebar-nav-item > svg {
+  width: 1.0625rem;
+  height: 1.0625rem;
   flex-shrink: 0;
   stroke-width: 1.85;
+  color: var(--accent-primary);
 }
 
 .sidebar-nav-item.collapsed {
   justify-content: center;
+  min-height: 2.25rem;
   padding-left: 0;
   padding-right: 0;
 }
@@ -425,18 +498,15 @@ body {
   gap: 0.625rem;
 }
 
-.sidebar-nav-item.inactive {
-  color: var(--text-muted);
-}
-
 .sidebar-nav-item.inactive:hover {
-  color: var(--text-primary);
-  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  background: var(--control-hover);
 }
 
+/* The selected row: a quiet accent tint with accent text, so the sidebar marks the place without outweighing the
+   page beside it. */
 .sidebar-nav-item.active {
-  color: var(--accent-primary);
-  background: var(--accent-soft);
+  color: var(--selection-soft-text);
+  background: var(--selection-soft);
   font-weight: 600;
 }
 
@@ -484,22 +554,9 @@ body {
   margin: 0;
 }
 
-.sidebar-nav-item.active::before {
-  content: "";
-  position: absolute;
-  left: -0.625rem;
-  top: 50%;
-  width: 3px;
-  height: 1.125rem;
-  border-radius: 0 3px 3px 0;
-  background: var(--accent-primary);
-  transform: translateY(-50%);
-}
-
 .sidebar-footer {
   flex-shrink: 0;
   padding: 0.625rem;
-  border-top: 1px solid var(--glass-border);
 }
 
 .sidebar-collapse-btn {
@@ -507,10 +564,10 @@ body {
   align-items: center;
   gap: 0.625rem;
   width: 100%;
-  min-height: 2.25rem;
-  padding: 0.375rem 0.625rem;
+  min-height: 2rem;
+  padding: 0.25rem 0.625rem;
   border-radius: 8px;
-  font-size: 0.8125rem;
+  font-size: 0.75rem;
   color: var(--text-muted);
   background: transparent;
   border: none;
@@ -524,7 +581,7 @@ body {
 }
 
 .sidebar-collapse-btn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  background: var(--control-hover);
   color: var(--text-primary);
 }
 
@@ -543,10 +600,10 @@ body {
   left: calc(100% + 10px);
   top: 50%;
   transform: translate(-4px, -50%);
-  padding: 0.3125rem 0.625rem;
+  padding: 0.25rem 0.5rem;
   background: var(--text-primary);
-  border-radius: 7px;
-  font-size: 0.8125rem;
+  border-radius: 6px;
+  font-size: 0.75rem;
   font-weight: 500;
   color: var(--bg-secondary);
   white-space: nowrap;
@@ -568,61 +625,121 @@ body {
   display: none;
 }
 
-/* Top bar ---------------------------------------------------------- */
+/* Toolbar, in the title bar's place --------------------------------- */
+
+/* The page's scroll position reaches the toolbar, its sibling, through this scope. */
+.app-main {
+  timeline-scope: --page-scroll;
+}
 
 .app-topbar {
   position: relative;
   z-index: 5;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
+  gap: 0.875rem;
   height: var(--topbar-height);
   flex-shrink: 0;
-  padding: 0 1.25rem 0 1.75rem;
-  border-bottom: 1px solid var(--glass-border);
+  /* Room on the right for the Windows caption buttons (0 elsewhere). */
+  padding: 0 calc(var(--titlebar-controls-width) + 0.75rem) 0 0.75rem;
+  /* The hairline appears once the page has scrolled under the bar, as in macOS; at the top the bar and the page
+     are one surface. It follows the scroll position (no clock), so an idle window draws nothing. */
+  border-bottom: 1px solid transparent;
+  animation: topbar-edge linear both;
+  animation-timeline: --page-scroll;
+  animation-range: 0 1.25rem;
   /* No backdrop blur: the bar sits above the scrolling content, never over it, so there is nothing to blur,
      and the filter was applied again on every frame drawn anywhere in the window. */
-  background: color-mix(in srgb, var(--bg-primary) 82%, transparent);
+  background: var(--bg-toolbar);
+  -webkit-app-region: drag;
+  user-select: none;
+  container: toolbar / inline-size;
 }
 
-@media (max-width: 767px) {
-  .app-topbar {
-    padding: 0 0.75rem 0 1rem;
+@keyframes topbar-edge {
+  to {
+    border-bottom-color: var(--separator);
   }
+}
+
+/* Controls stay clickable; the empty bar between them moves the window, and a double click maximizes it. */
+.app-topbar :is(button, a, input, select, textarea, label, [role="button"], [role="tab"], [role="switch"], [tabindex], .page-header-title) {
+  -webkit-app-region: no-drag;
+}
+
+/* With the sidebar hidden, the macOS traffic lights are over the toolbar. */
+html[data-platform="mac"] .is-sidebar-hidden .app-topbar {
+  padding-left: 5rem;
+}
+
+.topbar-leading,
+.topbar-trailing {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.topbar-trailing {
+  gap: 0.375rem;
+}
+
+/* The pages of one sidebar entry (SectionLayout), as tabs in the toolbar. Empty on other pages. */
+.toolbar-nav {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+}
+
+.toolbar-nav:empty {
+  display: none;
+}
+
+.toolbar-page {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  min-width: 0;
+}
+
+.topbar-divider {
+  width: 1px;
+  height: 1.125rem;
+  margin: 0 0.375rem;
+  background: var(--separator);
 }
 
 .topbar-icon-btn {
   display: grid;
   place-items: center;
-  width: 1.75rem;
-  height: 1.75rem;
-  border-radius: 8px;
-  color: var(--text-muted);
+  width: 1.875rem;
+  height: 1.875rem;
+  border-radius: var(--radius-control);
+  color: var(--text-secondary);
   transition: background-color 0.15s ease, color 0.15s ease;
 }
 
 .topbar-icon-btn:hover {
   color: var(--text-primary);
-  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  background: var(--control-hover);
 }
 
 .topbar-icon-btn svg {
   width: 1rem;
   height: 1rem;
+  stroke-width: 1.75;
 }
 
-/* Assistant | AI Chat segmented switch */
+/* Assistant | AI Chat: a macOS segmented control */
 .workspace-switch {
   display: inline-flex;
   flex-shrink: 0;
   align-items: center;
   gap: 2px;
-  height: 1.75rem;
+  height: 1.875rem;
   padding: 2px;
-  border-radius: 8px;
-  border: 1px solid var(--glass-border);
-  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+  border-radius: var(--radius-control);
+  background: var(--segment-track);
 }
 
 .workspace-switch-tab {
@@ -630,12 +747,12 @@ body {
   align-items: center;
   gap: 0.375rem;
   height: 100%;
-  padding: 0 0.625rem;
-  border-radius: 7px;
+  padding: 0 0.75rem;
+  border-radius: 6px;
   font-size: 0.8125rem;
   font-weight: 500;
   white-space: nowrap;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
 }
 
@@ -650,28 +767,22 @@ body {
 }
 
 .workspace-switch-tab[aria-selected='true'] {
+  color: var(--text-primary);
+  background: var(--segment-selected);
+  box-shadow: var(--segment-shadow);
+}
+
+.workspace-switch-tab[aria-selected='true'] svg {
   color: var(--accent-primary);
-  background: var(--glass-bg);
-  box-shadow: var(--shadow-xs), 0 0 0 1px var(--glass-border);
-}
-
-@media (max-width: 640px) {
-  .workspace-switch-tab span {
-    display: none;
-  }
-}
-
-@media (min-width: 768px) and (max-width: 1100px) {
-  .app-sidebar:not(.is-collapsed) + .app-main .workspace-switch-tab span,
-  .app-sidebar:not(.is-collapsed) + .app-main .proxy-pill-label { display: none; }
 }
 
 .proxy-pill {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 0.5rem;
   height: 1.75rem;
-  padding: 0 0.1875rem 0 0.75rem;
+  padding: 0 0.25rem 0 0.75rem;
   border-radius: 999px;
   border: 1px solid var(--glass-border);
   background: var(--glass-bg);
@@ -740,15 +851,6 @@ body {
   white-space: nowrap;
 }
 
-@media (max-width: 520px) {
-  .proxy-pill-label {
-    display: none;
-  }
-  .proxy-pill-state { display: none; }
-  .app-topbar { gap: 0.4rem; padding-inline: 0.6rem; }
-  .proxy-pill { flex-shrink: 0; padding-left: 0.6rem; }
-}
-
 .proxy-toggle-active .proxy-pill-label {
   color: var(--text-primary);
 }
@@ -756,8 +858,8 @@ body {
 .proxy-pill-btn {
   display: grid;
   place-items: center;
-  width: 1.3125rem;
-  height: 1.3125rem;
+  width: 1.25rem;
+  height: 1.25rem;
   border-radius: 999px;
   color: var(--text-secondary);
   background: color-mix(in srgb, var(--text-primary) 7%, transparent);
@@ -779,6 +881,70 @@ body {
   background: color-mix(in srgb, var(--success) 22%, transparent);
 }
 
+/* API requests forced onto one model (Service settings); shown beside the proxy so it is never a surprise. */
+.forced-model-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-width: 0;
+  max-width: 14rem;
+  height: 1.75rem;
+  padding: 0 0.75rem;
+  border-radius: 999px;
+  border: 1px solid rgb(var(--warning-rgb) / 0.4);
+  background: rgb(var(--warning-rgb) / 0.1);
+  color: var(--warning);
+  font-size: 0.75rem;
+  font-weight: 500;
+  transition: background-color 0.15s ease;
+}
+
+.forced-model-pill:hover {
+  background: rgb(var(--warning-rgb) / 0.15);
+}
+
+/* A narrow toolbar gives up text before controls: the address, then the state and the switch labels. */
+@container toolbar (max-width: 56rem) {
+  .proxy-pill-label {
+    display: none;
+  }
+  .forced-model-pill {
+    max-width: 8rem;
+  }
+}
+
+/* The section tabs keep the shown page's name and the other pages' icons (their names stay as tooltips). */
+@container toolbar (max-width: 50rem) {
+  .section-navigation-link:not(.is-active) span {
+    display: none;
+  }
+  .section-navigation-link {
+    padding: 0 0.5625rem;
+  }
+}
+
+@container toolbar (max-width: 44rem) {
+  .proxy-pill-state,
+  .workspace-switch-tab span {
+    display: none;
+  }
+  .app-topbar {
+    gap: 0.375rem;
+  }
+}
+
+/* The narrowest window with the sidebar open (a toolbar this narrow has the sidebar beside it, which names the
+   page): every tab and action stays, as an icon; the title's text and the shortcut list (also on Ctrl+/) give up
+   their place. */
+@container toolbar (max-width: 34rem) {
+  .section-navigation-link span,
+  .app-topbar .topbar-divider,
+  .app-topbar .topbar-shortcuts,
+  .app-topbar .page-header-text {
+    display: none;
+  }
+}
+
 .drag-region {
   -webkit-app-region: drag;
 }
@@ -788,41 +954,46 @@ body {
 }
 
 /* ------------------------------------------------------------------ */
-/* Page header                                                         */
+/* Page header: the shown page's title and actions in the toolbar      */
 /* ------------------------------------------------------------------ */
 
-/* One compact row: small icon and title, actions on the right; the actions wrap only when they really do not fit. */
 .page-header {
   display: flex;
-  flex-wrap: wrap;
+  flex: 1 1 auto;
   align-items: center;
   justify-content: space-between;
-  gap: 0.5rem 1rem;
-  min-height: 2.25rem;
+  gap: 1rem;
+  min-width: 0;
+  min-height: 1.875rem;
 }
 
 .page-header-main {
   display: flex;
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   align-items: center;
-  gap: 0.625rem;
+  gap: 0.5rem;
   min-width: 0;
+}
+
+/* The workspace switch or the section tabs name the page already; the actions stay at the end of the bar. */
+.app-topbar:is(.is-page-named, :has(.toolbar-nav > *)) .page-header-main {
+  display: none;
+}
+
+.app-topbar:is(.is-page-named, :has(.toolbar-nav > *)) .page-header-actions {
+  margin-left: auto;
 }
 
 .page-header-icon {
   display: grid;
   place-items: center;
-  width: 1.75rem;
-  height: 1.75rem;
   flex-shrink: 0;
-  border-radius: 8px;
   color: var(--accent-primary);
-  background: var(--accent-soft);
 }
 
 .page-header-icon svg {
-  width: 1rem;
-  height: 1rem;
+  width: 1.0625rem;
+  height: 1.0625rem;
 }
 
 .page-header-text {
@@ -833,48 +1004,99 @@ body {
 }
 
 .page-header-title {
-  flex-shrink: 0;
-  font-size: 1.0625rem;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 0.9375rem;
   font-weight: 650;
   line-height: 1.3;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.012em;
   white-space: nowrap;
   color: var(--text-primary);
 }
 
 .page-header-actions {
   display: flex;
-  flex-wrap: wrap;
+  flex-shrink: 0;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.375rem;
+}
+
+/* Toolbar buttons are borderless until pointed at, as in macOS toolbars. */
+.app-topbar .page-header-actions :is(button, a) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4375rem;
+  height: 1.875rem;
+  min-height: 0;
+  padding: 0 0.625rem;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  box-shadow: none;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.app-topbar .page-header-actions :is(button, a):hover:not(:disabled) {
+  background: var(--control-hover);
+  color: var(--text-primary);
+}
+
+.app-topbar .page-header-actions :is(button, a) svg {
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  flex-shrink: 0;
+}
+
+.app-topbar .page-header-actions :is([aria-checked="true"], [aria-pressed="true"]) {
+  color: var(--accent-primary);
+}
+
+/* A narrow toolbar keeps the actions' icons; their labels stay the buttons' accessible names. */
+@container toolbar (max-width: 52rem) {
+  .app-topbar .page-header-actions :is(button, a) {
+    width: 1.875rem;
+    padding: 0;
+    gap: 0;
+    font-size: 0;
+  }
+  .app-topbar .page-header-actions :is(button, a) > span {
+    display: none;
+  }
 }
 
 /* Card heading icon tile (CardHeading) */
 .card-heading-icon {
   display: grid;
   place-items: center;
-  width: 2rem;
-  height: 2rem;
+  width: 2.25rem;
+  height: 2.25rem;
   flex-shrink: 0;
-  border-radius: 9px;
+  border-radius: 10px;
   color: var(--accent-primary);
   background: var(--accent-soft);
 }
 
 .card-heading-icon svg {
-  width: 1rem;
-  height: 1rem;
+  width: 1.0625rem;
+  height: 1.0625rem;
 }
 
 /* Preference rows (SettingRow / SettingList) */
+/* A macOS grouped list: white rows separated by hairlines. */
 .setting-list {
   border: 1px solid var(--glass-border);
   border-radius: 12px;
-  background: color-mix(in srgb, var(--text-primary) 1.5%, transparent);
+  background: var(--glass-bg);
 }
 
 .setting-list > .setting-row {
-  padding: 0.875rem 1rem;
+  padding: 0.875rem 1.125rem;
 }
 
 .setting-list > .setting-row + .setting-row {
@@ -888,22 +1110,37 @@ body {
 .glass-card {
   background: var(--glass-bg);
   border: 1px solid var(--glass-border);
-  border-radius: 14px;
-  box-shadow: var(--shadow-sm);
-  transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease, background-color 0.2s ease;
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
   isolation: isolate;
 }
 
 .glass-card-hover:hover {
   border-color: var(--glass-border-hover);
-  box-shadow: var(--shadow-md);
-  transform: translateY(-1px);
+  box-shadow: var(--shadow-sm);
 }
 
 .bg-overlay {
   background: var(--overlay-bg);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+}
+
+/* A modal dims the window below the toolbar and centres there, as a macOS sheet leaves the title bar alone; Windows
+   draws its caption buttons in that bar and could not dim them. Fullscreen has no toolbar. */
+.dialog-overlay {
+  inset: var(--topbar-height) 0 0 0;
+}
+
+.dialog-sheet {
+  top: calc(50% + var(--topbar-height) / 2);
+}
+
+:root:fullscreen .dialog-overlay {
+  inset: 0;
+}
+
+:root:fullscreen .dialog-sheet {
+  top: 50%;
 }
 
 .border-subtle {
