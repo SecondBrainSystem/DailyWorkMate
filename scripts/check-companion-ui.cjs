@@ -566,7 +566,13 @@ app.whenReady().then(async () => {
   await click(button('Hide avatar'))
   await waitFor(`!document.querySelector('.companion-stage') && !!${button('Show avatar')}`, 'avatar hidden')
   assert.ok(await js(`!!document.querySelector('.companion-compact-controls input[type="range"]')`), 'Voice controls remain available while the avatar is hidden')
-  assert.equal(await js(`getComputedStyle(document.querySelector('.companion-layout')).gridTemplateColumns.trim().split(/\\s+/).length`), 1)
+  // The Daily Todo note is there by default and keeps its column beside the chat; with the note closed as well,
+  // the chat takes the whole width.
+  const columns = `getComputedStyle(document.querySelector('.companion-layout')).gridTemplateColumns.trim().split(/\\s+/).length`
+  assert.equal(await js(columns), 2, 'the note keeps its column while the avatar is hidden')
+  await click(`document.querySelector('button[aria-label="Hide Daily Todo"]')`)
+  await waitFor(`!document.querySelector('.daily-todo-note')`, 'note closed')
+  assert.equal(await js(columns), 1)
   await window.reload()
   await waitFor(`${ready} && !document.querySelector('.companion-stage')`, 'hidden preference survives reload')
   await click(button('Show avatar'))

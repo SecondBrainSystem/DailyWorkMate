@@ -7,6 +7,7 @@ import { Sidebar } from './Sidebar'
 import { Header } from './Header'
 import { NavigationGuardDialog } from './navigationGuard'
 import { ShortcutsDialog } from './ShortcutsDialog'
+import { PageVisibleContext, ToolbarNavSlotContext, ToolbarSlotContext } from './toolbarSlot'
 import { TYPOGRAPHY_FONTS } from '../../../../shared/typography'
 const Companion = lazy(() => import('@/pages/Companion').then(m => ({ default: m.Companion })))
 const Chat = lazy(() => import('@/pages/Chat').then(m => ({ default: m.Chat })))
@@ -21,6 +22,8 @@ export function MainLayout() {
   const kept = pathname === '/' || pathname === '/chat'
   const typography = useSettingsStore(state => state.uiTypography)
   const sidebarHidden = useSettingsStore(state => state.sidebarHidden)
+  const [toolbarSlot, setToolbarSlot] = useState<HTMLElement | null>(null)
+  const [toolbarNavSlot, setToolbarNavSlot] = useState<HTMLElement | null>(null)
   useEffect(() => {
     const root = document.documentElement
     root.style.setProperty('--app-font-size', typography.fontSize + 'px')
@@ -35,21 +38,25 @@ export function MainLayout() {
   }, [])
 
   return (
-    <div className="app-shell">
+    <ToolbarSlotContext.Provider value={toolbarSlot}>
+    <ToolbarNavSlotContext.Provider value={toolbarNavSlot}>
+    <div className={'app-shell' + (sidebarHidden ? ' is-sidebar-hidden' : '')}>
       {!sidebarHidden && <Sidebar />}
       <div className="app-main">
-        <Header />
+        <Header pageSlot={setToolbarSlot} navSlot={setToolbarNavSlot} />
         <main className="app-content">
-          {companionLoaded && <div className="app-page" hidden={pathname !== '/'}><ErrorBoundary><Suspense fallback={null}><Companion visible={pathname === '/'} /></Suspense></ErrorBoundary></div>}
-          {chatLoaded && <div className="app-page" hidden={pathname !== '/chat'}><ErrorBoundary><Suspense fallback={null}><Chat visible={pathname === '/chat'} /></Suspense></ErrorBoundary></div>}
+          {companionLoaded && <div className="app-page" hidden={pathname !== '/'}><PageVisibleContext.Provider value={pathname === '/'}><ErrorBoundary><Suspense fallback={null}><Companion visible={pathname === '/'} /></Suspense></ErrorBoundary></PageVisibleContext.Provider></div>}
+          {chatLoaded && <div className="app-page" hidden={pathname !== '/chat'}><PageVisibleContext.Provider value={pathname === '/chat'}><ErrorBoundary><Suspense fallback={null}><Chat visible={pathname === '/chat'} /></Suspense></ErrorBoundary></PageVisibleContext.Provider></div>}
           {/* "/" and "/chat" render nothing here (those pages above stay mounted); an empty padded page would add a page scroll. */}
           <div className="app-page" key={pathname} hidden={kept}>
-            <ErrorBoundary><Outlet /></ErrorBoundary>
+            <PageVisibleContext.Provider value={!kept}><ErrorBoundary><Outlet /></ErrorBoundary></PageVisibleContext.Provider>
           </div>
         </main>
       </div>
       <NavigationGuardDialog />
       <ShortcutsDialog />
     </div>
+    </ToolbarNavSlotContext.Provider>
+    </ToolbarSlotContext.Provider>
   )
 }

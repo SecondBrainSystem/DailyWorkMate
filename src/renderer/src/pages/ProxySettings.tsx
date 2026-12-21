@@ -67,9 +67,9 @@ export function ProxySettings() {
       <PageHeader icon={Settings2} title={t('proxy.title')} description={t('proxy.description')} />
 
       <Tabs value={activeTab} onValueChange={value => { if (value !== activeTab) useNavigationStore.getState().setPendingNavigation(() => setSearchParams({ tab: value })) }} className="w-full">
-        <TabsList className="flex flex-wrap w-full gap-1 h-auto p-1">
+        <TabsList className="flex h-auto w-fit max-w-full flex-wrap gap-0.5">
           {tabs.map(({ value, icon: Icon, label }) => (
-            <TabsTrigger key={value} value={value} className="flex items-center gap-2 py-2 px-3 flex-auto min-w-0 max-w-full" title={label}>
+            <TabsTrigger key={value} value={value} className="flex min-w-0 max-w-full items-center gap-1.5" title={label}>
               <Icon className="h-4 w-4 flex-shrink-0" />
               <span className="truncate">{label}</span>
             </TabsTrigger>
@@ -82,23 +82,23 @@ export function ProxySettings() {
             <Skeleton className="h-32 w-full rounded-xl" />
           </div>
         ) : <>
-        <TabsContent value="basic" className="mt-6 space-y-6">
+        <TabsContent value="basic" className="space-y-6">
           <ProxyListeners />
           <ForcedModelConfig />
           <ProxyConfigForm />
           <ModelFeatureConfig />
         </TabsContent>
 
-        <TabsContent value="loadbalance" className="mt-6">
+        <TabsContent value="loadbalance">
           <LoadBalanceConfig />
         </TabsContent>
 
-        <TabsContent value="session" className="mt-6 space-y-6">
+        <TabsContent value="session" className="space-y-6">
           <SessionManagement />
           <ContextManagement />
         </TabsContent>
 
-        <TabsContent value="advanced" className="mt-6">
+        <TabsContent value="advanced">
           <AdvancedConfig />
         </TabsContent>
         </>}

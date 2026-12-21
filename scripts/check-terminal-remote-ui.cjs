@@ -166,13 +166,23 @@ app.whenReady().then(async () => {
   assert.equal(await js('document.documentElement.scrollWidth > innerWidth + 1'), false, 'no horizontal overflow')
   window.setSize(1360, 900); done('colours and font size apply live; narrow windows do not overflow')
 
-  // Broadcast: split, then type once.
+  // Broadcast: split, switch it on in the terminal options (it has no button of its own), then type once.
   await click(labelled('Split right')); await wait(`document.querySelectorAll('.unified-terminal-view:not(.is-inactive) .terminal-pane').length === 2`, 'split')
   await wait(`[...document.querySelectorAll('.unified-terminal-view:not(.is-inactive) .xterm-rows')].every(el => /[>$]/.test(el.textContent))`, 'both prompts')
-  await click(labelled('Broadcast input')); await sleep(200)
+  const optionsButton = `document.querySelector('.companion-chat-header [data-terminal-options] > button')`
+  assert.equal(await js(`!!document.querySelector('.unified-terminal-tabs [aria-label="Broadcast input"]')`), false, 'broadcast is not a tab bar button')
+  await click(optionsButton); await click(labelled('Broadcast input')); await wait(`${labelled('Broadcast input')}.checked`, 'broadcast switched on')
+  // A scripted click does not move the focus as a real one does; Escape must reach the panel, not the shell.
+  await js(`${labelled('Broadcast input')}.focus()`)
+  await key('Escape'); await wait(`${optionsButton}.getAttribute('aria-expanded') === 'false'`, 'options closed', 3000)
+  await wait(`document.querySelectorAll('.unified-terminal-view:not(.is-inactive) .terminal-broadcast').length === 2`, 'both panes say that input is broadcast')
+  await js(`document.querySelector('.unified-terminal-view:not(.is-inactive) .xterm-helper-textarea').focus()`); await sleep(200)
   for (const letter of 'echo both') await key(letter === ' ' ? 'Space' : letter)
   await wait(`[...document.querySelectorAll('.unified-terminal-view:not(.is-inactive) .xterm-rows')].every(el => /echo.?both/.test(el.textContent))`, 'typed in both panes')
-  await screenshot('15-broadcast'); done('broadcast types into every pane of the tab')
+  await screenshot('15-broadcast')
+  await click(`document.querySelector('.unified-terminal-view:not(.is-inactive) .terminal-broadcast')`)
+  await wait(`!document.querySelector('.terminal-broadcast')`, 'a click on the footer mark stops broadcasting')
+  done('broadcast is a terminal option, types into every pane of the tab and stops from the footer')
 
   assert.deepEqual(errors.filter(text => !/Autofill/.test(text)), [])
   console.log('PASS: ' + checks.length + ' groups of checks')

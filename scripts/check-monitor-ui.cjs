@@ -85,7 +85,7 @@ app.whenReady().then(async()=>{
       win.setSize(width,1000);await delay(220)
       const layout=await js("(()=>{const el=document.querySelector('.app-content');return {scroll:el.scrollWidth,width:el.clientWidth}})()")
       assert.ok(layout.scroll<=layout.width+1,JSON.stringify({theme,width,...layout}))
-      assert.ok(await js("(()=>{const groups=document.querySelector('.app-topbar').children;return groups[0].getBoundingClientRect().right<=groups[1].getBoundingClientRect().left})()"),'topbar controls must not overlap')
+      assert.ok(await js("(()=>{const groups=[...document.querySelector('.app-topbar').children].map(group=>group.getBoundingClientRect());return groups.every((group,index)=>index===0||groups[index-1].right<=group.left+0.5)})()"),'topbar controls must not overlap')
       await js("document.querySelector('.app-content').scrollTop=0")
       await screenshot('monitor-'+theme+'-'+width+'.png')
       if(width===390){
@@ -154,7 +154,7 @@ app.whenReady().then(async()=>{
   assert.ok(bounds.sidebar>200,'sidebar stays expanded at 800px')
   assert.ok(new Set(bounds.tabs.map(tab=>tab.top)).size>1,'English proxy tabs wrap at 800px')
   for(const tab of bounds.tabs) assert.ok(tab.labelLeft>=tab.left && tab.labelRight<=tab.right,JSON.stringify(tab))
-  assert.ok(await js("(()=>{const groups=document.querySelector('.app-topbar').children;return groups[0].getBoundingClientRect().right<=groups[1].getBoundingClientRect().left})()"),'English topbar controls must not overlap at 800px')
+  assert.ok(await js("(()=>{const groups=[...document.querySelector('.app-topbar').children].map(group=>group.getBoundingClientRect());return groups.every((group,index)=>index===0||groups[index-1].right<=group.left+0.5)})()"),'English topbar controls must not overlap at 800px')
   await screenshot('proxy-tabs-800-english.png')
   results.push('English proxy tabs wrap within their buttons at 800px with expanded sidebar')
   assert.deepEqual(errors,[])

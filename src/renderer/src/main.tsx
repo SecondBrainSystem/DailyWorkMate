@@ -1,5 +1,9 @@
 import { migrateRendererData } from './lib/brandMigration'
 
+// The toolbar sits where the title bar was: macOS keeps its traffic lights at the top left, Windows its caption
+// buttons at the top right, and Linux its own frame (src/main/window/chrome.ts).
+document.documentElement.dataset.platform = /Mac/.test(navigator.userAgent) ? 'mac' : /Windows/.test(navigator.userAgent) ? 'windows' : 'linux'
+
 void migrateRendererData(localStorage, indexedDB).then(() => import('./bootstrap')).catch(error => {
   console.error('[Migration] Could not restore existing settings or history:', error)
   const message = document.createElement('p')

@@ -156,7 +156,9 @@ export const todoFilePattern = /\.(?:md|markdown|txt)$/i
 export const DAILY_TODO_PATTERN = /(?:^|[^a-z0-9])(?:daily(?:[\s_-]*(?:to[\s_-]*dos?(?:[\s_-]*lists?)?|notes?|plans?|tasks?))?|to[\s_-]*dos?(?:[\s_-]*lists?)?)(?=$|[^a-z0-9])|待办|每日计划|今日计划/i
 export const isDailyTodoName = (text: string) => DAILY_TODO_PATTERN.test(text)
 /** The folder the assistant creates when the user has none; its name matches DAILY_TODO_PATTERN. */
-export const DAILY_TODO_FOLDER = 'DailyTodo'
+export const DAILY_TODO_FOLDER = 'DailyNote'
+/** What that folder was called before; one that exists is used again rather than leaving two side by side. */
+export const LEGACY_DAILY_TODO_FOLDER = 'DailyTodo'
 const datePattern = /(?<!\d)(20\d{2})[-_]?([01]\d)[-_]?([0-3]\d)(?!\d)/
 export const todoDate = (name: string) => name.match(datePattern)?.slice(1).join('-') || ''
 export function localTodoDay(date = new Date()): string {

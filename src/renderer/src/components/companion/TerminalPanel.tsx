@@ -6,7 +6,7 @@ import { SearchAddon } from '@xterm/addon-search'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { createPortal } from 'react-dom'
-import { Columns2, Eraser, FileDown, Folder, FolderOpen, History, LoaderCircle, Pin, PanelRight, Play, Plus, RadioTower, RefreshCcw, RotateCw, Rows2, Search, Server, SlidersHorizontal, SquareTerminal, Terminal as TerminalIcon, X } from 'lucide-react'
+import { Columns2, Eraser, FileDown, Folder, FolderOpen, History, LoaderCircle, Pin, PanelRight, Play, Plus, RefreshCcw, RotateCw, Rows2, Search, Server, SlidersHorizontal, SquareTerminal, Terminal as TerminalIcon, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useConfirm } from '@/components/ui/confirmation-provider'
 import { observeTerminalLayout } from '@/lib/terminalLayout'
@@ -67,11 +67,11 @@ const QUIET_POLLS = 10
 const shownDelay = (quiet: number) => quiet < QUIET_POLLS ? 100 : quiet < QUIET_POLLS * 3 ? 250 : 500
 // Every open terminal stays mounted; switching tabs only hides the inactive ones. Destroying the
 // focused xterm textarea on each switch could leave the Windows IME detached (English only, Enter lost).
-function TerminalView({ session, tabActive, focused, visible, split, activity, style, screenReaderMode, fresh, focusOnActivate, rerun, broadcast, handles, confirmPaste, onInput, onFiles, onAttached, onSession, onActivity, onFocusPane, onClosePane, onRerun, onDismissRerun }: {
+function TerminalView({ session, tabActive, focused, visible, split, activity, style, screenReaderMode, fresh, focusOnActivate, rerun, broadcast, handles, confirmPaste, onInput, onFiles, onAttached, onSession, onActivity, onFocusPane, onClosePane, onRerun, onDismissRerun, onStopBroadcast }: {
   session: TerminalSession; tabActive: boolean; focused: boolean; visible: boolean; split: boolean; activity: ActivityState; style: CSSProperties
   screenReaderMode: boolean; fresh: boolean; focusOnActivate: MutableRefObject<boolean>
-  /** Typing here also goes to the other panes of the tab. */
-  broadcast: boolean; handles: MutableRefObject<Map<string, TerminalHandle>>
+  /** Typing here also goes to the other panes of the tab. The footer says so, and a click on that mark stops it. */
+  broadcast: boolean; onStopBroadcast: () => void; handles: MutableRefObject<Map<string, TerminalHandle>>
   confirmPaste: (text: string) => Promise<boolean>; onInput: (id: string, data: string) => void; onFiles: (session: TerminalSession) => void
   /** A command that was still running before this terminal was restored or reopened: offered, never run on its own. */
   rerun?: string
@@ -265,7 +265,7 @@ function TerminalView({ session, tabActive, focused, visible, split, activity, s
       <button type="button" className="terminal-rerun-run" onClick={() => { onRerun(session); requestAnimationFrame(() => display.current?.focus()) }}><Play size={12} aria-hidden="true" />{t('terminal.rerun.run')}</button>
       <button type="button" className="terminal-rerun-dismiss" aria-label={t('terminal.rerun.dismiss')} title={t('terminal.rerun.dismiss')} onClick={() => onDismissRerun(session)}><X size={12} /></button>
     </div>}
-    <div className="unified-terminal-footer"><span role="status">{session.status === 'running' ? t('terminal.status.running') : session.status === 'starting' ? t('terminal.status.starting') : t('terminal.status.ended')}{broadcast && <b className="terminal-broadcast">{t('terminal.broadcast.on')}</b>}</span>
+    <div className="unified-terminal-footer"><span role="status">{session.status === 'running' ? t('terminal.status.running') : session.status === 'starting' ? t('terminal.status.starting') : t('terminal.status.ended')}</span>{broadcast && <button type="button" className="terminal-broadcast" title={t('terminal.broadcast.stop')} aria-label={t('terminal.broadcast.stop')} onClick={onStopBroadcast}>{t('terminal.broadcast.on')}<X size={11} aria-hidden="true" /></button>}
       {session.status === 'running' && <button type="button" className="terminal-redraw" title={t('terminal.redrawTitle')} aria-label={t('terminal.redrawLabel', { name })} onClick={() => redraw.current()}><RefreshCcw size={12} /><span>{t('terminal.redraw')}</span></button>}<button type="button" className="terminal-open-folder" title={session.directory} aria-label={t(session.kind === 'ssh' ? 'terminal.openRemoteFolder' : 'terminal.openFolder')} onClick={() => { if (session.kind === 'ssh') { onFiles(session); return } void window.electronAPI.companion.openTerminalDirectory(session.id).catch(reason => setError(reason instanceof Error ? reason.message : String(reason))) }}><FolderOpen size={14} /><span>{session.directory}</span></button></div>
   </div>
 }
@@ -581,7 +581,10 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
     event.preventDefault(); event.stopPropagation()
     focusPane(target, true)
   }
-  const broadcasting = !!activeTab && broadcastTab === activeTab.id && panesOf(activeTab.layout).length > 1
+  // Rarely needed (the same command on several servers at once), so it is a switch in the terminal options, not a
+  // button on the tab bar. It belongs to one tab and is never saved.
+  const canBroadcast = !!activeTab && panesOf(activeTab.layout).length > 1
+  const broadcasting = canBroadcast && broadcastTab === activeTab.id
   const broadcast = (id: string, data: string) => {
     const tab = accepted.current?.tabs && tabOf(accepted.current.tabs, id)
     // Mouse reports carry positions of one pane's screen.
@@ -619,7 +622,6 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
       { id: 'search', group: t('terminal.quick.actions'), name: t('terminal.tools.search'), detail: 'Ctrl+Shift+F', icon: <Search size={14} />, run: () => handles.current.get(active.id)?.search() },
       { id: 'save', group: t('terminal.quick.actions'), name: t('terminal.tools.save'), icon: <FileDown size={14} />, run: saveOutput },
       { id: 'clear', group: t('terminal.quick.actions'), name: t('terminal.tools.clear'), icon: <Eraser size={14} />, run: () => handles.current.get(active.id)?.clear() },
-      { id: 'broadcast', group: t('terminal.quick.actions'), name: t(broadcasting ? 'terminal.broadcast.stop' : 'terminal.broadcast.start'), icon: <RadioTower size={14} />, disabled: panesOf(activeTab!.layout).length > 1 ? '' : t('terminal.broadcast.needsPanes'), run: () => { setBroadcastTab(broadcasting ? '' : activeTab!.id); handles.current.get(active.id)?.focus() } },
     ] : []),
   ]
   const showForm = creating || state?.sessions.length === 0
@@ -636,6 +638,7 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
       </select>
       <small>{t('terminal.options.scrollbackHint')}</small></label>
     <AppearanceFields />
+    <label className={canBroadcast ? '' : 'is-unavailable'}><input type="checkbox" role="switch" aria-label={t('terminal.broadcast.label')} checked={broadcasting} disabled={!canBroadcast} onChange={event => setBroadcastTab(event.target.checked ? activeTab!.id : '')} /><span>{t('terminal.broadcast.label')}<small>{t('terminal.broadcast.hint')}</small>{!canBroadcast && <small>{t('terminal.broadcast.needsPanes')}</small>}</span></label>
     <p>{t('terminal.options.quitHint')}</p>
   </HeaderPopover>
   const splitTitle = (direction: SplitDirection) => splitBlocked || (direction === 'row' ? t('terminal.split.rightTitle') : t('terminal.split.downTitle'))
@@ -678,7 +681,6 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
         <span title={splitTitle('row')}><Button variant="ghost" size="sm" aria-label={t('terminal.split.right')} aria-keyshortcuts="Alt+Shift+=" disabled={busy || !!splitBlocked} onClick={() => { void split('row') }}><Columns2 size={15} /></Button></span>
         <span title={splitTitle('column')}><Button variant="ghost" size="sm" aria-label={t('terminal.split.down')} aria-keyshortcuts="Alt+Shift+-" disabled={busy || !!splitBlocked} onClick={() => { void split('column') }}><Rows2 size={15} /></Button></span>
         <Button variant="ghost" size="sm" aria-label={t('terminal.tools.search')} aria-keyshortcuts="Control+Shift+F" title={t('terminal.tools.search') + ' (Ctrl+Shift+F)'} onClick={() => handles.current.get(active.id)?.search()}><Search size={15} /></Button>
-        {panesOf(activeTab!.layout).length > 1 && <Button variant="ghost" size="sm" aria-label={t('terminal.broadcast.label')} aria-pressed={broadcasting} title={t(broadcasting ? 'terminal.broadcast.stop' : 'terminal.broadcast.start')} onClick={() => { setBroadcastTab(broadcasting ? '' : activeTab!.id); handles.current.get(active.id)?.focus() }}><RadioTower size={15} /></Button>}
         <Button variant="ghost" size="sm" aria-label={t('terminal.tabs.reconnect')} title={t('terminal.tabs.reconnect')} disabled={busy || active.status === 'starting' || active.status === 'running'} onClick={() => { void perform(async () => { const id = active.id; const next = await api.restart(id); freshTerminal.current = id; focusOnActivate.current = true; if (mounted.current) setRevisions(current => ({ ...current, [id]: (current[id] || 0) + 1 })); return next }) }}><RotateCw size={15} />{(active.status === 'exited' || active.status === 'error') && <span className="terminal-tool-label">{t('terminal.tabs.reconnect')}</span>}</Button>
       </>}
       <Button variant="ghost" size="sm" aria-label={t('remote.side.toggle')} aria-pressed={!!side} title={t('remote.side.toggle')} onClick={() => setSide(side ? undefined : 'servers')}><PanelRight size={15} /></Button>
@@ -708,7 +710,7 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
           {/* Creation order, not tree order: a new pane is appended, so existing xterms never move in the DOM. */}
           {state!.sessions.filter(session => rects.has(session.id)).map(session => <TerminalView key={session.id + ':' + (revisions[session.id] || 0)} session={session} tabActive={tabActive} focused={session.id === tab.focused} visible={visible}
             split={splitTab} activity={paneActivity(session)} style={placement(rects.get(session.id)!)} screenReaderMode={screenReaderMode}
-            fresh={freshTerminal.current === session.id} focusOnActivate={focusOnActivate} rerun={rerunOf(session)} broadcast={splitTab && broadcastTab === tab.id} handles={handles} confirmPaste={confirmPaste} onInput={broadcast} onFiles={showFiles} onAttached={() => { if (freshTerminal.current === session.id) freshTerminal.current = '' }} onSession={updateSession} onActivity={markActivity}
+            fresh={freshTerminal.current === session.id} focusOnActivate={focusOnActivate} rerun={rerunOf(session)} broadcast={splitTab && broadcastTab === tab.id} onStopBroadcast={() => setBroadcastTab('')} handles={handles} confirmPaste={confirmPaste} onInput={broadcast} onFiles={showFiles} onAttached={() => { if (freshTerminal.current === session.id) freshTerminal.current = '' }} onSession={updateSession} onActivity={markActivity}
             onFocusPane={focusPane} onClosePane={closePane} onRerun={runAgain} onDismissRerun={dismissRerun} />)}
           {geometry.dividers.map(divider => <PaneDivider key={divider.path} path={divider.path} split={divider.split} ratio={divider.ratio} area={divider.area} container={() => paneAreas.current[tab.id]}
             onChange={(path, ratio) => moveDivider(tab, path, ratio)} onCommit={() => saveDividers(tab)} />)}

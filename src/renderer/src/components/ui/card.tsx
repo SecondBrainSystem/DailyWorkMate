@@ -26,7 +26,7 @@ const CardHeader = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <div
     ref={ref}
-    className={cn("flex flex-col space-y-1 p-5", className)}
+    className={cn("flex flex-col space-y-1 p-[var(--card-pad)] pb-4", className)}
     {...props}
   />
 ))
@@ -63,7 +63,7 @@ const CardContent = React.forwardRef<
   HTMLDivElement,
   React.HTMLAttributes<HTMLDivElement>
 >(({ className, ...props }, ref) => (
-  <div ref={ref} className={cn("p-5 pt-0", className)} {...props} />
+  <div ref={ref} className={cn("p-[var(--card-pad)] pt-0", className)} {...props} />
 ))
 CardContent.displayName = "CardContent"
 
@@ -73,7 +73,7 @@ const CardFooter = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <div
     ref={ref}
-    className={cn("flex items-center p-5 pt-0", className)}
+    className={cn("flex items-center p-[var(--card-pad)] pt-0", className)}
     {...props}
   />
 ))
@@ -94,7 +94,7 @@ interface CardHeadingProps {
 function CardHeading({ icon: Icon, title, description, actions, className }: CardHeadingProps) {
   return (
     <CardHeader className={cn("flex-row flex-wrap items-start justify-between gap-x-4 gap-y-3 space-y-0", className)}>
-      <div className="flex min-w-[min(100%,12rem)] flex-1 items-start gap-3">
+      <div className="flex min-w-[min(100%,12rem)] flex-1 items-start gap-3.5">
         {Icon && (
           <span className="card-heading-icon">
             <Icon />

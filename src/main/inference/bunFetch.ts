@@ -78,7 +78,7 @@ export function findBunRuntime(env: NodeJS.ProcessEnv = process.env, platform: s
   return undefined
 }
 
-export const BUN_MISSING_MESSAGE = 'OpenCode 免费通道需要 Bun 运行时：未找到应用内置的 OpenCode 运行时，也未找到已安装的 Bun。请在“助手”中安装或更新 OpenCode 运行时（或安装 Bun）后重试。'
+export const BUN_MISSING_MESSAGE = 'OpenCode 免费通道需要 Bun 运行时：未找到应用内置的 OpenCode 运行时，也未找到已安装的 Bun。请在“设置 → 关于”中安装或更新 OpenCode 运行时（或安装 Bun）后重试。'
   + ' / The OpenCode free lane needs a Bun runtime: neither the bundled OpenCode runtime nor an installed Bun was found. Install or update the OpenCode runtime in the Assistant (or install Bun) and retry.'
 
 type BunInit = { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal | null; redirect?: string }

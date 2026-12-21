@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, open, readdir, realpath, rename, stat, unlink, writeFile, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import type { TodoCopy, TodoCopyMode, TodoDocument, TodoTaskChange, TodoTaskEditRequest, WorkspaceGrant } from '../../shared/companion'
-import { DAILY_TODO_FOLDER, datedTodoName, editMarkdownTask, isDailyTodoName, isTodoTaskStatus, localTodoDay, markdownTasks, todoDate, todoFilePattern, todoSeries, todoTaskMarker, unfinishedTodoMarkdown } from '../../shared/todoMarkdown.ts'
+import { DAILY_TODO_FOLDER, LEGACY_DAILY_TODO_FOLDER, datedTodoName, editMarkdownTask, isDailyTodoName, isTodoTaskStatus, localTodoDay, markdownTasks, todoDate, todoFilePattern, todoSeries, todoTaskMarker, unfinishedTodoMarkdown } from '../../shared/todoMarkdown.ts'
 import { resolveWorkspacePath } from './workspaces.ts'
 
 const limit = 512 * 1024
@@ -162,14 +162,18 @@ export async function copyTodoToday(grant: WorkspaceGrant, relativePath: string,
 
 /**
  * The Daily Todo folder for a user who has none: `parent` itself when its name already marks a Daily Todo folder,
- * else `parent/DailyTodo`. A folder without a note gets today's empty note, so the panel has a file to show at once.
- * Existing files are never replaced. Returns the folder's real path.
+ * else `parent/DailyNote` (or the `parent/DailyTodo` an earlier version made, when that exists). A folder without a
+ * note gets today's empty note, so the panel has a file to show at once. Existing files are never replaced.
+ * Returns the folder's real path.
  */
 export async function createDailyTodoFolder(parent: string, now = new Date()): Promise<string> {
   if (typeof parent !== 'string' || !parent.trim()) throw new Error('Invalid Daily Todo location')
   const base = await realpath(parent)
   if (!(await stat(base)).isDirectory()) throw new Error('请选择一个文件夹。 / Choose a folder.')
-  const folder = isDailyTodoName(path.basename(base)) ? base : path.join(base, DAILY_TODO_FOLDER)
+  const isDirectory = (target: string) => stat(target).then(info => info.isDirectory(), () => false)
+  const folder = isDailyTodoName(path.basename(base)) ? base
+    : !(await isDirectory(path.join(base, DAILY_TODO_FOLDER))) && await isDirectory(path.join(base, LEGACY_DAILY_TODO_FOLDER)) ? path.join(base, LEGACY_DAILY_TODO_FOLDER)
+    : path.join(base, DAILY_TODO_FOLDER)
   await mkdir(folder, { recursive: true })
   const directory = await realpath(folder)
   if (!(await stat(directory)).isDirectory()) throw new Error(`${folder} 不是文件夹。 / ${folder} is not a folder.`)

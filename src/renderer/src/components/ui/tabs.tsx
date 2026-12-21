@@ -14,7 +14,7 @@ const TabsList = React.forwardRef<
   <TabsPrimitive.List
     ref={ref}
     className={cn(
-      "inline-flex h-10 items-center justify-center rounded-xl border border-border/70 bg-muted/80 p-1 text-muted-foreground",
+      "inline-flex h-9 items-center justify-center gap-0.5 rounded-[10px] bg-[var(--segment-track)] p-[3px] text-muted-foreground",
       className
     )}
     {...props}
@@ -29,7 +29,7 @@ const TabsTrigger = React.forwardRef<
   <TabsPrimitive.Trigger
     ref={ref}
     className={cn(
-      "tab-trigger inline-flex items-center justify-center whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium ring-offset-background transition-all hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-card dark:data-[state=active]:bg-white/[0.09] data-[state=active]:text-foreground data-[state=active]:shadow-card data-[state=active]:[&_svg]:text-[var(--accent-primary)]",
+      "tab-trigger inline-flex min-h-[1.875rem] items-center justify-center whitespace-nowrap rounded-[7px] px-3.5 text-[0.8125rem] font-medium ring-offset-background transition-all hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-[var(--segment-selected)] data-[state=active]:text-foreground data-[state=active]:shadow-[var(--segment-shadow)] data-[state=active]:[&_svg]:text-[var(--accent-primary)]",
       className
     )}
     {...props}
@@ -44,7 +44,7 @@ const TabsContent = React.forwardRef<
   <TabsPrimitive.Content
     ref={ref}
     className={cn(
-      "mt-4 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
+      "mt-5 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
       className
     )}
     {...props}

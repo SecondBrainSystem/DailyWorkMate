@@ -79,7 +79,7 @@ export default {
       },
       boxShadow: {
         xs: "var(--shadow-xs)",
-        card: "var(--shadow-sm)",
+        card: "var(--shadow-card)",
         float: "var(--shadow-md)",
         overlay: "var(--shadow-lg)",
         "soft-sm": "0 2px 4px rgba(0,0,0,0.02), 0 1px 2px rgba(0,0,0,0.03)",

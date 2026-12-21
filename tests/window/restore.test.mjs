@@ -37,7 +37,7 @@ async function open(t, saved) {
     getNormalBounds() { return this.bounds }
   }
   const { createWindow } = await loadMain('src/main/window/manager.ts', {
-    electron: { BrowserWindow, app: { isPackaged: false, getAppPath: () => '.', getLocale: () => 'en', quit() {} }, shell: {}, nativeTheme: {}, dialog: {}, Menu: {},
+    electron: { BrowserWindow, app: { isPackaged: false, getAppPath: () => '.', getLocale: () => 'en', quit() {} }, shell: {}, nativeTheme: new EventEmitter(), dialog: {}, Menu: {},
       screen: { getDisplayMatching: () => ({ workArea }) } },
     '../store/store': { storeManager: { getConfig: () => ({ minimizeToTray: true }), prefersChinese: () => false } },
   })

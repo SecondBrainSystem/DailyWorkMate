@@ -129,7 +129,7 @@
     "hide": "隐藏每日待办",
     "hideTitle": "隐藏每日待办（可在聊天标签行重新打开）",
     "setup": {
-      "title": "还没有每日待办文件夹",
+      "title": "便签保存在哪里",
       "body": "建一个 {{folder}} 文件夹存放每天的待办（Markdown 文件），之后可以按天复制、勾选，助手也能读到。",
       "pick": "选择位置…",
       "pickHint": "在你选择的文件夹里新建 {{folder}}",
@@ -139,7 +139,7 @@
       "failed": "未能创建文件夹。",
       "create": "创建文件夹",
       "createTitle": "创建并授权 {{folder}} 文件夹",
-      "created": "已创建并授权 {{path}}"
+      "created": "便签保存在 {{path}}"
     }
   },
   "shortcuts": {
@@ -1596,6 +1596,8 @@
     "documentation": "文档",
     "reportIssue": "报告问题",
     "appUpdates": "应用更新",
+    "opencodeHint": "助手聊天、工作区和 OpenCode 免费模型使用的运行程序。",
+    "opencodeDaily": "每天自动检查一次官方发布；有新版时在这里安装。",
     "credits": "由开源社区 ❤️ 制作",
     "builtWith": "基于 Electron、React、TypeScript、Tailwind CSS、Zustand、Koa 等优秀的开源项目构建。"
   },
@@ -2318,12 +2320,6 @@
       "readAloudOff": "朗读：关",
       "hideAvatar": "隐藏形象",
       "showAvatar": "显示形象",
-      "header": {
-        "collapse": "收起顶部区域",
-        "expand": "展开顶部区域",
-        "collapseTitle": "把标题、模型和选项收进标签栏，给终端留出更多空间",
-        "expandTitle": "重新显示标题、模型和选项"
-      },
       "focus": {
         "exitLabel": "退出专注模式",
         "enterLabel": "进入专注模式",
@@ -2554,7 +2550,7 @@
     },
     "broadcast": {
       "label": "同步输入",
-      "start": "同步输入：在一个窗格输入，所有窗格都收到",
+      "hint": "在一个窗格里输入，本标签的所有窗格都会收到，适合在多台服务器上执行同一条命令。只对当前标签有效，不会保存。",
       "stop": "停止同步输入",
       "on": "同步输入中",
       "needsPanes": "需要先拆分出多个窗格"

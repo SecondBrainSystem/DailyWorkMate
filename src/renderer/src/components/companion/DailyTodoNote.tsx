@@ -8,7 +8,10 @@ import { DAILY_TODO_FOLDER, markdownTasks, TODO_TASK_STATUSES, TODO_TASK_TEXT_LI
 import type { DailyTodoModel } from '@/hooks/useDailyTodo'
 import './daily-todo.css'
 
-/** Asked first when no authorized folder looks like a Daily Todo folder: pick a place, create one next to the app, or later. */
+/**
+ * Where the notes go: another place, the default folder next to the app, or no folder for now. The default folder is
+ * made without asking; these choices open when the user asks for them or when that folder could not be made.
+ */
 function FolderSetup({ model, home }: { model: DailyTodoModel; home: string }) {
   const { t } = useTranslation()
   const separator = home.includes('\\') ? '\\' : '/'
