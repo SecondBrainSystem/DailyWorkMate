@@ -71,6 +71,8 @@ async function run() {
         case 'rename': result = host.rename(value.id, value.name); break
         case 'resize': host.resize(value.id, value.cols, value.rows); result = null; break
         case 'layout': result = host.saveLayout(value.tabId, value.layout); break
+        case 'useAccount': result = host.useAccount(value.id, value.account); break
+        case 'moveTab': result = host.moveTab(value.tabId, value.before); break
         case 'preferences': result = await host.setPreferences(value.preferences as TerminalPreferences); break
         // `false` tells clients from older versions that nothing is retained.
         case 'detach': await host.detach(); result = false; draining = true; idle = setTimeout(() => void stop(), 500); break

@@ -238,6 +238,6 @@ export class TerminalClient {
     return { get: () => this.refresh(), create: input => this.command('create', { input }), select: id => this.command('select', { id }), close: id => this.command('close', { id }), rename: (id, name) => this.command('rename', { id, name }),
       restart: id => this.command('restart', { id }), poll: (id, cursor) => this.command('poll', { id, cursor }), write: (id, data) => this.command('write', { id, data }),
       resize: (id, cols, rows) => this.command('resize', { id, cols, rows }), savePreferences: preferences => this.command('preferences', { preferences }),
-      saveLayout: (tabId, layout) => this.command('layout', { tabId, layout }), pickDirectory }
+      saveLayout: (tabId, layout) => this.command('layout', { tabId, layout }), moveTab: (tabId, before) => this.command('moveTab', { tabId, before }), useAccount: (id, account) => this.command('useAccount', { id, account }), pickDirectory }
   }
 }

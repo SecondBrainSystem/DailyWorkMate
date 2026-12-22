@@ -19,6 +19,15 @@ export const clampRatio = (value: unknown) => typeof value === 'number' && Numbe
 export const panesOf = (layout: PaneLayout): string[] => 'pane' in layout ? [layout.pane] : [...panesOf(layout.first), ...panesOf(layout.second)]
 export const tabOf = (tabs: TerminalTab[], pane: string) => tabs.find(tab => panesOf(tab.layout).includes(pane))
 
+/** The list with `id` moved in front of `before`, or to the end without one. The same list when nothing changes. */
+export function moveBefore<T extends { id: string }>(items: T[], id: string, before?: string): T[] {
+  const moved = items.find(item => item.id === id)
+  if (!moved || before === id || (before !== undefined && !items.some(item => item.id === before))) return items
+  const rest = items.filter(item => item !== moved), at = before === undefined ? rest.length : rest.findIndex(item => item.id === before)
+  const next = [...rest.slice(0, at), moved, ...rest.slice(at)]
+  return next.every((item, index) => item === items[index]) ? items : next
+}
+
 /** Replaces the `target` pane with a split whose second half is the new pane. */
 export function splitPane(layout: PaneLayout, target: string, pane: string, direction: SplitDirection): PaneLayout {
   if ('pane' in layout) return layout.pane === target ? { split: direction, ratio: 0.5, first: layout, second: { pane } } : layout

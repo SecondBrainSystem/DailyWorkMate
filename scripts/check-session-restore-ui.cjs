@@ -34,6 +34,8 @@ const ready = `!!document.querySelector('[data-companion-ready="true"]')`
 const tab = name => `[...document.querySelectorAll('[role="tab"]')].find(el => el.textContent.trim() === ${JSON.stringify(name)})`
 const pane = id => `document.querySelector('[data-terminal-id="${id}"]')`
 const screen = id => `(${pane(id)}?.querySelector('.xterm-rows')?.textContent || '')`
+// Restored lines are moved into the scrollback (src/shared/terminalRestore.ts): the top of the buffer, then the live screen.
+const history = id => `(async () => { const rows = ${pane(id)}?.querySelector('.xterm-rows'), view = ${pane(id)}?.querySelector('.xterm-screen'); const wheel = deltaY => view.dispatchEvent(new WheelEvent('wheel', { deltaY, bubbles: true, cancelable: true })); if (!rows || !view) return ''; const live = rows.textContent; wheel(-20000); await new Promise(resolve => setTimeout(resolve, 120)); const top = rows.textContent; wheel(20000); await new Promise(resolve => setTimeout(resolve, 60)); return top === live ? live : top + live })()`
 const typeInPane = async (id, text) => {
   await js(`(() => { const el=${pane(id)}.querySelector('.xterm-helper-textarea');el.focus();el.value=${JSON.stringify(text)};el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:el.value})); })()`)
   await sleep(300); window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Return' }); window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Return' })
@@ -124,7 +126,7 @@ async function terminal() {
   state = await manager.command('state')
   const reopened = state.activeId
   assert.notEqual(reopened, first)
-  await wait(`${screen(reopened)}.includes('BEFORE_CLOSE_QA') && ${screen(reopened)}.includes('restored') && ${screen(reopened)}.lastIndexOf('workspace>') > ${screen(reopened)}.indexOf('restored')`, 'reopened with its last lines, then a new prompt')
+  await wait(`${history(reopened)}.then(text => text.includes('BEFORE_CLOSE_QA') && text.includes('restored') && text.lastIndexOf('workspace>') > text.indexOf('restored'))`, 'reopened with its last lines, then a new prompt')
   assert.deepEqual(state.closed, [])
   pass('a closed terminal comes back from the empty view with its last lines above a new prompt; nothing is written to disk')
 
@@ -140,7 +142,7 @@ async function terminal() {
   assert.ok(Buffer.byteLength(JSON.stringify(saved)) < 40000, 'a small file')
   connect()
   await window.reload(); await wait(ready, 'assistant after the terminal restart')
-  await wait(`!!${pane(reopened)} && ${screen(reopened)}.includes('BEFORE_CLOSE_QA') && ${screen(reopened)}.lastIndexOf('workspace>') > ${screen(reopened)}.lastIndexOf('restored')`, 'restored terminal with its last lines', 45000)
+  await wait(`${history(reopened)}.then(text => text.includes('BEFORE_CLOSE_QA') && text.lastIndexOf('workspace>') > text.lastIndexOf('restored'))`, 'restored terminal with its last lines', 45000)
   assert.equal(fs.existsSync(path.join(terminalHome, 'screens.json')), false, 'read once, then removed')
   await wait(`${pane(reopened)}.querySelector('[data-terminal-rerun] code')?.textContent === 'ping -n 300 127.0.0.1'`, 'run again offered')
   await screenshot('terminal-restored')
@@ -159,7 +161,7 @@ async function terminal() {
   window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'T', modifiers: ['control', 'shift'] }); window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'T', modifiers: ['control', 'shift'] })
   await wait(`document.querySelectorAll('.unified-terminal-tab').length === 1 && !document.querySelector('.terminal-empty')`, 'Ctrl+Shift+T reopened it')
   state = await manager.command('state')
-  await wait(`${screen(state.activeId)}.includes('BEFORE_CLOSE_QA')`, 'reopened lines')
+  await wait(`${history(state.activeId)}.then(text => text.includes('BEFORE_CLOSE_QA'))`, 'reopened lines')
   pass('Ctrl+Shift+T reopens the terminal closed last')
   assert.equal(state.preferences.restoreScreen, true)
 }

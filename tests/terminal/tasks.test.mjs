@@ -141,7 +141,7 @@ exports.spawn = (file, args, options) => {
       emit(data, key === '\\r' ? '\\r\\n' : key)
       if (key !== '\\r') { line += key; continue }
       fs.appendFileSync(path.join(home, 'commands.txt'), path.basename(options.cwd) + ': ' + line + '\\n')
-      if (/^claude/.test(line)) {
+      if (/(^| & )claude/.test(line)) {
         const id = line.match(/--resume (\\S+)/)?.[1] || (path.basename(options.cwd) === 'work' ? '${uuid(5)}' : '${uuid(6)}')
         fs.writeFileSync(path.join(home, 'projects', 'qa', id + '.jsonl'), '{}')
         fs.writeFileSync(path.join(home, 'sessions', process.pid + '.json'), JSON.stringify({ sessionId: id, cwd: options.cwd, startedAt: Date.now() }))
@@ -152,6 +152,53 @@ exports.spawn = (file, args, options) => {
     onData: listener => { data.add(listener); return { dispose: () => data.delete(listener) } },
     onExit: listener => { exit.add(listener); return { dispose: () => exit.delete(listener) } } }
 }`
+
+test('an AI account starts its program with its own folder, and the conversation is found and continued there', { skip: !windows && 'CMD terminals require Windows' }, async t => {
+  const home = await homes(t), work = path.join(home.root, 'claude-work'), log = path.join(work, 'commands.txt')
+  for (const folder of ['sessions', path.join('projects', 'qa')]) await mkdir(path.join(work, folder), { recursive: true })
+  const module = path.join(home.root, 'fake-pty.cjs'), saved = path.join(home.root, 'terminal', 'sessions.json')
+  await writeFile(module, fakePty)
+  const account = { id: 'account-work', kind: 'claude', name: 'work', variables: [{ name: 'CLAUDE_CONFIG_DIR', value: work }, { name: 'QA_API_KEY', value: 'qa-secret-value' }], setup: 'echo ready' }
+  const context = { workspaces: [], groups: [], persona: '', executable: '', accounts: [account] }
+  const start = async () => {
+    const host = new TerminalHost(path.join(home.root, 'terminal'), path.resolve('scripts/companion-pty-host.cjs'), module)
+    home.cleanup.push(() => host.shutdown()); await host.initialize(); await host.sync(context); return host
+  }
+  const commands = async () => (await readFile(log, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean)
+  let host = await start()
+  await assert.rejects(host.create({ id: uuid(9), kind: 'cmd', directory: home.work, cols: 100, rows: 30, account: 'account-gone' }), /deleted/)
+  await assert.rejects(host.create({ id: uuid(9), kind: 'wsl', directory: home.work, cols: 100, rows: 30, account: account.id }), /not in WSL/)
+  await host.create({ id: uuid(1), kind: 'cmd', directory: home.work, cols: 100, rows: 30, account: account.id, start: true })
+  await until(async () => (await commands()).length, 'the program starts at the first prompt')
+  assert.deepEqual(await commands(), ['work: echo ready & claude'])
+  await until(() => host.state().sessions[0].conversation, 'conversation')
+  assert.deepEqual(host.state().sessions[0].conversation, { agent: 'claude', id: uuid(5), home: work })
+  assert.equal(host.state().sessions[0].account, account.id)
+  assert.throws(() => host.useAccount(uuid(1), 'default-claude'), /still running/, 'a busy terminal is never typed into')
+  // A pane beside it has the account too, without starting a second program.
+  await host.create({ id: uuid(2), kind: 'cmd', directory: home.work, cols: 100, rows: 30, account: account.id, split: { beside: uuid(1), direction: 'row' } })
+  await until(() => host.state().sessions[1].info?.atPrompt, 'prompt')
+  await sleep(400)
+  assert.equal((await commands()).length, 1)
+  assert.throws(() => host.useAccount(uuid(2), account.id), /holds a key/)
+  await host.setPreferences({ restoreOnStartup: true, keepRunningOnExit: false, resumeTasks: true })
+  await host.detach()
+  const file = await readFile(saved, 'utf8')
+  assert.match(file, /"account":"account-work"/)
+  assert.doesNotMatch(file, /qa-secret-value|CLAUDE_CONFIG_DIR/, 'only the account is named, its values stay in its own encrypted file')
+
+  host = await start()
+  await until(async () => (await commands()).length === 2, 'the conversation continues')
+  assert.equal((await commands())[1], 'work: echo ready & claude --resume ' + uuid(5))
+  // Closed and reopened, a terminal keeps its account; a deleted account never falls back to the usual one unnoticed.
+  await host.close(uuid(1))
+  const state = await host.create({ id: uuid(3), kind: 'cmd', directory: home.work, cols: 100, rows: 30, reopen: uuid(1) })
+  assert.equal(state.sessions.find(session => session.id === uuid(3)).account, account.id)
+  await host.sync({ ...context, accounts: [] })
+  const failed = await host.restart(uuid(3))
+  assert.match(failed.sessions.find(session => session.id === uuid(3)).error, /AI account of this terminal was deleted/)
+  await host.detach()
+})
 
 test('conversations reopen in every tab after a restart, only with the option on', { skip: !windows && 'CMD terminals require Windows' }, async t => {
   const home = await homes(t), other = path.join(home.root, 'other'), plain = path.join(home.root, 'plain')

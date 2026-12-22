@@ -26,7 +26,7 @@ const js = async code => { try { return await window.webContents.executeJavaScri
 const dialog = `document.querySelector('[role=dialog][data-state=open]')`
 const button = (name, within = 'document') => `[...(${within}?.querySelectorAll('button') || [])].find(el => el.textContent.trim() === ${JSON.stringify(name)})`
 const labelled = name => `document.querySelector('[aria-label=${JSON.stringify(name)}]')`
-const workTab = `[...document.querySelectorAll('.companion-tabs [role=tab]')].find(el => el.title === ${JSON.stringify(text('companion.agent'))})`
+const workTab = `[...document.querySelectorAll('.companion-tabs [role=tab]')].find(el => el.title.startsWith(${JSON.stringify(text('companion.agent'))}))`
 const commanderScreen = `(document.querySelector('.commander-body > section.companion-terminal .xterm-rows')?.textContent || '')`
 const workerScreen = `(document.querySelector('.commander-worker .command-task-terminal .xterm-rows')?.textContent || '')`
 const view = id => `document.querySelector('[data-commander-view=${JSON.stringify(id)}]')`
@@ -165,7 +165,8 @@ const runner = kind => class { constructor() { this.kind = kind } async program(
   turn.onEvent({ type: 'text', text: reply })
   return { sessionId, text: reply, error: '', usage: { input: 1200, output: 80, cached: 0 } }
 } }
-globalThis.qaRunners = { ClaudeRunner: runner('claude'), CodexRunner: runner('codex'), BuiltinRunner: runner('builtin') }
+globalThis.qaRunners = {
+  storeManager: { getConfig: () => ({}) }, ClaudeRunner: runner('claude'), CodexRunner: runner('codex'), BuiltinRunner: runner('builtin') }
 
 const web = http.createServer((req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*'); res.setHeader('Access-Control-Allow-Headers', '*')
@@ -179,10 +180,10 @@ const web = http.createServer((req, res) => {
   })
 })
 app.whenReady().then(async () => {
-  const stubs = { './claudeRunner': 'ClaudeRunner', './codexRunner': 'CodexRunner', './builtinRunner': 'BuiltinRunner', '../inference/bridge': 'internalInferenceBridge', '../inference/modelConnection': 'resolveModelConnection' }
+  const stubs = { './claudeRunner': 'ClaudeRunner', './codexRunner': 'CodexRunner', './builtinRunner': 'BuiltinRunner', '../inference/bridge': 'internalInferenceBridge', '../inference/modelConnection': 'resolveModelConnection', '../store/store': 'storeManager' }
   await build({ stdin: { contents: "export { CompanionStorage } from './src/main/companion/storage.ts'; export { registerOrchestrationHandlers } from './src/main/agents/ipc.ts'; export { AgentTerminals } from './src/main/agents/agentTerminals.ts'; export { terminalSpawner } from './src/main/companion/terminalProcess.ts'; export { registerAgentBoardHandlers } from './src/main/agentBoard/ipc.ts'; export { ClaudeCodeTerminalService } from './src/main/companion/claudeCode.ts'; export { TerminalRegistry } from './src/main/supervisor/registry.ts'; export { submitText } from './src/main/supervisor/submit.ts'; export { promptState } from './src/main/agents/commanderHub.ts';", resolveDir: root },
     outfile: path.join(scratch, 'main.cjs'), bundle: true, platform: 'node', format: 'cjs', packages: 'external', logLevel: 'error', plugins: [{ name: 'agents', setup(builder) {
-      builder.onResolve({ filter: /Runner$|inference\// }, ({ path: request }) => stubs[request] ? { path: request, namespace: 'qa' } : undefined)
+      builder.onResolve({ filter: /Runner$|inference\/|store\/store$/ }, ({ path: request }) => stubs[request] ? { path: request, namespace: 'qa' } : undefined)
       builder.onLoad({ filter: /.*/, namespace: 'qa' }, ({ path: request }) => ({ contents: `module.exports = { ${stubs[request]}: globalThis.qaRunners.${stubs[request]} }` }))
     } }] })
   const main = require(path.join(scratch, 'main.cjs'))
@@ -248,8 +249,11 @@ app.whenReady().then(async () => {
   // Work → New session → Commander: the model of the commander and the agents it may start.
   await click(workTab); await click(labelled(text('companion.newWorkSession')))
   await click(`${dialog}?.querySelector('[role=radio][data-kind=commander]')`)
-  await wait(`${dialog}?.querySelectorAll('[data-roster-agent]').length === 2`, 'the agents offered from what is installed')
-  assert.equal(await js(`${labelled(text('companion.work.commanderModel'))}.value`), 'qa-model')
+  await wait(`${dialog}?.querySelectorAll('[data-roster-agent]').length === 3`, 'Codex, Claude Code and the built-in agent are offered')
+  // Without Claude Code as an agent, and the commander itself on a model of this app instead of its own account.
+  await click(`${dialog}.querySelectorAll('[data-roster-agent]')[1].querySelector('button')`); await wait(`${dialog}?.querySelectorAll('[data-roster-agent]').length === 2`, 'one agent removed')
+  const lead = `${dialog}.querySelector('.command-agent-fields')`
+  await js(`(() => { const el = ${lead}.querySelectorAll('select')[1]; Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(el, 'app'); el.dispatchEvent(new Event('change', { bubbles: true })) })()`); await wait(`${lead}.querySelectorAll('select')[2]?.value === 'qa-model'`, 'a model of this app for the commander')
   const modes = await js(`[...${dialog}.querySelectorAll('.commander-roster-fields > select:last-child')].map(el => [el.value, el.disabled])`)
   assert.deepEqual(modes, [['terminal', false], ['background', true]], 'Codex in a terminal, the built-in agent in the background')
   await screenshot('1-dialog')

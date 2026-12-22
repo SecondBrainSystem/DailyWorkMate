@@ -94,7 +94,7 @@ export function registerCompanionHandlers(window: BrowserWindow) {
           return { model, error: message }
         }
       }))
-      return { workspaces: saved.workspaces, groups: saved.groups, persona: saved.settings.persona, sshHosts: await ssh.contextHosts(), executable: managedRuntimeExecutable(storage.home) || bundledExecutable,
+      return { workspaces: saved.workspaces, groups: saved.groups, persona: saved.settings.persona, sshHosts: await ssh.contextHosts(), accounts: await agents.accounts(), executable: managedRuntimeExecutable(storage.home) || bundledExecutable,
         modelConnections: Object.fromEntries(connections.flatMap(result => result.connection ? [[result.model, result.connection]] : [])),
         modelConnectionErrors: Object.fromEntries(connections.flatMap(result => result.error ? [[result.model, result.error]] : [])) }
     } })
@@ -105,7 +105,8 @@ export function registerCompanionHandlers(window: BrowserWindow) {
     app.isPackaged ? path.join(process.resourcesPath, 'companion-terminal', 'node-pty') : 'node-pty')
   // Claude Code and Codex working on command-run tasks, each in a visible terminal of its own.
   const agentTerminals = new AgentTerminals(ptySpawner)
-  const agents = registerOrchestrationHandlers(window, { home: storage.home, workspaces: () => storage.get(), hosts: () => sshStore.list(), ssh: sshRun, terminals: agentTerminals })
+  const agents = registerOrchestrationHandlers(window, { home: storage.home, workspaces: () => storage.get(), hosts: () => sshStore.list(), ssh: sshRun, terminals: agentTerminals,
+    onAccounts: () => manager.synchronizeIfConnected() })
   const baseTerminalOperations = manager.api(async () => {
     const selected = await withWindowInputFocus(window, () => dialog.showOpenDialog(window, { properties: ['openDirectory'] }))
     return selected.canceled ? null : selected.filePaths[0] || null

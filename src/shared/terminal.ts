@@ -3,6 +3,7 @@ import type { AgentInput } from './companion'
 import type { PaneLayout, SplitDirection, TerminalTab } from './terminalTabs'
 import type { TerminalLiveInfo } from './terminalBrain'
 import type { ConversationRef } from './agentBoard'
+import { isCliEnvironmentId } from './cliEnvironments.ts'
 
 /**
  * `opencode` is listed so the Terminal panel can route to a Work tab; the terminal host never runs it.
@@ -35,11 +36,15 @@ export interface TerminalCreateInput {
   profile?: string
   /** Open as a new pane next to `beside`, in that pane's tab, instead of as a new tab. */
   split?: { beside: string; direction: SplitDirection }
+  /** An AI account (see cliEnvironments.ts): its variables are set for the whole terminal. Shells of this computer only. */
+  account?: string
+  /** With `account`: also start its program at the first prompt. */
+  start?: boolean
   /** Reopen this closed terminal (an entry of `TerminalState.closed`): its shell, folder, name and last lines. */
   reopen?: string
 }
 /** A terminal closed during this run. Its last lines stay in the terminal host's memory, never on disk. */
-export interface ClosedTerminal { id: string; kind: ShellKind; directory: string; profile?: string; name?: string; closedAt: number; command?: string }
+export interface ClosedTerminal { id: string; kind: ShellKind; directory: string; profile?: string; name?: string; account?: string; closedAt: number; command?: string }
 /** Shown with a restored or reopened terminal: when its old lines were kept, and the command that was still running. */
 export interface PreviousTerminal { savedAt: number; command?: string }
 export interface TerminalSession {
@@ -47,6 +52,8 @@ export interface TerminalSession {
   status: 'starting' | 'running' | 'exited' | 'error'; error: string; createdAt: number
   sessionId?: string; opencode?: TerminalCreateInput['opencode']
   profile?: string
+  /** The AI account the terminal was opened with, or switched to. */
+  account?: string
   /** False: the shell does not mark its prompts, so activity follows its output only. */
   prompts?: boolean
   /** Chosen by the user; the tab shows `title` when absent. */
@@ -83,8 +90,14 @@ export interface TerminalManagerAPI {
   savePreferences: (preferences: TerminalPreferences) => Promise<TerminalState>
   /** Persist divider positions; the panes of the tab must stay the same. */
   saveLayout: (tabId: string, layout: PaneLayout) => Promise<TerminalState>
+  /** Move a tab in front of another one, or to the end without `before`. */
+  moveTab: (tabId: string, before?: string) => Promise<TerminalState>
+  /** Switch the shell to an AI account by typing its settings at the prompt, then start the program. */
+  useAccount: (id: string, account: string) => Promise<TerminalState>
   pickDirectory: () => Promise<string | null>
 }
+/** Where an AI account can be used: a shell of this computer that takes over the environment it is started with. */
+export const takesAccount = (kind: ShellKind) => kind === 'powershell' || kind === 'cmd' || kind === 'shell'
 export function terminalId(value: unknown): string {
   const id = boundedText(value, 'terminal ID', 36, true)
   if (!/^[a-f0-9-]{32,36}$/.test(id)) throw new Error('Invalid terminal ID')
@@ -110,6 +123,8 @@ export function validateTerminalCreate(value: TerminalCreateInput): TerminalCrea
   if (value.kind === 'ssh') terminalId(profile)
   // A distribution name becomes a wsl.exe argument.
   if (value.kind === 'wsl' && profile && !/^[\w][\w .()+-]{0,99}$/.test(profile)) throw new Error('Invalid WSL distribution')
+  if (value.account !== undefined && !isCliEnvironmentId(value.account)) throw new Error('Invalid AI account')
+  if (value.account !== undefined && !takesAccount(value.kind)) throw new Error('AI 账户只能用于这台电脑上的 PowerShell、CMD 等终端，不能用于 WSL 或远程服务器。 / AI accounts work in shells of this computer (PowerShell, CMD and others), not in WSL or on servers.')
   const split = value.split
   if (split !== undefined && (!split || (split.direction !== 'row' && split.direction !== 'column'))) throw new Error('Invalid terminal split')
   return { id: terminalId(value.id), kind: value.kind, directory: boundedText(value.directory, 'terminal directory', 4096, true), cols: value.cols, rows: value.rows,
@@ -120,5 +135,6 @@ export function validateTerminalCreate(value: TerminalCreateInput): TerminalCrea
     } } : {}),
     ...(profile && ['shell', 'ssh', 'wsl'].includes(value.kind) ? { profile } : {}),
     ...(split ? { split: { beside: terminalId(split.beside), direction: split.direction } } : {}),
+    ...(value.account ? { account: value.account, ...(value.start === true ? { start: true } : {}) } : {}),
     ...(value.reopen !== undefined ? { reopen: terminalId(value.reopen) } : {}) }
 }

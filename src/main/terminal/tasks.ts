@@ -27,8 +27,10 @@ interface Entry {
   saved?: TerminalTask
   /** `saved` still waits for its shell to start. */
   waiting?: boolean
-  /** Typed at the first prompt of a restored shell. */
+  /** Typed at the first prompt of a restored shell, or of one opened with an AI account. */
   command?: string
+  /** What `command` starts, for a program started with an AI account. */
+  starts?: TerminalTask
   ending?: ReturnType<typeof setTimeout>
   looking?: ReturnType<typeof setTimeout>
 }
@@ -47,9 +49,12 @@ const LOOK_AFTER = 2000
 const STARTED_WITHIN = 60000
 /** Lets the shell finish drawing its prompt. */
 const TYPE_AFTER = 200
+const TYPE_UNMARKED_AFTER = 1000
 
-const claudeHome = () => process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')
-const codexHome = () => process.env.CODEX_HOME || path.join(os.homedir(), '.codex')
+/** Where the programs keep their conversations: another folder in a terminal with an AI account. */
+export interface AgentHomes { claude: string; codex: string }
+export const agentHomes = (value: (name: string) => string | undefined = name => process.env[name]): AgentHomes => ({
+  claude: value('CLAUDE_CONFIG_DIR') || path.join(os.homedir(), '.claude'), codex: value('CODEX_HOME') || path.join(os.homedir(), '.codex') })
 const entries = async (directory: string) => { try { return await readdir(directory) } catch { return [] } }
 const real = async (directory: string) => { try { return await realpath(directory) } catch { return path.resolve(directory) } }
 const folderKey = (directory: string) => process.platform === 'win32' ? directory.toLowerCase() : directory
@@ -87,8 +92,8 @@ function runningTask(info: TerminalLiveInfo): TerminalTask | undefined {
 }
 
 interface ClaudeSession { sessionId: string; cwd: string; startedAt: number; pid: number }
-async function claudeSessions(files?: string[]): Promise<ClaudeSession[]> {
-  const home = path.join(claudeHome(), 'sessions')
+async function claudeSessions(root: string, files?: string[]): Promise<ClaudeSession[]> {
+  const home = path.join(root, 'sessions')
   const found = await Promise.all((files || await entries(home)).filter(file => /^\d+\.json$/.test(file)).map(async file => {
     try {
       const value = JSON.parse(await readFile(path.join(home, file), 'utf8')) as ClaudeSession
@@ -98,16 +103,16 @@ async function claudeSessions(files?: string[]): Promise<ClaudeSession[]> {
   return found.filter(session => session !== undefined)
 }
 /** Claude Code lists its running processes with their current conversation, which /clear and /resume change. */
-async function locateClaude({ since, pid }: Running, directory: string, taken: ReadonlySet<unknown>): Promise<Partial<TerminalTask>> {
+async function locateClaude({ since, pid }: Running, directory: string, taken: ReadonlySet<unknown>, { claude: root }: AgentHomes): Promise<Partial<TerminalTask>> {
   const started = (item: ClaudeSession) => item.startedAt >= since - 1000 && item.startedAt <= since + STARTED_WITHIN
   let session: ClaudeSession | undefined
-  if (pid) session = (await claudeSessions([pid + '.json'])).find(started)
-  else for (const item of (await claudeSessions()).filter(started).sort((a, b) => a.startedAt - b.startedAt)) {
+  if (pid) session = (await claudeSessions(root, [pid + '.json'])).find(started)
+  else for (const item of (await claudeSessions(root)).filter(started).sort((a, b) => a.startedAt - b.startedAt)) {
     if (!taken.has(item.pid) && await sameFolder(item.cwd, directory)) { session = item; break }
   }
   if (!session) return {}
   // A continued conversation can stay in its old file under another ID, and an empty one has no file yet.
-  return { pid: session.pid, ...(await claudeTranscriptExists(claudeHome(), session.sessionId) ? { session: session.sessionId } : {}) }
+  return { pid: session.pid, ...(await claudeTranscriptExists(root, session.sessionId) ? { session: session.sessionId } : {}) }
 }
 
 async function firstLine(file: string): Promise<string> {
@@ -116,8 +121,8 @@ async function firstLine(file: string): Promise<string> {
   return ''
 }
 /** The newest conversation started in this folder since the command, e.g. after /new. */
-async function locateCodex({ since }: Running, directory: string, taken: ReadonlySet<unknown>): Promise<Partial<TerminalTask>> {
-  const session = await findCodexConversation(codexHome(), since, directory, taken)
+async function locateCodex({ since }: Running, directory: string, taken: ReadonlySet<unknown>, homes: AgentHomes): Promise<Partial<TerminalTask>> {
+  const session = await findCodexConversation(homes.codex, since, directory, taken)
   return session ? { session } : {}
 }
 /** The newest interactive Codex conversation in `directory` started since `since` (ms), under a Codex home. */
@@ -147,7 +152,7 @@ export async function findCodexConversation(codexRoot: string, since: number, di
 }
 
 /** `shared`: another restored terminal may hold the most recent conversation of this folder. */
-export async function resumeCommand(task: TerminalTask, shared: boolean): Promise<string | undefined> {
+export async function resumeCommand(task: TerminalTask, shared: boolean, homes: AgentHomes = agentHomes()): Promise<string | undefined> {
   if (task.program === 'codex') return task.session ? 'codex resume ' + task.session : shared ? 'codex resume' : 'codex resume --last'
   if (task.program === 'psmux') {
     // Sessions end with the computer; attaching would then only print an error.
@@ -155,12 +160,19 @@ export async function resumeCommand(task: TerminalTask, shared: boolean): Promis
     if (task.session) return alive.some(session => session.name === task.session) ? 'psmux attach -t ' + task.session : undefined
     return alive.length && !shared ? 'psmux attach' : undefined
   }
-  if (!task.session || !await claudeTranscriptExists(claudeHome(), task.session)) return shared ? 'claude --resume' : 'claude --continue'
+  if (!task.session || !await claudeTranscriptExists(homes.claude, task.session)) return shared ? 'claude --resume' : 'claude --continue'
   // The user already went on with it in another window; two processes would both write to it.
-  if ((await claudeSessions()).some(item => item.sessionId === task.session && item.pid !== task.pid && processAlive(item.pid))) return undefined
+  if ((await claudeSessions(homes.claude)).some(item => item.sessionId === task.session && item.pid !== task.pid && processAlive(item.pid))) return undefined
   return 'claude --resume ' + task.session
 }
 
+/** What an AI account changes for the tasks of its terminal. */
+export interface TaskAccounts {
+  /** Undefined: the terminal uses the programs' usual folders. */
+  homes: (id: string) => AgentHomes | undefined
+  /** The line that reopens a task, with the account's own commands before it. */
+  line: (id: string, command: string) => string
+}
 /** The tasks of all terminals, followed while they run and reopened after a restart. */
 export class TerminalTasks {
   private readonly items = new Map<string, Entry>()
@@ -169,7 +181,28 @@ export class TerminalTasks {
   private readonly changed: () => void
   /** Enter a command at the terminal's prompt. */
   private readonly type: (id: string, command: string) => void
-  constructor(changed: () => void, type: (id: string, command: string) => void) { this.changed = changed; this.type = type }
+  private readonly accounts?: TaskAccounts
+  constructor(changed: () => void, type: (id: string, command: string) => void, accounts?: TaskAccounts) { this.changed = changed; this.type = type; this.accounts = accounts }
+  private homes(id: string) { return this.accounts?.homes(id) ?? agentHomes() }
+
+  /** `line` starts `task`, a program with an AI account: typed at the shell's first prompt, unless it was `typed` already. */
+  begin(id: string, directory: string, line: string, task: TerminalTask | undefined, typed = false) {
+    this.forget(id)
+    this.items.set(id, { directory, command: line, waiting: !typed, ...(task ? { starts: task } : {}) })
+  }
+  /** A shell that does not mark its prompts: a waiting command is typed once it had time to start. */
+  unmarked(id: string) {
+    const entry = this.items.get(id)
+    if (entry?.waiting && entry.command) this.enter(id, entry, TYPE_UNMARKED_AFTER)
+  }
+  private enter(id: string, entry: Entry, after: number) {
+    setTimeout(() => {
+      if (this.disposed || this.items.get(id) !== entry || !entry.waiting) return
+      // Until the agent shows its screen, the typed command stands for it.
+      entry.waiting = false
+      this.type(id, entry.command!)
+    }, after)
+  }
 
   load(id: string, directory: string, value: unknown) {
     const saved = readTask(value)
@@ -182,23 +215,27 @@ export class TerminalTasks {
     const { since: _since, ...task } = entry.running
     return task
   }
-  waiting(): string[] { return [...this.items].filter(([, entry]) => entry.waiting).map(([id]) => id) }
+  waiting(): string[] { return [...this.items].filter(([, entry]) => entry.waiting && entry.saved).map(([id]) => id) }
   /** The agent conversation running in the terminal now, once it was identified. */
-  conversation(id: string): { agent: AgentProgram; id: string } | undefined {
-    const running = this.items.get(id)?.running
-    return running && running.program !== 'psmux' && running.session ? { agent: running.program, id: running.session } : undefined
+  conversation(id: string): { agent: AgentProgram; id: string; home?: string } | undefined {
+    const running = this.items.get(id)?.running, homes = this.accounts?.homes(id)
+    return running && running.program !== 'psmux' && running.session ? { agent: running.program, id: running.session, ...(homes ? { home: homes[running.program] } : {}) } : undefined
   }
   /** The terminal's shell is about to start: work out how to reopen what ran there. */
   async prepare(id: string, reopen: boolean) {
     const entry = this.items.get(id)
-    if (!entry?.waiting) return
+    if (!entry?.waiting || !entry.saved) return
     if (!reopen) { entry.waiting = false; return }
-    const ids = [...this.items.keys()], saved = entry.saved!
+    const ids = [...this.items.keys()], saved = entry.saved, homes = this.homes(id)
+    const place = (item: Entry, at: AgentHomes) => folderKey(item.directory) + '\n' + (saved.program === 'psmux' ? '' : folderKey(at[saved.program]))
     const shared = ids.some(other => {
       const item = this.items.get(other)!
-      return other !== id && item.saved?.program === saved.program && folderKey(item.directory) === folderKey(entry.directory) && (!!item.saved.session || ids.indexOf(other) < ids.indexOf(id))
+      return other !== id && item.saved?.program === saved.program && place(item, this.homes(other)) === place(entry, homes) && (!!item.saved.session || ids.indexOf(other) < ids.indexOf(id))
     })
-    try { entry.command = await resumeCommand(saved, shared) }
+    try {
+      const command = await resumeCommand(saved, shared, homes)
+      entry.command = command && (this.accounts?.line(id, command) ?? command)
+    }
     catch (error) { console.error('[Terminal host] Could not reopen the last task:', error instanceof Error ? error.message : String(error)) }
     if (!entry.command) entry.waiting = false
   }
@@ -219,12 +256,7 @@ export class TerminalTasks {
     const entry = this.items.get(id) ?? { directory }
     this.items.set(id, entry)
     if (info.atPrompt && entry.waiting && entry.command) {
-      setTimeout(() => {
-        if (this.disposed || this.items.get(id) !== entry || !entry.waiting) return
-        // Until the agent shows its screen, the typed command stands for it.
-        entry.waiting = false
-        this.type(id, entry.command!)
-      }, TYPE_AFTER)
+      this.enter(id, entry, TYPE_AFTER)
       return
     }
     const command = info.lastCommand
@@ -233,7 +265,8 @@ export class TerminalTasks {
       return
     }
     if (entry.running?.since !== command.startedAt) {
-      const task = entry.command === command.text ? entry.saved : runningTask(info)
+      // The mirror keeps the first part of a long line.
+      const task = entry.command?.trim().slice(0, 500) !== command.text ? runningTask(info) : entry.saved ?? (entry.starts && (entry.starts.program === 'psmux' || info.program === entry.starts.program) ? entry.starts : undefined)
       clearTimeout(entry.ending); entry.ending = undefined
       if (!entry.running && !task) return
       entry.directory = directory
@@ -241,16 +274,16 @@ export class TerminalTasks {
       entry.running = task && { program: task.program, ...(task.session ? { session: task.session } : {}), since: command.startedAt }
       this.changed()
     }
-    if (entry.running && entry.running.program !== 'psmux') this.look(entry)
+    if (entry.running && entry.running.program !== 'psmux') this.look(id, entry)
   }
   /** Find the conversation shortly after the agent did something; it can change while the agent runs. */
-  private look(entry: Entry) {
+  private look(id: string, entry: Entry) {
     entry.looking ??= setTimeout(async () => {
       const running = entry.running
       try {
         if (running) {
           const others = [...this.items.values()].filter(item => item !== entry).map(item => item.running)
-          const found = await ({ claude: locateClaude, codex: locateCodex })[running.program as AgentProgram](running, entry.directory, new Set(others.flatMap(item => item ? [item.session, item.pid] : [])))
+          const found = await ({ claude: locateClaude, codex: locateCodex })[running.program as AgentProgram](running, entry.directory, new Set(others.flatMap(item => item ? [item.session, item.pid] : [])), this.homes(id))
           if (!this.disposed && entry.running === running && Object.entries(found).some(([key, value]) => running[key as 'session' | 'pid'] !== value)) { entry.running = { ...running, ...found }; this.changed() }
         }
       } catch (error) { console.error('[Terminal host] Could not identify the conversation:', error instanceof Error ? error.message : String(error)) }

@@ -7,7 +7,8 @@ import { useTheme } from '@/hooks/useTheme'
 import { useIsChinese } from '@/hooks/useIsChinese'
 import { listenerAddress } from '@/components/proxy/listener-utils'
 import { cn } from '@/lib/utils'
-import { useEffect, useState } from 'react'
+import { fitToolbar } from '@/lib/toolbarFit'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useSettingsStore, type Theme } from '@/stores/settingsStore'
 import { toast } from '@/hooks/use-toast'
 import { ToastAction } from '@/components/ui/toast'
@@ -31,17 +32,18 @@ const themeOptions = [
   { value: 'system', labelKey: 'settings.themeSystem', icon: Monitor },
 ] as const
 
-// The two conversation pages get a direct switch so they stay one click apart with the sidebar hidden.
+// The two conversation pages get a direct switch, always shown: one click apart with or without the sidebar.
 const workspaceTabs = [
   { href: '/', labelKey: 'nav.companion', icon: Sparkles },
   { href: '/chat', labelKey: 'nav.chat', icon: Bot },
 ] as const
 
 /**
- * The window's toolbar, drawn where the title bar was (a macOS unified toolbar): the sidebar switch, the tabs of a
- * sidebar entry with several pages (`navSlot`, filled by SectionLayout), the shown page's title and actions
- * (`pageSlot`, filled by PageHeader), and the only proxy switch, theme picker and language switch in the app; pages
- * link here instead of repeating these controls. Empty parts of the bar move the window.
+ * The window's toolbar, drawn where the title bar was (a macOS unified toolbar): the sidebar switch, the Assistant /
+ * AI Chat switch, the tabs of a sidebar entry with several pages (`navSlot`, filled by SectionLayout), the shown page's
+ * title and actions (`pageSlot`, filled by PageHeader), and the only proxy switch, theme picker and language switch in
+ * the app; pages link here instead of repeating these controls. Empty parts of the bar move the window. What does not
+ * fit gives up its text (lib/toolbarFit.ts).
  */
 export function Header({ pageSlot, navSlot }: { pageSlot: (element: HTMLDivElement | null) => void; navSlot: (element: HTMLDivElement | null) => void }) {
   const { t } = useTranslation()
@@ -134,10 +136,12 @@ export function Header({ pageSlot, navSlot }: { pageSlot: (element: HTMLDivEleme
 
   const proxyAction = proxyEnabled ? serviceCount > 1 ? t('proxyStatus.stopAll') : t('proxyStatus.stop') : t('proxyStatus.start')
   // The switch's selected segment already names a conversation page; its title would only repeat it.
-  const switchNamesPage = sidebarHidden && workspaceTabs.some(tab => tab.href === pathname)
+  const switchNamesPage = workspaceTabs.some(tab => tab.href === pathname)
+  const bar = useRef<HTMLElement>(null)
+  useLayoutEffect(() => fitToolbar(bar.current!), [])
 
   return (
-    <header className={cn('app-topbar', switchNamesPage && 'is-page-named')}>
+    <header ref={bar} className={cn('app-topbar', switchNamesPage && 'is-page-named')}>
       <div className="topbar-leading">
         <button
           onClick={toggleSidebarHidden}
@@ -149,24 +153,22 @@ export function Header({ pageSlot, navSlot }: { pageSlot: (element: HTMLDivEleme
           <PanelLeft />
         </button>
 
-        {/* With the sidebar shown its entries are one click away; hidden, the two conversation pages keep this switch. */}
-        {sidebarHidden && (
-          <div className="workspace-switch" role="tablist" aria-label={t('nav.switchWorkspace')}>
-            {workspaceTabs.map(({ href, labelKey, icon: Icon }) => (
-              <button
-                key={href}
-                role="tab"
-                aria-label={t(labelKey)}
-                aria-selected={pathname === href}
-                className="workspace-switch-tab"
-                onClick={() => guardedNavigate(href)}
-              >
-                <Icon aria-hidden="true" />
-                <span>{t(labelKey)}</span>
-              </button>
-            ))}
-          </div>
-        )}
+        <div className="workspace-switch" role="tablist" aria-label={t('nav.switchWorkspace')}>
+          {workspaceTabs.map(({ href, labelKey, icon: Icon }) => (
+            <button
+              key={href}
+              role="tab"
+              title={t(labelKey)}
+              aria-label={t(labelKey)}
+              aria-selected={pathname === href}
+              className="workspace-switch-tab"
+              onClick={() => guardedNavigate(href)}
+            >
+              <Icon aria-hidden="true" />
+              <span>{t(labelKey)}</span>
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className="toolbar-nav" ref={navSlot} />

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Folder, FolderCog, LoaderCircle, Plus, Send, Server, Trash2 } from 'lucide-react'
-import { CliEnvironmentDialog } from './CliEnvironmentDialog'
+import { AccountsDialog } from '../accounts/AccountsDialog'
 import { useCliEnvironments } from '@/stores/cliEnvironmentStore'
 import { Button } from '@/components/ui/button'
 import { agentName, AGENT_NAMES, choiceProblem, defaultAgents, draftKey, modelsFor, OWN_MODELS, readPreferences, savePreferences, switchAccount, switchKind, usesGlobalModel, type CommandDraft, type WorkerDraft } from '@/lib/commandRuns'
@@ -15,7 +15,7 @@ import { ModelOptions } from '../ModelOptions'
 const KINDS: AgentKind[] = ['claude', 'codex', 'builtin']
 const MANAGE = '__manage__'
 
-/** The launch environment of Claude Code or Codex on its own sign-in: variables such as CODEX_HOME for another account. */
+/** The AI account of Claude Code or Codex on its own sign-in: another CODEX_HOME or CLAUDE_CONFIG_DIR (see AccountsDialog). */
 function EnvironmentField({ kind, value, disabled, label, onChange }: { kind: 'claude' | 'codex'; value?: string; disabled: boolean; label: string; onChange: (value: string | undefined) => void }) {
   const { t } = useTranslation()
   const list = useCliEnvironments(state => state.list)
@@ -32,7 +32,7 @@ function EnvironmentField({ kind, value, disabled, label, onChange }: { kind: 'c
       <option value={MANAGE}>{t(mine.length ? 'command.environment.manage' : 'command.environment.create')}</option>
     </select>
     {missing && <p className="command-problem">{t('command.environment.deletedHint')}</p>}
-    {editing && <CliEnvironmentDialog kind={kind} selected={value} onClose={() => setEditing(false)} onPick={onChange} />}
+    {editing && <AccountsDialog kind={kind} selected={value} onClose={() => setEditing(false)} onPick={onChange} />}
   </>
 }
 

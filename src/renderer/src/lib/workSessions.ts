@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { AgentEngine, CompanionSnapshot } from '../../../shared/companion'
 import { readCommanderRoster as readRoster, type CommanderProfileInput } from '../../../shared/commander.ts'
 import { environmentOf, readAccount, type AgentAccount } from '../../../shared/orchestration.ts'
+import { moveBefore } from '../../../shared/terminalTabs.ts'
 import type { ChatConversation } from './chatHistory.ts'
 import { conversationLocation, groupWorkspaces, normalizeRelativePath, type WorkspaceAccessScope } from './companionGroups.ts'
 
@@ -257,6 +258,8 @@ export function useWorkSessions(fallbackModel: string, loadLegacy: () => Promise
     move(id: string, scope: WorkScope) {
       update(current => ({ ...current, open: current.open.map(session => session.id === id ? moveSession(session, scope) : session) }))
     },
+    /** The order of the tabs, as the user dragged them: `id` in front of `before`, or last without one. */
+    reorder(id: string, before?: string) { update(current => { const open = moveBefore(current.open, id, before); return open === current.open ? current : { ...current, open } }) },
     rename(id: string, title: string) { update(current => ({ ...current, open: current.open.map(session => session.id === id ? { ...session, title: title.trim().slice(0, 120) } : session) })) },
     activate(id: string) { update(current => current.open.some(session => session.id === id) ? { ...current, activeId: id } : current) },
     /** Closing disconnects the tab; a session that ever connected stays reopenable. A run goes on without its tab. */

@@ -27,7 +27,7 @@ const dialog = `document.querySelector('[role=dialog][data-state=open]')`
 const button = (name, within = 'document') => `[...(${within}?.querySelectorAll('button') || [])].find(el => el.textContent.trim() === ${JSON.stringify(name)})`
 const labelled = name => `document.querySelector('[aria-label=${JSON.stringify(name)}]')`
 // A commander's tab: Work → New session → Commander task.
-const workTab = `[...document.querySelectorAll('.companion-tabs [role=tab]')].find(el => el.title === ${JSON.stringify(text('companion.agent'))})`
+const workTab = `[...document.querySelectorAll('.companion-tabs [role=tab]')].find(el => el.title.startsWith(${JSON.stringify(text('companion.agent'))}))`
 async function openCommander() {
   await click(workTab)
   await click(labelled(text('companion.newWorkSession')))
@@ -191,6 +191,8 @@ app.whenReady().then(async () => {
   // Set up and start a run.
   await type(`document.querySelector('#command-goal')`, 'Add a sign-in to the shop: endpoint, page and server route.')
   await js(`document.querySelectorAll('.command-projects input').forEach(el => el.click())`)
+  // Codex, Claude Code and the built-in agent are offered; this run uses the first and the last.
+  await click(`document.querySelectorAll('.command-worker')[1].querySelector('button')`); await wait(`document.querySelectorAll('.command-worker').length === 2`, 'one agent removed')
   await js(`document.querySelectorAll('.command-worker')[1].querySelector('input').focus()`); await type(`document.querySelectorAll('.command-worker')[1]?.querySelector('input')`, 'Local model')
   await screenshot('3-form')
   await click(button(text('command.form.start')))

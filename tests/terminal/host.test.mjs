@@ -127,6 +127,23 @@ test('split panes share a tab, keep their layout across a restart and close back
   state = await second.close(id(3)); state = await second.close(id(1))
   assert.deepEqual([state.tabs, state.activeId], [[], ''], 'closing the last pane closes the tab')
 })
+test('tabs keep the order they were dragged into, also after a restart', { skip: !windows && 'CMD terminals require Windows' }, async t => {
+  const hosts = []
+  const directory = await home(t, async () => { for (const host of hosts) await host.shutdown() })
+  const module = path.join(directory, 'fake-pty.cjs')
+  await writeFile(module, fakePty)
+  const start = async () => { const host = new TerminalHost(directory, path.resolve('scripts/companion-pty-host.cjs'), module); hosts.push(host); await host.initialize(); await host.sync(context); return host }
+  const order = state => state.tabs.map(tab => tab.id)
+  const first = await start()
+  for (const n of [1, 2, 3]) await first.create({ id: id(n), kind: 'cmd', directory: os.tmpdir(), cols: 100, rows: 30 })
+  assert.deepEqual(order(first.moveTab(id(3), id(1))), [id(3), id(1), id(2)])
+  assert.deepEqual(order(first.moveTab(id(3))), [id(1), id(2), id(3)])
+  const moved = first.moveTab(id(1), id(3))
+  assert.deepEqual([order(moved), moved.activeId], [[id(2), id(1), id(3)], id(3)], 'the shown tab stays shown')
+  assert.throws(() => first.moveTab(id(9)), /closed/); assert.throws(() => first.moveTab(id(1), id(9)), /closed/)
+  await first.detach()
+  assert.deepEqual(order((await start()).state()), [id(2), id(1), id(3)])
+})
 const panesOfState = state => JSON.stringify(state.tabs[0].layout).match(/[0-9]{8}-1111-1111-1111-111111111111/g)
 
 test('six saved tabs start only on selection, share concurrent startups, and cannot start after close or exit', { skip: !windows && 'CMD terminals require Windows' }, async t => {

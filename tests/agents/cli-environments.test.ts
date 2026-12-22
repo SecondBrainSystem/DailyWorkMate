@@ -201,3 +201,43 @@ test('a task terminal on its own sign-in starts with the launch environment and 
     await Promise.allSettled(runs)
   }
 })
+
+test('an account may hold commands and a start command, and one for any other program needs no variable', async t => {
+  const store = new CliEnvironmentStore(path.join(await temporary(t), 'accounts.json'), cipher)
+  const saved = await store.save({ kind: 'codex', name: 'conda', variables: [], setup: '  conda activate ai \r\n\r\n Use-Proxy', command: ' codex --model x ' })
+  assert.deepEqual([saved.setup, saved.command], ['conda activate ai\nUse-Proxy', 'codex --model x'])
+  const other = await store.save({ kind: 'other', name: 'Gemini', variables: [], command: 'gemini' })
+  assert.deepEqual(readCliEnvironments(JSON.parse(JSON.stringify([saved, other]))), [saved, other], 'read back unchanged')
+  await assert.rejects(async () => store.save({ kind: 'other', name: 'empty', variables: [] }), /start command/)
+  await assert.rejects(async () => store.save({ kind: 'codex', name: 'empty', variables: [], setup: ' ' }), /at least one variable or command/)
+  await assert.rejects(async () => store.save({ kind: 'codex', name: 'two', variables: [], command: 'codex\nrm x' }), /one line/)
+  // The commander and its agents start programs without a shell: they take the variables only, of their own program.
+  assert.deepEqual(await store.apply({ A: '1' }, 'codex', saved.id), { A: '1' })
+  await assert.rejects(store.apply({}, 'codex', other.id), /Invalid launch environment/)
+})
+
+test('sign-in folders of this computer are found once, with whether they are signed in', async t => {
+  const home = await temporary(t), windows = process.platform === 'win32', env = { [windows ? 'USERPROFILE' : 'HOME']: home }
+  const file = async (...parts: string[]) => { const target = path.join(home, ...parts); await mkdir(path.dirname(target), { recursive: true }); await writeFile(target, '{}') }
+  await file('.codex', 'auth.json')
+  await file('.codex-side', 'auth.json'); await file('.codex-new', 'config.toml'); await file('.codex-saved', 'auth.json')
+  await file('.claude-profiles', 'work', '.credentials.json')
+  // A plugin's folder and a plain file that only look like one.
+  await file('.claude-mem', 'settings.json'); await file('.codex-notes.txt')
+  const store = new CliEnvironmentStore(path.join(home, 'accounts.json'), cipher)
+  const saved = await store.save({ kind: 'codex', name: 'saved', variables: [{ name: 'CODEX_HOME', value: windows ? '%USERPROFILE%\\.codex-saved\\' : '~/.codex-saved/' }] })
+  const key = await store.save({ kind: 'claude', name: 'key', variables: [{ name: 'ANTHROPIC_API_KEY', value: 'qa-key' }] })
+  const gone = await store.save({ kind: 'codex', name: 'gone', variables: [{ name: 'CODEX_HOME', value: path.join(home, 'nowhere') }] })
+  const { states, found } = await store.overview(env)
+  assert.deepEqual(found.map(item => [item.kind, item.name, item.status, path.relative(home, item.path)]).sort(), [
+    ['claude', 'work', 'ready', path.join('.claude-profiles', 'work')], ['codex', 'new', 'signedOut', '.codex-new'], ['codex', 'side', 'ready', '.codex-side'],
+  ])
+  assert.deepEqual([states['default-codex'].status, states[saved.id].status, states[key.id].status, states[gone.id].status], ['ready', 'ready', 'key', 'missing'])
+  assert.doesNotMatch(JSON.stringify({ states, found }), /qa-key/)
+  // Added as offered, a folder is not offered again and resolves to the same place.
+  const side = found.find(item => item.name === 'side')!
+  const added = await store.save({ kind: side.kind, name: side.name, variables: side.variables })
+  const after = await store.overview(env)
+  assert.equal(after.found.some(item => item.name === 'side'), false)
+  assert.equal(after.states[added.id].path, side.path)
+})

@@ -82,12 +82,14 @@ function createInferenceFixture(getPort, record = () => {}, catalogue) {
 contextBridge.exposeInMainWorld('electronAPI', {
   inference: createInferenceFixture(async () => port, record, currentProxyModels),
   getPathForFile: file => webUtils.getPathForFile(file),
-  ...(process.argv.includes('--unified-terminal') ? { terminal: Object.fromEntries(['get','create','select','close','restart','poll','write','resize','savePreferences','pickDirectory','saveLayout','rename'].map(name => [name, (...args) => ipcRenderer.invoke('qa:terminal:' + name, ...args)])) } : {}),
+  ...(process.argv.includes('--unified-terminal') ? { terminal: Object.fromEntries(['get','create','select','close','restart','poll','write','resize','savePreferences','pickDirectory','saveLayout','moveTab','useAccount','rename'].map(name => [name, (...args) => ipcRenderer.invoke('qa:terminal:' + name, ...args)])) } : {}),
   // The real SSH channels, served by the real main-process handlers in scripts/check-terminal-remote-ui.cjs.
   ...(process.argv.includes('--terminal-ssh') ? { ssh: {
     ...Object.fromEntries(['hosts', 'saveHost', 'removeHost', 'setSecret', 'canStoreSecrets', 'importCandidates', 'importHosts', 'status', 'prompts', 'reply', 'connect', 'disconnect', 'list', 'readText', 'writeText', 'makeDirectory', 'renamePath', 'removePath', 'changeMode', 'upload', 'pickUpload', 'download', 'cancelTransfer', 'revealTransfer', 'clearTransfers', 'startForward', 'stopForward', 'stats', 'pickKey'].map(name => [name, (...args) => ipcRenderer.invoke('ssh:' + name, ...args)])),
     onEvent: listener => { const handler = (_event, value) => listener(value); ipcRenderer.on('ssh:event', handler); return () => ipcRenderer.removeListener('ssh:event', handler) },
   } } : {}),
+  // The real account store, served in scripts/check-ai-accounts-ui.cjs.
+  ...(process.argv.includes('--ai-accounts') ? { cliEnvironments: Object.fromEntries(['list', 'save', 'remove', 'preview', 'overview'].map(name => [name, (...args) => ipcRenderer.invoke('qa:accounts:' + name, ...args)])) } : {}),
   // The real channels of the Command tab, served by the real handlers in scripts/check-command-ui.cjs.
   ...(process.argv.includes('--command-ui') ? { orchestration: {
     ...Object.fromEntries(['programs', 'list', 'get', 'create', 'send', 'approve', 'reject', 'stop', 'remove', 'editTask', 'retryTask', 'cancelTask', 'messageTask', 'taskPatch', 'applyTask', 'discardTask'].map(name => [name, (...args) => ipcRenderer.invoke('orchestration:' + name, ...args)])),

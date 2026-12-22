@@ -6,7 +6,7 @@ import { SearchAddon } from '@xterm/addon-search'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { createPortal } from 'react-dom'
-import { Columns2, Eraser, FileDown, Folder, FolderOpen, History, LoaderCircle, Pin, PanelRight, Play, Plus, RefreshCcw, RotateCw, Rows2, Search, Server, SlidersHorizontal, SquareTerminal, Terminal as TerminalIcon, X } from 'lucide-react'
+import { Columns2, Eraser, FileDown, Folder, FolderOpen, History, LoaderCircle, Pin, PanelRight, Play, Plus, RefreshCcw, RotateCw, Rows2, Search, Server, SlidersHorizontal, SquareTerminal, Terminal as TerminalIcon, UsersRound, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useConfirm } from '@/components/ui/confirmation-provider'
 import { observeTerminalLayout } from '@/lib/terminalLayout'
@@ -25,13 +25,19 @@ import { forwardImeSpaces } from '@/lib/terminalInput'
 import { enableTerminalCopy } from '@/lib/terminalClipboard'
 import { folderLabel } from '@/lib/folderLabel'
 import { foldersOf, useSshStore } from '@/stores/sshStore'
+import { useCliEnvironments } from '@/stores/cliEnvironmentStore'
+import { useErrorText } from '@/lib/errors'
+import { AGENT_NAMES } from '@/lib/commandRuns'
+import { AccountsDialog } from './accounts/AccountsDialog'
+import { AccountsMenu } from './accounts/AccountsMenu'
 import { AppearanceFields, useTerminalAppearance } from './terminal/AppearanceFields'
 import { QuickMenu, type QuickItem } from './terminal/QuickMenu'
 import { SearchBar } from './terminal/SearchBar'
 import { SidePanel, type SideSection } from './terminal/SidePanel'
 import type { SshHostView } from '@shared/ssh'
-import type { ClosedTerminal, TerminalCreateInput, TerminalSession, TerminalState } from '@shared/terminal'
-import { MAX_PANES, MAX_RATIO, MIN_RATIO, clampRatio, neighborPane, paneGeometry, panesOf, setRatio, tabOf, type PaneDirection, type PaneRect, type SplitDirection, type TerminalTab } from '@shared/terminalTabs'
+import { takesAccount, type ClosedTerminal, type TerminalCreateInput, type TerminalSession, type TerminalState } from '@shared/terminal'
+import { DEFAULT_ACCOUNTS, isDefaultAccount, type CliEnvironment } from '@shared/cliEnvironments'
+import { MAX_PANES, MAX_RATIO, MIN_RATIO, clampRatio, moveBefore, neighborPane, paneGeometry, panesOf, setRatio, tabOf, type PaneDirection, type PaneRect, type SplitDirection, type TerminalTab } from '@shared/terminalTabs'
 import type { WorkspaceGrant } from '@shared/companion'
 import '@xterm/xterm/css/xterm.css'
 
@@ -67,7 +73,9 @@ const QUIET_POLLS = 10
 const shownDelay = (quiet: number) => quiet < QUIET_POLLS ? 100 : quiet < QUIET_POLLS * 3 ? 250 : 500
 // Every open terminal stays mounted; switching tabs only hides the inactive ones. Destroying the
 // focused xterm textarea on each switch could leave the Windows IME detached (English only, Enter lost).
-function TerminalView({ session, tabActive, focused, visible, split, activity, style, screenReaderMode, fresh, focusOnActivate, rerun, broadcast, handles, confirmPaste, onInput, onFiles, onAttached, onSession, onActivity, onFocusPane, onClosePane, onRerun, onDismissRerun, onStopBroadcast }: {
+function TerminalView({ session, account, tabActive, focused, visible, split, activity, style, screenReaderMode, fresh, focusOnActivate, rerun, broadcast, handles, confirmPaste, onInput, onFiles, onAttached, onSession, onActivity, onFocusPane, onClosePane, onRerun, onDismissRerun, onStopBroadcast }: {
+  /** The name of its AI account, when it is not the usual one. */
+  account: string
   session: TerminalSession; tabActive: boolean; focused: boolean; visible: boolean; split: boolean; activity: ActivityState; style: CSSProperties
   screenReaderMode: boolean; fresh: boolean; focusOnActivate: MutableRefObject<boolean>
   /** Typing here also goes to the other panes of the tab. The footer says so, and a click on that mark stops it. */
@@ -80,6 +88,7 @@ function TerminalView({ session, tabActive, focused, visible, split, activity, s
   onRerun: (session: TerminalSession) => void; onDismissRerun: (session: TerminalSession) => void
 }) {
   const { t } = useTranslation()
+  const errorText = useErrorText()
   const host = useRef<HTMLDivElement>(null)
   const display = useRef<Terminal | null>(null)
   const resize = useRef<() => void>(() => {})
@@ -253,13 +262,13 @@ function TerminalView({ session, tabActive, focused, visible, split, activity, s
       if (focused) requestAnimationFrame(() => display.current?.focus()); else onFocusPane(session.id, true)
     }}>
     {split && <div className="terminal-pane-header">
-      <span className="terminal-kind">{kindBadge(session)}</span><span className="terminal-pane-title" title={session.directory}>{name}</span>
+      <span className="terminal-kind">{kindBadge(session)}</span><span className="terminal-pane-title" title={session.directory}>{name}</span>{account && <span className="terminal-account" title={t('accounts.badge', { name: account })}>{account}</span>}
       <ActivityMark state={activity} idle={<i className={'terminal-dot ' + session.status} aria-hidden="true" />} />
       <button type="button" className="terminal-pane-close" aria-label={t('terminal.pane.close', { name })} title={t('terminal.pane.closeTitle')} onClick={() => onClosePane(session)}><X size={12} /></button>
     </div>}
     {searcher && <SearchBar addon={searcher} onClose={() => { setSearcher(null); display.current?.focus() }} />}
     <div ref={host} className="unified-terminal-host" title={t('terminal.copyHint')} />
-    {(error || session.error) && <p className="companion-terminal-error" role="alert">{error || session.error}</p>}
+    {(error || session.error) && <p className="companion-terminal-error" role="alert">{errorText(error || session.error)}</p>}
     {rerun && <div className="terminal-rerun" role="status" data-terminal-rerun>
       <span className="terminal-rerun-label">{t('terminal.rerun.label')}</span><code title={rerun}>{rerun}</code>
       <button type="button" className="terminal-rerun-run" onClick={() => { onRerun(session); requestAnimationFrame(() => display.current?.focus()) }}><Play size={12} aria-hidden="true" />{t('terminal.rerun.run')}</button>
@@ -351,6 +360,7 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
   optionsSlot?: HTMLElement | null
 }) {
   const { t, i18n } = useTranslation()
+  const errorText = useErrorText()
   const api = window.electronAPI?.terminal
   const [state, setState] = useState<TerminalState | null>(null)
   // A new terminal starts with the shell (or server) and the folder used last time; a choice that is gone falls back to the default.
@@ -365,6 +375,10 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
   const [broadcastTab, setBroadcastTab] = useState('')
   const handles = useRef(new Map<string, TerminalHandle>())
   const [workspaceId, setWorkspaceId] = useState('')
+  // AI accounts: another sign-in of Claude Code, Codex and others, set for a whole terminal.
+  const savedAccounts = useCliEnvironments(state => state.list)
+  useEffect(() => { if (visible && !savedAccounts) void useCliEnvironments.getState().load() }, [visible, savedAccounts])
+  const [managing, setManaging] = useState(false), [accountId, setAccountId] = useState('')
   const [creating, setCreating] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -449,17 +463,32 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
   const choices: TerminalChoice[] = [...(state?.shells.map(shellChoice) || []), ...hosts.map(hostChoice)]
   // PowerShell on Windows; elsewhere the login shell, which is listed before the others.
   const selected = choices.find(item => item.value === choice) || choices.find(item => item.available && item.kind !== 'opencode') || choices[0]
-  const open = async (target: Pick<TerminalChoice, 'kind' | 'profile'>, folder: string) => {
+  const accountName = (session: Pick<TerminalSession, 'account'>) => !session.account || isDefaultAccount(session.account) ? '' : savedAccounts?.find(item => item.id === session.account)?.name ?? (savedAccounts ? t('accounts.deleted') : '')
+  const accountTitle = (account: CliEnvironment) => (account.kind === 'other' ? '' : AGENT_NAMES[account.kind] + ' · ') + (isDefaultAccount(account.id) ? t('accounts.default') : account.name)
+  const open = async (target: Pick<TerminalChoice, 'kind' | 'profile'>, folder: string, account?: { id: string; start: boolean }) => {
     if (target.kind === 'opencode') { onOpenWork?.(); setCreating(false); return }
-    const input: TerminalCreateInput = { id: crypto.randomUUID(), kind: target.kind, ...(target.profile ? { profile: target.profile } : {}), directory: folder, cols: 100, rows: 30 }
+    const input: TerminalCreateInput = { id: crypto.randomUUID(), kind: target.kind, ...(target.profile ? { profile: target.profile } : {}), directory: folder, cols: 100, rows: 30, ...(account ? { account: account.id, start: account.start } : {}) }
     await perform(async () => { const next = await api.create(input); freshTerminal.current = input.id; saveLastTerminal(target.profile ? target.kind + ':' + target.profile : target.kind, target.kind === 'ssh' ? directory.trim() : folder); focusOnActivate.current = true; if (mounted.current) setCreating(false); return next })
   }
   const openHost = (host: SshHostView, folder = '~') => open({ kind: 'ssh', profile: host.id }, folder)
+  /** With an account: the shown terminal's shell and folder, else the ones offered for a new terminal. */
+  const openAccount = (id: string, start: boolean) => {
+    const usable = choices.filter(item => takesAccount(item.kind) && item.available)
+    const shell = usable.find(item => item.kind === active?.kind && item.profile === active.profile) || usable.find(item => item.value === selected?.value) || usable[0]
+    if (shell) void open(shell, accountFolder, { id, start }); else setError(t('accounts.noShell'))
+  }
+  const switchAccount = async (id: string) => {
+    if (!active) return
+    await perform(() => api.useAccount(active.id, id))
+    handles.current.get(active.id)?.focus()
+  }
   const sessions = new Map(state?.sessions.map(session => [session.id, session]))
   // Hosts without layouts (older saved files) show one pane per tab.
   const tabs: TerminalTab[] = state ? state.tabs ?? state.sessions.map(session => ({ id: session.id, layout: { pane: session.id }, focused: session.id })) : []
   const activeTab = state ? tabOf(tabs, state.activeId) ?? tabs[0] : undefined
   const active = state?.sessions.find(session => session.id === state.activeId)
+  const accountFolder = active && takesAccount(active.kind) ? active.directory : directory.trim() || state?.defaultDirectory || ''
+  const switchBlocked = !active ? t('terminal.split.none') : !takesAccount(active.kind) ? t('accounts.localOnly') : active.status !== 'running' || active.info?.atPrompt === false ? t('accounts.busy') : ''
   const paneSessions = (tab: TerminalTab) => panesOf(tab.layout).flatMap(id => sessions.get(id) ? [sessions.get(id)!] : [])
   const agentState = (id: string) => agentStates?.[id] === 'waiting' || agentStates?.[id] === 'error' ? agentStates[id] : undefined
   const paneActivity = (session: TerminalSession): ActivityState => session.status === 'starting' ? 'working' : session.status === 'running' ? agentState(session.id) ?? activity[session.id] ?? 'idle' : activity[session.id] === 'error' ? 'error' : activity[session.id] === 'done' ? 'done' : 'idle'
@@ -541,6 +570,15 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
     ++selection.current
     void api.saveLayout(tab.id, layout).catch(report)
   }
+  /** Dragged on the tab bar: shown in the new order at once, saved by the terminal host. */
+  const moveTab = (id: string, before?: string) => {
+    const current = accepted.current
+    if (!current?.tabs || !api.moveTab) return
+    const epoch = ++selection.current
+    accept({ ...current, tabs: moveBefore(current.tabs, id, before) })
+    void api.moveTab(id, before).then(next => { if (epoch === selection.current) accept(next) })
+      .catch(reason => { report(reason); void api.get().then(accept).catch(report) })
+  }
   const activeShell = active && state && shellOf(active, state.shells)
   const splitBlocked = !state || !active || !activeTab ? t('terminal.split.none')
     : state.sessions.length >= 16 ? t('terminal.split.tooMany')
@@ -550,7 +588,7 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
   // A new pane runs the focused pane's shell in that pane's current folder.
   const split = async (direction: SplitDirection) => {
     if (splitBlocked || !active || busy) return
-    const input: TerminalCreateInput = { id: crypto.randomUUID(), kind: active.kind, ...(active.profile ? { profile: active.profile } : {}), directory: active.directory, cols: active.cols, rows: active.rows, split: { beside: active.id, direction } }
+    const input: TerminalCreateInput = { id: crypto.randomUUID(), kind: active.kind, ...(active.profile ? { profile: active.profile } : {}), directory: active.directory, cols: active.cols, rows: active.rows, ...(active.account ? { account: active.account } : {}), split: { beside: active.id, direction } }
     await perform(async () => { const next = await api.create(input); freshTerminal.current = input.id; focusOnActivate.current = true; return next })
   }
   const arrows: Record<string, PaneDirection> = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' }
@@ -614,6 +652,7 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
     ...(state?.shells || []).map(shellChoice).filter(item => item.kind !== 'opencode').map(item => ({ id: item.value, group: t('terminal.quick.shells'), name: item.name, icon: <TerminalIcon size={14} />, disabled: full || (item.available ? '' : item.reason || t('terminal.split.shellUnavailable')),
       run: () => void open(item, active && active.kind !== 'ssh' ? active.directory : directory.trim() || state!.defaultDirectory) })),
     ...[...hosts].sort((a, b) => b.lastUsedAt - a.lastUsedAt).map(host => ({ id: 'ssh:' + host.id, group: t('terminal.quick.servers'), name: host.name, detail: (host.user ? host.user + '@' : '') + host.host, icon: <Server size={14} />, disabled: full, run: () => void openHost(host) })),
+    ...[...DEFAULT_ACCOUNTS, ...(savedAccounts ?? [])].map(account => ({ id: 'account:' + account.id, group: t('accounts.title'), name: accountTitle(account), detail: account.command || '', icon: <UsersRound size={14} />, disabled: full, run: () => openAccount(account.id, true) })),
     // Each server's most used folders lately, pinned first, as "recent folders" of VS Code Remote-SSH.
     ...[...hosts].sort((a, b) => b.lastUsedAt - a.lastUsedAt).flatMap(host => foldersOf(remoteFolders, host.id).slice(0, 5).map(folder => ({ id: 'ssh-folder:' + host.id + ':' + folder.path, group: t('remote.folders.quick'), name: folder.label, detail: host.name + (folder.label === folder.path ? '' : ' · ' + folder.path),
       icon: folder.pinned ? <Pin size={14} /> : <Folder size={14} />, disabled: full, run: () => void openHost(host, folder.path) }))).slice(0, 40),
@@ -648,22 +687,22 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
     <div className="unified-terminal-tabs">
       {!optionsSlot && optionsButton}
       {active && <button type="button" className="companion-icon-button terminal-current-folder" aria-label={t(active.kind === 'ssh' ? 'terminal.openRemoteFolder' : 'terminal.openCurrentFolder')} title={active.directory} onClick={() => openFolder(active)}><FolderOpen size={16} /></button>}
-      <ScrollableSessionTabs activeId={activeTab?.id} visible={visible} label={t('terminal.tabs.label')}>{tabs.map((tab, index) => {
+      <ScrollableSessionTabs activeId={activeTab?.id} visible={visible} label={t('terminal.tabs.label')} onMove={moveTab}>{tabs.map((tab, index) => {
         const panes = paneSessions(tab)
         // The tab is named after its focused pane and shows activity while any of its panes is busy.
         const lead = sessions.get(tab.focused) || panes[0]
         if (!lead) return null
         const selected = tab.id === activeTab?.id, tabState = combineActivity(panes.map(paneActivity))
-        return <div className={'unified-terminal-tab' + (selected ? ' is-active' : '')} key={tab.id} data-session-tab>
+        return <div className={'unified-terminal-tab' + (selected ? ' is-active' : '')} key={tab.id} data-session-tab={tab.id}>
           <button type="button" role="tab" id={'terminal-tab-' + tab.id} aria-controls={'terminal-panel-' + tab.id} aria-selected={selected} tabIndex={selected ? 0 : -1} disabled={busy} onClick={() => { focusOnActivate.current = true; select(tab.focused) }} onKeyDown={event => {
             if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key) || event.altKey) return
             event.preventDefault()
             const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length
             select(tabs[next].focused); document.getElementById('terminal-tab-' + tabs[next].id)?.focus({ preventScroll: true })
-          }} onDoubleClick={() => setRenaming({ id: lead.id, value: lead.name || '' })} title={lead.title + ' · ' + lead.directory + (panes.length > 1 ? ' · ' + t('terminal.pane.count', { n: panes.length }) : '') + (tabState !== 'idle' ? ' · ' + t('terminal.activity.' + tabState) : '')}><TerminalIcon size={14} />{renaming?.id === lead.id ? <input className="terminal-task terminal-rename" autoFocus aria-label={t('terminalBrain.renamePrompt')} placeholder={label({ ...lead, name: undefined })} maxLength={40} value={renaming.value}
+          }} onDoubleClick={() => setRenaming({ id: lead.id, value: lead.name || '' })} title={lead.title + ' · ' + lead.directory + (panes.length > 1 ? ' · ' + t('terminal.pane.count', { n: panes.length }) : '') + (tabState !== 'idle' ? ' · ' + t('terminal.activity.' + tabState) : '') + (tabs.length > 1 ? '\n' + t('terminal.tabs.moveHint') : '')}><TerminalIcon size={14} />{renaming?.id === lead.id ? <input className="terminal-task terminal-rename" autoFocus aria-label={t('terminalBrain.renamePrompt')} placeholder={label({ ...lead, name: undefined })} maxLength={40} value={renaming.value}
               onClick={event => event.stopPropagation()} onKeyDown={event => { event.stopPropagation(); if (event.key === 'Enter' && !event.nativeEvent.isComposing) void rename(lead.id, renaming.value); if (event.key === 'Escape') setRenaming(null) }}
               onChange={event => setRenaming({ id: lead.id, value: event.target.value })} onBlur={() => void rename(lead.id, renaming.value)} />
-              : <span className="terminal-task">{label(lead)}</span>}<span className="terminal-kind">{kindBadge(lead)}</span>
+              : <span className="terminal-task">{label(lead)}</span>}<span className="terminal-kind">{kindBadge(lead)}</span>{accountName(lead) && <span className="terminal-account" title={t('accounts.badge', { name: accountName(lead) })}>{accountName(lead)}</span>}
             {panes.some(session => brainInput[session.id]) && <span className="terminal-tab-brain" title={t('terminalBrain.brainInput')}>AI</span>}
             {panes.length > 1 && <span className="terminal-pane-count" aria-hidden="true">{panes.length}</span>}
             <ActivityMark state={tabState} idle={<i className={'terminal-dot ' + lead.status} aria-hidden="true" />} /></button>
@@ -683,6 +722,12 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
         <Button variant="ghost" size="sm" aria-label={t('terminal.tools.search')} aria-keyshortcuts="Control+Shift+F" title={t('terminal.tools.search') + ' (Ctrl+Shift+F)'} onClick={() => handles.current.get(active.id)?.search()}><Search size={15} /></Button>
         <Button variant="ghost" size="sm" aria-label={t('terminal.tabs.reconnect')} title={t('terminal.tabs.reconnect')} disabled={busy || active.status === 'starting' || active.status === 'running'} onClick={() => { void perform(async () => { const id = active.id; const next = await api.restart(id); freshTerminal.current = id; focusOnActivate.current = true; if (mounted.current) setRevisions(current => ({ ...current, [id]: (current[id] || 0) + 1 })); return next }) }}><RotateCw size={15} />{(active.status === 'exited' || active.status === 'error') && <span className="terminal-tool-label">{t('terminal.tabs.reconnect')}</span>}</Button>
       </>}
+      {state && <HeaderPopover chip lazy rootProps={{ 'data-ai-accounts-button': '' }} icon={<UsersRound size={14} aria-hidden="true" />} text={t('accounts.title')}
+        label={t('accounts.title')} title={t('accounts.buttonTitle')} panelClassName="ai-accounts-panel">
+        {close => <AccountsMenu folder={accountFolder} blocked={full} switchBlocked={switchBlocked} current={active?.account}
+          onOpen={(id, start) => { close(); openAccount(id, start) }} onSwitch={id => { close(); void switchAccount(id) }} onManage={() => { close(); setManaging(true) }} />}
+      </HeaderPopover>}
+      {managing && <AccountsDialog onClose={() => setManaging(false)} />}
       <Button variant="ghost" size="sm" aria-label={t('remote.side.toggle')} aria-pressed={!!side} title={t('remote.side.toggle')} onClick={() => setSide(side ? undefined : 'servers')}><PanelRight size={15} /></Button>
     </div>
     <div className="terminal-body"><div className="terminal-main">
@@ -694,21 +739,24 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
         : selected?.kind === 'ssh' ? <label className="terminal-directory-field">{t('terminal.create.remoteDirectory')}<div><input aria-label={t('terminal.create.remoteDirectory')} value={remoteDirectory} disabled={busy} placeholder="~" spellCheck={false} list="terminal-remote-folders" onChange={event => setRemoteDirectory(event.target.value)} />
           <datalist id="terminal-remote-folders">{foldersOf(remoteFolders, selected.profile || '').map(folder => <option key={folder.path} value={folder.path}>{folder.label}</option>)}</datalist></div></label>
         : <label className="terminal-directory-field">{t('terminal.create.directory')}<div><input aria-label={t('terminal.create.directoryLabel')} value={directory} disabled={busy} placeholder={state?.defaultDirectory} onChange={event => setDirectory(event.target.value)} /><button type="button" aria-label={t('terminal.create.chooseDirectory')} disabled={busy} onClick={() => { void api.pickDirectory().then(selected => { if (selected && mounted.current) setDirectory(selected) }).catch(report) }}><FolderOpen size={17} /></button></div></label>}
-      <Button disabled={busy || !selected?.available || (selected.kind === 'opencode' ? !onOpenWork : selected.kind !== 'ssh' && !directory.trim())} onClick={() => { void open(selected!, selected!.kind === 'ssh' ? remoteDirectory.trim() || '~' : directory.trim()) }}>{busy ? <LoaderCircle size={15} className="animate-spin" /> : <Plus size={15} />}{t('terminal.create.open')}</Button>
+      {selected && takesAccount(selected.kind) && !!savedAccounts?.length && <label>{t('accounts.title')}<select aria-label={t('accounts.title')} value={savedAccounts.some(item => item.id === accountId) ? accountId : ''} disabled={busy} onChange={event => setAccountId(event.target.value)}>
+        <option value="">{t('accounts.none')}</option>{savedAccounts.map(item => <option key={item.id} value={item.id}>{accountTitle(item)}</option>)}</select></label>}
+      <Button disabled={busy || !selected?.available || (selected.kind === 'opencode' ? !onOpenWork : selected.kind !== 'ssh' && !directory.trim())} onClick={() => { void open(selected!, selected!.kind === 'ssh' ? remoteDirectory.trim() || '~' : directory.trim(), takesAccount(selected!.kind) && savedAccounts?.some(item => item.id === accountId) ? { id: accountId, start: true } : undefined) }}>{busy ? <LoaderCircle size={15} className="animate-spin" /> : <Plus size={15} />}{t('terminal.create.open')}</Button>
       {creating && !!state?.sessions.length && <Button variant="ghost" disabled={busy} onClick={() => setCreating(false)}>{t('terminal.create.cancel')}</Button>}
       {selected?.kind === 'opencode' && !model && <p>{t('terminal.create.selectModel')}</p>}
       {selected && !selected.available && <p role="status">{/* Empty in English, where the shell's own reason is shown instead. */}{(selected.kind === 'wsl' ? t('terminal.create.wslMissing') : selected.kind === 'opencode' ? t('terminal.create.opencodeMissing') : '') || selected.reason}</p>}
     </div>}
-    {error && <p className="companion-terminal-error" role="alert">{error}</p>}
+    {error && <p className="companion-terminal-error" role="alert">{errorText(error)}</p>}
     {!state && !error && <div className="terminal-empty" role="status"><LoaderCircle size={22} className="animate-spin" />{t('terminal.restoring')}</div>}
-    {active && activeTab ? <div className="unified-terminal-stack">{tabs.map(tab => {
+    {active && activeTab ? <div className="unified-terminal-stack">{/* In an order of their own: moving a tab must not move its live xterm in the DOM. */
+      [...tabs].sort((a, b) => a.id < b.id ? -1 : 1).map(tab => {
       const geometry = paneGeometry(tab.layout, narrow)
       const rects = new Map(geometry.panes.map(pane => [pane.id, pane.rect]))
       const tabActive = tab.id === activeTab.id, splitTab = geometry.panes.length > 1
       return <div key={tab.id} className={'unified-terminal-view' + (tabActive ? '' : ' is-inactive')} role="tabpanel" id={'terminal-panel-' + tab.id} aria-labelledby={'terminal-tab-' + tab.id}>
         <div className={'terminal-panes' + (splitTab ? ' is-split' : '')} ref={element => { paneAreas.current[tab.id] = element }}>
           {/* Creation order, not tree order: a new pane is appended, so existing xterms never move in the DOM. */}
-          {state!.sessions.filter(session => rects.has(session.id)).map(session => <TerminalView key={session.id + ':' + (revisions[session.id] || 0)} session={session} tabActive={tabActive} focused={session.id === tab.focused} visible={visible}
+          {state!.sessions.filter(session => rects.has(session.id)).map(session => <TerminalView key={session.id + ':' + (revisions[session.id] || 0)} session={session} account={accountName(session)} tabActive={tabActive} focused={session.id === tab.focused} visible={visible}
             split={splitTab} activity={paneActivity(session)} style={placement(rects.get(session.id)!)} screenReaderMode={screenReaderMode}
             fresh={freshTerminal.current === session.id} focusOnActivate={focusOnActivate} rerun={rerunOf(session)} broadcast={splitTab && broadcastTab === tab.id} onStopBroadcast={() => setBroadcastTab('')} handles={handles} confirmPaste={confirmPaste} onInput={broadcast} onFiles={showFiles} onAttached={() => { if (freshTerminal.current === session.id) freshTerminal.current = '' }} onSession={updateSession} onActivity={markActivity}
             onFocusPane={focusPane} onClosePane={closePane} onRerun={runAgain} onDismissRerun={dismissRerun} />)}

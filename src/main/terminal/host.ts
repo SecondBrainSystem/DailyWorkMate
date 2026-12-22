@@ -3,23 +3,25 @@ import os from 'node:os'
 import { existsSync } from 'node:fs'
 import { copyFile, mkdir, readFile, writeFile, rename, realpath, stat, unlink } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
-import { DEFAULT_TERMINAL_PREFERENCES, MAX_CLOSED_TERMINALS, SCREEN_CHARS, SCREEN_LINES, validateTerminalCreate, validateTerminalPreferences, terminalId } from '../../shared/terminal'
+import { DEFAULT_TERMINAL_PREFERENCES, MAX_CLOSED_TERMINALS, SCREEN_CHARS, SCREEN_LINES, takesAccount, validateTerminalCreate, validateTerminalPreferences, terminalId } from '../../shared/terminal'
 import type { ClosedTerminal, TerminalCreateInput, TerminalSession, TerminalPreferences, TerminalOutput, TerminalState, ShellKind } from '../../shared/terminal'
 import type { SshEvent, SshHost } from '../../shared/ssh'
 import type { WorkspaceGrant, WorkspaceGroup } from '../../shared/companion'
 import type { ProxyConnection } from '../companion/opencodeConfig'
 import type { ModelConnection } from '../../shared/modelConnection'
+import { findAccount, readCliEnvironments, type CliEnvironment } from '../../shared/cliEnvironments'
 import { closeAllTerminalProcesses, closeTerminalProcess, closeTerminalProcesses, terminalSpawner, type TerminalProcess } from '../companion/terminalProcess'
 import { appendOutput, emptyOutput, readOutput, type OutputBuffer } from './outputBuffer'
 import { discoverUnixShells, discoverWindowsShells, findPowerShell, type DiscoveredShell } from './shells'
-import { localShellLaunch, wslDistributions } from './launch'
+import { localShellLaunch, terminalEnvironment, wslDistributions } from './launch'
+import { accountEnvironment, accountHomes, prepareAccountFolder, startLine, startTask, switchLine, withSetup, type AccountShell } from './accounts'
 import { SshManager } from '../ssh/manager'
 import { CONNECTION_LOST } from '../ssh/channelProcess'
 import { TerminalMirror } from './mirror'
 import { ENDED_AFTER, TerminalTasks, type TerminalTask } from './tasks'
 import { isUserInput } from '../../shared/terminalActivity'
 import { READ_CHARS_MAX, READ_LINES_MAX, type TerminalReadMode, type TerminalReadResult, type TerminalLiveInfo } from '../../shared/terminalBrain'
-import { MAX_PANES, normalizeTabs, panesOf, removePane, siblingPane, splitPane, tabOf, validateLayout, type TerminalTab } from '../../shared/terminalTabs'
+import { MAX_PANES, moveBefore, normalizeTabs, panesOf, removePane, siblingPane, splitPane, tabOf, validateLayout, type TerminalTab } from '../../shared/terminalTabs'
 import { SCREEN_TO_SCROLLBACK } from '../../shared/terminalRestore.ts'
 
 export interface TerminalContext {
@@ -30,6 +32,8 @@ export interface TerminalContext {
   modelConnectionErrors?: Record<string, string>
   /** Saved servers, without passwords. */
   sshHosts?: SshHost[]
+  /** The user's AI accounts. Their values may hold keys: they stay in this process's memory, never in its files or log. */
+  accounts?: CliEnvironment[]
 }
 /** The last lines of a terminal as plain text; `command` was still running when they were kept. */
 interface Screen { text: string; savedAt: number; command?: string }
@@ -94,11 +98,15 @@ export class TerminalHost {
   private saveTimer?: ReturnType<typeof setTimeout>
   private shells: TerminalState['shells'] = []
   private installed: DiscoveredShell[] = []
+  private accounts: CliEnvironment[] = []
   /** Every SSH connection of the app lives here, beside the terminals that share it. */
   readonly ssh: SshManager
   // A newly found conversation also reaches the agent board through a session update.
   private readonly tasks = new TerminalTasks(() => { this.scheduleSave(); this.emit({ type: 'sessions' }) }, (id, command) => {
-    try { this.write(id, command + '\r', 'user', command) } catch (error) { console.error('[Terminal host] Could not reopen the last task:', message(error)) }
+    try { this.write(id, command + '\r', 'user', command) } catch (error) { console.error('[Terminal host] Could not enter a command:', message(error)) }
+  }, {
+    homes: id => { const session = this.sessions.get(id)?.session, account = findAccount(this.accounts, session?.account); return account && accountHomes(terminalEnvironment(), account) },
+    line: (id, command) => { const session = this.sessions.get(id)?.session, account = findAccount(this.accounts, session?.account); return session && account ? withSetup(account, this.accountShell(session), command) : command },
   })
   private listeners = new Set<(event: TerminalHostEvent) => void>()
   onEvent(listener: (event: TerminalHostEvent) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
@@ -196,6 +204,7 @@ export class TerminalHost {
   async sync(context: TerminalContext) {
     if (!context || !Array.isArray(context.workspaces) || typeof context.executable !== 'string') throw new Error('Invalid terminal context')
     if (context.sshHosts) this.ssh.setHosts(context.sshHosts)
+    if (context.accounts) this.accounts = readCliEnvironments(context.accounts)
     const openCode = !!context.executable && existsSync(context.executable) && context.workspaces.length > 0
     this.shells = this.shells.map(shell => shell.kind === 'opencode' ? { ...shell, available: openCode } : shell)
     if (!this.ready) {
@@ -230,6 +239,17 @@ export class TerminalHost {
     if (session.kind === 'shell') return this.installed.find(shell => shell.file === session.profile)?.label || path.basename(session.profile || label.shell)
     return session.kind === 'wsl' && session.profile ? session.profile : label[session.kind]
   }
+  /** The AI account of a terminal. One that was deleted stops it from starting: the usual account must not take its place unnoticed. */
+  private account(id: string | undefined): CliEnvironment | undefined {
+    const account = findAccount(this.accounts, id)
+    if (id && !account) throw new Error('这个终端使用的 AI 账户已删除。请关闭它，再用其他账户打开。 / The AI account of this terminal was deleted. Close it and open one with another account.')
+    return account
+  }
+  private accountShell(session: Pick<TerminalSession, 'kind' | 'profile'>): AccountShell | undefined {
+    if (session.kind === 'powershell' || session.kind === 'cmd') return session.kind
+    const family = session.kind === 'shell' ? this.installed.find(shell => shell.file === session.profile)?.family : undefined
+    return family === 'plain' ? undefined : family
+  }
   private live(id: string) {
     const live = this.sessions.get(terminalId(id))
     if (!live) throw new Error('Terminal was closed')
@@ -245,13 +265,14 @@ export class TerminalHost {
   }
   async create(value: TerminalCreateInput) {
     if (this.stopping) throw new Error('Terminal host is stopping')
-    const { split, reopen, ...requested } = validateTerminalCreate(value)
+    const { split, reopen, start, ...requested } = validateTerminalCreate(value)
     // Reopening takes the closed terminal's shell, folder and name, and shows its last lines again.
     const closed = reopen ? this.closed.find(item => item.id === reopen) : undefined
     if (reopen && !closed) throw new Error('这个终端已无法重新打开。 / This closed terminal can no longer be reopened.')
     // The shell, server or distribution of a reopened terminal is its own, not the one the request names.
-    const { profile: _profile, ...unprofiled } = requested
-    const input = closed ? { ...unprofiled, kind: closed.kind, directory: closed.directory, ...(closed.profile ? { profile: closed.profile } : {}) } : requested
+    const { profile: _profile, account: _account, ...unprofiled } = requested
+    const input: typeof requested = closed ? { ...unprofiled, kind: closed.kind, directory: closed.directory, ...(closed.profile ? { profile: closed.profile } : {}), ...(closed.account ? { account: closed.account } : {}) } : requested
+    const account = this.account(input.account)
     if (input.kind === 'opencode') throw new Error('OpenCode 请在“工作”标签中打开。 / OpenCode opens in a Work tab.')
     if (this.sessions.size >= 16) throw new Error('At most 16 terminals can be open')
     if (this.sessions.has(input.id)) throw new Error('Terminal already exists')
@@ -266,6 +287,8 @@ export class TerminalHost {
     this.tabs = split && target ? this.tabs.map(tab => tab === target ? { ...tab, layout: splitPane(tab.layout, split.beside, input.id, split.direction), focused: input.id } : tab)
       : [...this.tabs, { id: input.id, layout: { pane: input.id }, focused: input.id }]
     this.activeId = input.id
+    const line = start && account && !closed ? startLine(account, this.accountShell(input)) : ''
+    if (line) this.tasks.begin(input.id, input.directory, line, startTask(account!))
     await this.begin(input.id)
     await this.save()
     return this.state()
@@ -306,10 +329,13 @@ export class TerminalHost {
     const preparing = this.live(id)
     this.sessions.set(id, { ...preparing, resume: true, session: { ...preparing.session, directory, status: 'starting', error: '' } })
     await this.tasks.prepare(id, !!this.preferences.resumeTasks)
+    const account = this.account(initial.session.account)
     const launch = await localShellLaunch(initial.session, directory, this.home, this.installed)
     if (!current()) return
-    const live = this.live(id)
-    this.attach(id, terminalSpawner(this.helper, this.ptyModule)(launch.file, launch.args, { name: 'xterm-256color', cols: live.session.cols, rows: live.session.rows, cwd: directory, env: launch.env, useConptyDll: process.platform === 'win32' }), launch.prompts)
+    const live = this.live(id), env = account ? accountEnvironment(launch.env, account) : launch.env
+    if (account) prepareAccountFolder(env, account)
+    this.attach(id, terminalSpawner(this.helper, this.ptyModule)(launch.file, launch.args, { name: 'xterm-256color', cols: live.session.cols, rows: live.session.rows, cwd: directory, env, useConptyDll: process.platform === 'win32' }), launch.prompts)
+    if (!launch.prompts) this.tasks.unmarked(id)
   }
   private async startRemote(id: string, current: () => boolean) {
     const initial = this.live(id), connecting = new AbortController()
@@ -448,6 +474,27 @@ export class TerminalHost {
     this.tabs = this.tabs.map(item => item === tab ? { ...item, layout } : item)
     this.scheduleSave(); return this.state()
   }
+  /** Switches a shell at its prompt to an AI account and starts the program there; a restart keeps the account. */
+  useAccount(id: string, accountId: string) {
+    const live = this.live(id), { session } = live, account = this.account(accountId)
+    if (!account) throw new Error('Invalid AI account')
+    const shell = this.accountShell(session)
+    if (!takesAccount(session.kind) || !shell) throw new Error('这个终端不能切换账户，请在新终端中打开。 / This terminal cannot switch accounts; open a new one.')
+    if (session.status !== 'running' || !live.mirror?.info().atPrompt) throw new Error('这个终端里还有程序在运行。请先退出它，或在新终端中打开。 / A program is still running in this terminal. Leave it first, or open a new terminal.')
+    const line = switchLine(terminalEnvironment(), findAccount(this.accounts, session.account), account, shell)
+    prepareAccountFolder(accountEnvironment(terminalEnvironment(), account), account)
+    this.sessions.set(session.id, { ...live, session: { ...session, account: account.id } })
+    this.tasks.begin(session.id, session.directory, line, startTask(account), true)
+    this.write(session.id, line + '\r', 'user', line)
+    this.emit({ type: 'sessions' })
+    this.scheduleSave(); return this.state()
+  }
+  /** The order of the tabs, as the user dragged them; it is saved and restored with them. */
+  moveTab(tabId: string, before?: string) {
+    if (!this.tabs.some(tab => tab.id === tabId) || (before !== undefined && !this.tabs.some(tab => tab.id === before))) throw new Error('Terminal tab was closed')
+    this.tabs = moveBefore(this.tabs, tabId, before)
+    this.scheduleSave(); return this.state()
+  }
   private async stop(id: string) {
     this.starting.delete(id)
     const live = this.live(id)
@@ -474,7 +521,7 @@ export class TerminalHost {
     const screen = await this.capture(closing).catch(error => { console.error('[Terminal host] Could not keep the lines of a closed terminal:', message(error)); return undefined })
     await this.stop(id)
     const { session } = closing
-    this.closed = [{ id, kind: session.kind, directory: session.directory, ...(session.profile ? { profile: session.profile } : {}), ...(session.name ? { name: session.name } : {}), closedAt: Date.now(),
+    this.closed = [{ id, kind: session.kind, directory: session.directory, ...(session.profile ? { profile: session.profile } : {}), ...(session.name ? { name: session.name } : {}), ...(session.account ? { account: session.account } : {}), closedAt: Date.now(),
       ...(screen?.command ? { command: screen.command } : {}), ...(screen ? { screen } : {}) }, ...this.closed.filter(item => item.id !== id)].slice(0, MAX_CLOSED_TERMINALS)
     this.sessions.get(id)?.mirror?.dispose()
     this.sessions.delete(id); this.tasks.forget(id)

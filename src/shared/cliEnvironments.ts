@@ -1,12 +1,31 @@
 /**
- * Launch environments for Claude Code and Codex on their own sign-in: variables set before the program starts, such as
- * CODEX_HOME or CLAUDE_CONFIG_DIR for another account. They are what a user types in a terminal first
- * (`$env:CODEX_HOME = "$env:USERPROFILE\.codex-work"`), and such lines can be pasted as they are.
+ * AI accounts (launch environments) of Claude Code, Codex and other command-line AIs: what is set before the program
+ * starts, such as CODEX_HOME or CLAUDE_CONFIG_DIR for another account. They are what a user types in a terminal first
+ * (`$env:CODEX_HOME = "$env:USERPROFILE\.codex-work"`), and such lines can be pasted as they are. One list serves the
+ * terminals, the Work sessions, the commander and its agents.
  */
 export type CliKind = 'claude' | 'codex'
+/** `other`: any other command-line AI, started by its own command, in terminals only. */
+export type CliAccountKind = CliKind | 'other'
 export interface CliVariable { name: string; value: string }
-export interface CliEnvironment { id: string; kind: CliKind; name: string; variables: CliVariable[] }
+export interface CliEnvironment {
+  id: string; kind: CliAccountKind; name: string; variables: CliVariable[]
+  /** Commands run in the terminal before the program, one per line (`conda activate ai`). Terminals only. */
+  setup?: string
+  /** What starts the program in a terminal, options included. Absent: `claude` or `codex`. */
+  command?: string
+}
 export type CliEnvironmentInput = Omit<CliEnvironment, 'id'> & { id?: string }
+/**
+ * `ready`: signed in; `key`: a key is set, so no sign-in is needed; `signedOut`; `missing`: the folder does not exist yet;
+ * `unknown`: cannot be told (macOS keeps the sign-in in the keychain; other programs are not known).
+ */
+export type CliAccountStatus = 'ready' | 'key' | 'signedOut' | 'missing' | 'unknown'
+export interface CliAccountState { status: CliAccountStatus; path: string }
+/** A sign-in folder found on this computer that no saved account uses yet. */
+export interface CliAccountFound { kind: CliKind; name: string; variables: CliVariable[]; path: string; status: CliAccountStatus }
+/** `states` by account ID, the two default accounts included. */
+export interface CliAccountOverview { states: Record<string, CliAccountState>; found: CliAccountFound[] }
 /** The variables as the program would get them, and the folder of its sign-in. */
 export interface CliEnvironmentPreview {
   variables: Array<{ name: string; value: string; unset: boolean }>
@@ -18,17 +37,27 @@ export interface CliEnvironmentAPI {
   save: (input: CliEnvironmentInput) => Promise<CliEnvironment>
   remove: (id: string) => Promise<void>
   preview: (kind: CliKind, variables: CliVariable[]) => Promise<CliEnvironmentPreview>
+  /** Whether each account is signed in, and sign-in folders on this computer that are not in the list. */
+  overview: () => Promise<CliAccountOverview>
 }
 
 export const MAX_CLI_ENVIRONMENTS = 30
 export const MAX_CLI_VARIABLES = 30
 const MAX_VALUE = 8192
+const MAX_SETUP = 4096
+const MAX_COMMAND = 1000
 /** The variable that selects a program's sign-in and settings. */
 export const CLI_HOME_VARIABLE: Record<CliKind, string> = { claude: 'CLAUDE_CONFIG_DIR', codex: 'CODEX_HOME' }
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 /** Set by this application for the programs it starts. */
 const RESERVED = /^(ELECTRON_RUN_AS_NODE|DAILYWORKMATE_\w*)$/i
 const ID = /^[a-z0-9][a-z0-9-]{7,39}$/
+/** The programs' usual sign-ins, always offered: nothing is set for them. */
+export const DEFAULT_ACCOUNTS: readonly CliEnvironment[] = [{ id: 'default-claude', kind: 'claude', name: '', variables: [] }, { id: 'default-codex', kind: 'codex', name: '', variables: [] }]
+export const isDefaultAccount = (id: string | undefined) => DEFAULT_ACCOUNTS.some(account => account.id === id)
+export const findAccount = (accounts: readonly CliEnvironment[], id: string | undefined): CliEnvironment | undefined => [...DEFAULT_ACCOUNTS, ...accounts].find(account => account.id === id)
+/** Names whose values are usually keys: shown masked, and never typed into a terminal, where they would stay on screen and in the history. */
+export const isSecretVariable = (name: string) => /KEY|TOKEN|SECRET|PASSWORD|AUTH/i.test(name)
 export const isCliEnvironmentId = (value: unknown): value is string => typeof value === 'string' && ID.test(value)
 
 /** Why a variable cannot be used ('' when it can), in both languages. */
@@ -49,13 +78,17 @@ export function validateCliVariables(value: unknown): CliVariable[] {
 }
 export function validateCliEnvironment(value: unknown): CliEnvironmentInput {
   const input = value as CliEnvironmentInput
-  if (!input || typeof input !== 'object' || (input.kind !== 'claude' && input.kind !== 'codex')) throw new Error('Invalid launch environment')
+  if (!input || typeof input !== 'object' || !['claude', 'codex', 'other'].includes(input.kind)) throw new Error('Invalid launch environment')
   if (input.id !== undefined && !isCliEnvironmentId(input.id)) throw new Error('Invalid launch environment')
   const name = typeof input.name === 'string' ? input.name.trim() : ''
   if (!name || name.length > 60 || /[\u0000-\u001f\u007f]/.test(name)) throw new Error('请填写环境名称（最多 60 个字）。 / Name the environment (at most 60 characters).')
   const variables = validateCliVariables(input.variables)
-  if (!variables.length) throw new Error('请至少设置一个变量。 / Set at least one variable.')
-  return { ...(input.id ? { id: input.id } : {}), kind: input.kind, name, variables }
+  const setup = typeof input.setup === 'string' ? input.setup.replace(/\r\n?/g, '\n').split('\n').map(line => line.trim()).filter(Boolean).join('\n') : ''
+  const command = typeof input.command === 'string' ? input.command.trim() : ''
+  if (setup.length > MAX_SETUP || /[\u0000-\u0009\u000b-\u001f\u007f]/.test(setup)) throw new Error('启动前的命令无效。 / Invalid commands before the start.')
+  if (command.length > MAX_COMMAND || /[\u0000-\u001f\u007f]/.test(command)) throw new Error('启动命令无效，只能是一行。 / Invalid start command: it is one line.')
+  if (!variables.length && !setup && !command) throw new Error(input.kind === 'other' ? '请填写启动命令。 / Enter the start command.' : '请至少设置一个变量或一条命令。 / Set at least one variable or command.')
+  return { ...(input.id ? { id: input.id } : {}), kind: input.kind, name, variables, ...(setup ? { setup } : {}), ...(command ? { command } : {}) }
 }
 /** Saved environments; damaged entries are left out. */
 export function readCliEnvironments(value: unknown): CliEnvironment[] {

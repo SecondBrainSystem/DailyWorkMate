@@ -653,7 +653,6 @@ html[data-platform="mac"] .is-collapsed .sidebar-brand > * {
   background: var(--bg-toolbar);
   -webkit-app-region: drag;
   user-select: none;
-  container: toolbar / inline-size;
 }
 
 @keyframes topbar-edge {
@@ -903,46 +902,51 @@ html[data-platform="mac"] .is-sidebar-hidden .app-topbar {
   background: rgb(var(--warning-rgb) / 0.15);
 }
 
-/* A narrow toolbar gives up text before controls: the address, then the state and the switch labels. */
-@container toolbar (max-width: 56rem) {
-  .proxy-pill-label {
-    display: none;
-  }
-  .forced-model-pill {
-    max-width: 8rem;
-  }
+/* A toolbar whose content does not fit gives up text before controls, one step after the other (lib/toolbarFit.ts
+   measures it and sets the steps): first the proxy address; then the labels of the page's actions (see the page
+   header below). */
+.app-topbar[data-compact~="1"] .proxy-pill-label {
+  display: none;
+}
+
+.app-topbar[data-compact~="1"] .forced-model-pill {
+  max-width: 8rem;
 }
 
 /* The section tabs keep the shown page's name and the other pages' icons (their names stay as tooltips). */
-@container toolbar (max-width: 50rem) {
-  .section-navigation-link:not(.is-active) span {
-    display: none;
-  }
-  .section-navigation-link {
-    padding: 0 0.5625rem;
-  }
+.app-topbar[data-compact~="3"] .section-navigation-link:not(.is-active) span {
+  display: none;
 }
 
-@container toolbar (max-width: 44rem) {
-  .proxy-pill-state,
-  .workspace-switch-tab span {
-    display: none;
-  }
-  .app-topbar {
-    gap: 0.375rem;
-  }
+.app-topbar[data-compact~="3"] .section-navigation-link {
+  padding: 0 0.5625rem;
 }
 
-/* The narrowest window with the sidebar open (a toolbar this narrow has the sidebar beside it, which names the
-   page): every tab and action stays, as an icon; the title's text and the shortcut list (also on Ctrl+/) give up
-   their place. */
-@container toolbar (max-width: 34rem) {
-  .section-navigation-link span,
-  .app-topbar .topbar-divider,
-  .app-topbar .topbar-shortcuts,
-  .app-topbar .page-header-text {
-    display: none;
-  }
+.app-topbar[data-compact~="4"] :is(.proxy-pill-state, .workspace-switch-tab span) {
+  display: none;
+}
+
+.app-topbar[data-compact~="4"] {
+  gap: 0.375rem;
+}
+
+/* The narrowest window with the sidebar open (which names the page): every tab and action stays, as an icon; the
+   title's text and the shortcut list (also on Ctrl+/) give up their place. */
+.app-topbar[data-compact~="5"] :is(.section-navigation-link span, .topbar-divider, .topbar-shortcuts, .page-header-text) {
+  display: none;
+}
+
+.app-topbar[data-compact~="6"] {
+  gap: 0.25rem;
+  padding-left: 0.5rem;
+}
+
+.app-topbar[data-compact~="6"] :is(.topbar-leading, .topbar-trailing, .page-header-actions) {
+  gap: 0.125rem;
+}
+
+.app-topbar[data-compact~="6"] :is(.workspace-switch-tab, .section-navigation-link) {
+  padding: 0 0.4375rem;
 }
 
 .drag-region {
@@ -1057,17 +1061,16 @@ html[data-platform="mac"] .is-sidebar-hidden .app-topbar {
   color: var(--accent-primary);
 }
 
-/* A narrow toolbar keeps the actions' icons; their labels stay the buttons' accessible names. */
-@container toolbar (max-width: 52rem) {
-  .app-topbar .page-header-actions :is(button, a) {
-    width: 1.875rem;
-    padding: 0;
-    gap: 0;
-    font-size: 0;
-  }
-  .app-topbar .page-header-actions :is(button, a) > span {
-    display: none;
-  }
+/* Without room the actions keep their icons; their labels stay the buttons' accessible names. */
+.app-topbar[data-compact~="2"] .page-header-actions :is(button, a) {
+  width: 1.875rem;
+  padding: 0;
+  gap: 0;
+  font-size: 0;
+}
+
+.app-topbar[data-compact~="2"] .page-header-actions :is(button, a) > span {
+  display: none;
 }
 
 /* Card heading icon tile (CardHeading) */

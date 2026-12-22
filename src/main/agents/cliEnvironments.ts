@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, statSync } from 'node:fs'
-import { rename } from 'node:fs/promises'
+import { readdir, rename } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { applyCliVariables, CLI_HOME_VARIABLE, isCliEnvironmentId, MAX_CLI_ENVIRONMENTS, readCliEnvironments, validateCliEnvironment, validateCliVariables,
-  type CliEnvironment, type CliEnvironmentInput, type CliEnvironmentPreview, type CliKind, type CliVariable } from '../../shared/cliEnvironments.ts'
+import { applyCliVariables, CLI_HOME_VARIABLE, DEFAULT_ACCOUNTS, isCliEnvironmentId, isSecretVariable, MAX_CLI_ENVIRONMENTS, readCliEnvironments, validateCliEnvironment, validateCliVariables,
+  type CliAccountFound, type CliAccountOverview, type CliAccountState, type CliAccountStatus, type CliEnvironment, type CliEnvironmentInput, type CliEnvironmentPreview, type CliKind, type CliVariable } from '../../shared/cliEnvironments.ts'
 import { readJson, writeJson, type SecretCipher } from '../ssh/store.ts'
 
 /** Applies a launch environment to the environment a program starts with (see CliEnvironmentStore.apply). */
@@ -22,6 +22,10 @@ function signedIn(kind: CliKind, folder: string, platform: string): boolean | nu
   if (existsSync(path.join(folder, '.credentials.json'))) return true
   return platform === 'darwin' ? null : false
 }
+
+/** Whether a folder was used by the program: a folder that only looks like one (`.claude-something` of a plugin) is not offered. */
+const usedBy = (kind: CliKind, folder: string) => (kind === 'codex' ? ['auth.json', 'config.toml', 'sessions'] : ['.credentials.json', '.claude.json', 'projects']).some(name => existsSync(path.join(folder, name)))
+const folders = async (directory: string) => { try { return (await readdir(directory, { withFileTypes: true })).filter(item => item.isDirectory() || item.isSymbolicLink()).map(item => item.name) } catch { return [] } }
 
 /**
  * The user's launch environments for Claude Code and Codex, in `<home>/data/agents/cli-environments.json`. A damaged
@@ -89,6 +93,38 @@ export class CliEnvironmentStore {
     if (!environment) throw new Error('所选的启动环境已删除，请另选一个。 / The chosen launch environment was deleted; choose another one.')
     if (environment.kind !== kind) throw new Error('Invalid launch environment')
     return applyCliVariables(base, environment.variables, { platform: this.platform, home: homeFolder(base, this.platform) })
+  }
+
+  /**
+   * Whether each account is signed in, and further sign-in folders of this computer: `.codex-<name>` and
+   * `.claude-<name>` beside the usual ones, and the folders in `.codex-profiles` and `.claude-profiles`.
+   */
+  async overview(base: Readonly<Record<string, string | undefined>> = process.env): Promise<CliAccountOverview> {
+    const saved = await this.list(), windows = this.platform === 'win32', home = homeFolder(base, this.platform)
+    const known = new Set<string>(), key = (kind: CliKind, folder: string) => kind + ':' + (windows ? path.normalize(folder).toLowerCase() : path.normalize(folder)).replace(/[\\/]+$/, '')
+    const status = (preview: CliEnvironmentPreview): CliAccountStatus => preview.variables.some(item => !item.unset && isSecretVariable(item.name)) ? 'key'
+      : preview.home.signedIn ? 'ready' : !preview.home.exists ? 'missing' : preview.home.signedIn === null ? 'unknown' : 'signedOut'
+    const states: Record<string, CliAccountState> = Object.fromEntries([...DEFAULT_ACCOUNTS, ...saved].map(account => {
+      if (account.kind === 'other') return [account.id, { status: 'unknown' as const, path: '' }]
+      const preview = this.preview(account.kind, account.variables, base)
+      known.add(key(account.kind, preview.home.path))
+      return [account.id, { status: status(preview), path: preview.home.path }]
+    }))
+    const found: CliAccountFound[] = []
+    const add = (kind: CliKind, name: string, ...parts: string[]) => {
+      const folder = path.join(home, ...parts)
+      if (known.has(key(kind, folder)) || !usedBy(kind, folder)) return
+      known.add(key(kind, folder))
+      const variables = [{ name: CLI_HOME_VARIABLE[kind], value: windows ? ['$env:USERPROFILE', ...parts].join('\\') : ['$HOME', ...parts].join('/') }]
+      found.push({ kind, name: name.slice(0, 60), variables, path: folder, status: status(this.preview(kind, variables, base)) })
+    }
+    for (const folder of await folders(home)) {
+      const match = /^\.(claude|codex)[-_.](.+)$/i.exec(folder), kind = match?.[1].toLowerCase() as CliKind | undefined
+      if (!match || !kind) continue
+      if (match[2].toLowerCase() === 'profiles') for (const profile of await folders(path.join(home, folder))) add(kind, profile, folder, profile)
+      else add(kind, match[2], folder)
+    }
+    return { states, found }
   }
 
   /** What the variables would set, and whether the sign-in folder they select exists and is signed in. */

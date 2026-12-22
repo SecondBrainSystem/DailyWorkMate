@@ -1,10 +1,16 @@
-import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { dragTab, moveTarget } from '@/lib/tabDrag'
 
-/** Each child wraps a tab button and its close button, so both scroll into view together. */
-export function ScrollableSessionTabs({ activeId, visible, label, className = '', children }: {
+/**
+ * Each child wraps a tab button and its close button, so both scroll into view together. With `onMove` the tabs can be
+ * dragged into another order (or moved with Ctrl+Shift+← / →); each child then names itself in `data-session-tab`.
+ */
+export function ScrollableSessionTabs({ activeId, visible, label, className = '', onMove, children }: {
   activeId?: string; visible: boolean; label: string; className?: string; children: ReactNode
+  /** `id` was moved in front of `before`, or to the end without one. */
+  onMove?: (id: string, before?: string) => void
 }) {
   const { t } = useTranslation()
   const id = useId()
@@ -69,6 +75,19 @@ export function ScrollableSessionTabs({ activeId, visible, label, className = ''
     if (view) view.scrollBy({ left: direction * Math.max(80, view.clientWidth * .8), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
   }
 
+  const moveByKey = (event: ReactKeyboardEvent) => {
+    const step = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0
+    const tab = (event.target as HTMLElement).closest<HTMLElement>('[role="tab"]')?.closest<HTMLElement>('[data-session-tab]')
+    if (!onMove || !step || !tab || !(event.ctrlKey || event.metaKey) || !event.shiftKey || event.altKey) return
+    event.preventDefault(); event.stopPropagation()
+    const id = tab.dataset.sessionTab!, ids = [...items.current!.querySelectorAll<HTMLElement>('[data-session-tab]')].map(item => item.dataset.sessionTab!)
+    const from = ids.indexOf(id), to = from + step
+    if (to < 0 || to >= ids.length) return
+    onMove(id, moveTarget(ids, from, to))
+    // Moving the element drops its focus.
+    requestAnimationFrame(() => tab.querySelector<HTMLElement>('[role="tab"]')?.focus())
+  }
+
   return <div ref={strip} className={'session-tab-strip ' + className}>
     {edges.overflow && <button type="button" className="session-tab-scroll" aria-label={t('terminal.tabs.scrollLeft')} title={t('terminal.tabs.scrollLeft')} aria-controls={id} disabled={!edges.left} onClick={() => scroll(-1)}><ChevronLeft size={16} aria-hidden="true" /></button>}
     <div ref={viewport} id={id} className="session-tab-viewport" role="tablist" aria-label={label} onScroll={measure}
@@ -76,7 +95,8 @@ export function ScrollableSessionTabs({ activeId, visible, label, className = ''
         const tab = (event.target as HTMLElement).closest('[data-session-tab]')
         if (tab instanceof HTMLElement) reveal(tab)
       }}>
-      <div ref={items} className="session-tab-items">{children}</div>
+      <div ref={items} className="session-tab-items" onKeyDownCapture={moveByKey}
+        onPointerDown={event => { if (onMove) dragTab(event.nativeEvent, items.current!, viewport.current!, onMove) }}>{children}</div>
     </div>
     {edges.overflow && <button type="button" className="session-tab-scroll" aria-label={t('terminal.tabs.scrollRight')} title={t('terminal.tabs.scrollRight')} aria-controls={id} disabled={!edges.right} onClick={() => scroll(1)}><ChevronRight size={16} aria-hidden="true" /></button>}
   </div>

@@ -152,6 +152,8 @@ app.whenReady().then(async () => {
   await fill('.companion-composer textarea', 'Plan my DailyTodo')
   await js(`document.querySelector('.companion-composer textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`)
   await wait(`${noteText}?.includes('写好项目摘要')`, 'chat list appears in the placeholder note')
+  // The conversation is saved once the answer is complete; the reloads below need it.
+  await wait(`!!document.querySelector('.companion-message:not(.is-user) [data-message-regenerate]:not(:disabled)')`, 'the answer is complete'); await sleep(300)
   // Where the notes go is a choice the user can open: another place, the default folder once more, or none for now.
   await click('.daily-todo-create-folder')
   await wait(`!!document.querySelector('.daily-todo-setup')`, 'the folder choices open on request')
@@ -374,7 +376,7 @@ app.whenReady().then(async () => {
   await js(`document.querySelector('#daily-todo-task-title').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`)
   await wait(`!document.querySelector('.daily-todo-task-editor')`, 'Escape cancels form')
   // Selecting regular interface text and invoking native copy has the expected result.
-  await js(`(() => { const range = document.createRange(); range.selectNodeContents(document.querySelector('.page-header h1')); const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range); })()`)
+  await js(`(() => { const range = document.createRange(); range.selectNodeContents(document.querySelector('#daily-todo-title')); const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range); })()`)
   const selected = await js('getSelection().toString()')
   window.webContents.copy(); await sleep(100)
   assert.equal(clipboard.readText(), selected); assert.ok(selected.length)

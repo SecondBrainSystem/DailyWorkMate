@@ -189,12 +189,21 @@
   .command-run[data-side=talk] :is(.command-tasks,.command-detail),.command-run[data-side=tasks] .command-talk{display:none}
   :is(.command-tasks,.command-detail){border-left:0}
 }
-/* Launch environments of Claude Code and Codex */
-.cli-env{display:grid;grid-template-columns:minmax(120px,170px) minmax(0,1fr);gap:14px}
-.cli-env-list{display:flex;flex-direction:column;gap:4px}
-.cli-env-list>button{display:flex;align-items:center;gap:6px;min-width:0;padding:7px 10px;border:1px solid transparent;border-radius:8px;text-align:left;font-size:13px;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.cli-env-list>button:hover{background:var(--bg-secondary)}
-.cli-env-list>button[aria-pressed=true]{border-color:var(--glass-border-hover);background:var(--bg-secondary);font-weight:600}
+/* AI accounts (AccountsDialog) */
+.cli-env{display:grid;grid-template-columns:minmax(130px,190px) minmax(0,1fr);gap:18px}
+.cli-env-list{display:flex;flex-direction:column;gap:12px;min-width:0}
+.cli-env-list>[role=group]{display:grid;gap:2px}
+.cli-env-list h3{margin:0 0 2px;padding:0 10px;font-size:11px;font-weight:600;color:var(--text-muted)}
+.cli-env-list button>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.cli-env-list button>small{margin-left:auto;font-size:11px;color:var(--text-muted)}
+.cli-env-list button>svg{flex:none}
+.cli-env-head{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.cli-env-fill{display:inline-flex;align-items:center;justify-self:start;gap:5px;padding:3px 8px;border-radius:7px;font-size:12px;font-weight:500;color:var(--accent-primary)}
+.cli-env-fill:hover{background:var(--control-hover)}
+.cli-env-saved{display:inline-flex;align-items:center;gap:6px;margin-right:4px;font-size:12px;color:var(--success,#16a34a)}
+.cli-env-list button{display:flex;align-items:center;gap:6px;min-width:0;padding:7px 10px;border:1px solid transparent;border-radius:8px;text-align:left;font-size:13px;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cli-env-list button:hover{background:var(--bg-secondary)}
+.cli-env-list button[aria-pressed=true]{border-color:var(--glass-border-hover);background:var(--bg-secondary);font-weight:600}
 .cli-env-editor{display:grid;gap:10px;min-width:0}
 .cli-env-editor textarea{font-family:Consolas,"Cascadia Mono",Menlo,monospace;font-size:12px;white-space:pre;overflow-x:auto}
 .cli-env-preview{display:grid;gap:3px;padding:8px 10px;border:1px solid var(--glass-border);border-radius:9px;font-size:12px}
@@ -204,4 +213,4 @@
 .cli-env-home>svg{flex:none;margin-top:2px}
 .cli-env-home[data-state=ok]>svg{color:var(--success,#16a34a)}
 .cli-env-home[data-state=warn]>svg{color:var(--warning,#d97706)}
-@media (max-width:640px){.cli-env{grid-template-columns:minmax(0,1fr)}.cli-env-list{flex-direction:row;flex-wrap:wrap}}
+@media (max-width:640px){.cli-env{grid-template-columns:minmax(0,1fr)}.cli-env-list{gap:8px}}

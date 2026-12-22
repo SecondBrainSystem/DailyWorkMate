@@ -35,6 +35,8 @@ export interface OrchestrationOptions {
   ssh: SshRun
   /** With it, Claude Code and Codex tasks on local folders run in visible terminals instead of headless processes. */
   terminals?: AgentTerminals
+  /** An AI account was saved or deleted. */
+  onAccounts?: () => Promise<void>
 }
 
 export function registerOrchestrationHandlers(window: BrowserWindow, options: OrchestrationOptions) {
@@ -188,8 +190,12 @@ export function registerOrchestrationHandlers(window: BrowserWindow, options: Or
       catch (error) { const text = error instanceof Error ? error.message : 'Agent operation failed'; console.error('[Agents] direct ' + name + ': ' + text); throw new Error(text) }
     })
   }
+  // The account is saved either way; a terminal host that could not be told gets it with the Terminal view's next refresh.
+  const changed = async () => { try { await options.onAccounts?.() } catch (error) { console.error('[Agents] Terminals were not told about the AI accounts:', error instanceof Error ? error.message : String(error)) } }
   const environmentOperations: CliEnvironmentAPI = {
-    list: () => environments.list(), save: input => environments.save(input), remove: id => environments.remove(id),
+    list: () => environments.list(), overview: () => environments.overview(),
+    save: async input => { const saved = await environments.save(input); await changed(); return saved },
+    remove: async id => { await environments.remove(id); await changed() },
     preview: async (kind, variables) => environments.preview(kind, variables),
   }
   for (const [name, operation] of Object.entries(environmentOperations)) {
@@ -227,6 +233,8 @@ export function registerOrchestrationHandlers(window: BrowserWindow, options: Or
     connectClaude, connectCodex,
     /** The user's launch environments, for Work tabs on a program's own sign-in. */
     environment,
+    /** For the terminal host, which starts shells with them. */
+    accounts: () => environments.list(),
     /** A Work tab on a folder of an SSH server (undefined: a folder on this computer), and its tools. */
     describeRemote,
     openRemoteTools: (scope: RemoteWorkScope) => server.open(workspaceTools([{ key: 'project', path: scope.path, writable: scope.writable, remote: { hostId: scope.hostId, hostName: scope.hostName } }], options.ssh)

@@ -212,10 +212,10 @@ export function WorkSessions({ work, snapshot, copy, visible, screenReaderMode, 
       {active && !active.command && <button type="button" className="companion-icon-button" aria-label={t('companion.work.openFolder')} title={t('companion.work.openFolderTitle')} disabled={!workspaces.some(folder => folder.id === active.workspaceId)} onClick={() => { void window.electronAPI.companion.openWorkspace(active.workspaceId, active.accessScope === 'folder' ? active.relativePath : '').catch(error => onError(error instanceof Error ? error.message : String(error))) }}><FolderOpen size={16} /></button>}
       {active && canMoveSession(active) && <button type="button" className="companion-icon-button" aria-label={t('companion.work.moveTitle')} title={t('companion.work.moveTitle')} onClick={() => setMoving(active.id)}><FolderPen size={15} /></button>}
       {active && <button className="companion-icon-button" aria-label={t('companion.work.rename')} title={t('companion.work.rename')} onClick={() => setRename({ id: active.id, title: active.title || '' })}><Pencil size={14} /></button>}
-      <ScrollableSessionTabs activeId={active?.id} visible={visible} className="work-session-tabs" label={t('companion.work.tabs')}>
+      <ScrollableSessionTabs activeId={active?.id} visible={visible} className="work-session-tabs" label={t('companion.work.tabs')} onMove={work.reorder}>
         {work.open.map((session, index) => {
           const selected = session.id === active?.id
-          if (session.command) return <div key={session.id} className={'work-session-tab' + (selected ? ' is-active' : '')} data-session-tab data-command-tab>
+          if (session.command) return <div key={session.id} className={'work-session-tab' + (selected ? ' is-active' : '')} data-session-tab={session.id} data-command-tab>
             <button type="button" role="tab" aria-selected={selected} tabIndex={selected ? 0 : -1} title={labels[session.id] + '\n' + t('companion.work.commandTab')}
               onClick={() => work.activate(session.id)} onKeyDown={event => {
                 if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
@@ -231,7 +231,7 @@ export function WorkSessions({ work, snapshot, copy, visible, screenReaderMode, 
             <button type="button" className="work-session-close" aria-label={copy.closeWorkSession + ' ' + labels[session.id]} title={t('companion.work.closeCommandTab')} onClick={() => closeSession(session.id)}><X size={12} /></button>
           </div>
           const info = describeWorkScope(snapshot, session)
-          return <div key={session.id} className={'work-session-tab' + (selected ? ' is-active' : '')} data-session-tab>
+          return <div key={session.id} className={'work-session-tab' + (selected ? ' is-active' : '')} data-session-tab={session.id}>
             <button type="button" role="tab" aria-selected={selected} tabIndex={selected ? 0 : -1} title={info.paths.join('\n') + (session.model ? '\n' + session.model : '') + '\n' + programText(session) + ' · ' + accessText(copy, sessionAccess(session, info.access)) + (!mounted.has(session.id) && isPaused(session.id) ? '\n' + t('companion.work.paused.tab') : '')}
               onClick={() => work.activate(session.id)} onKeyDown={event => {
                 if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
@@ -261,7 +261,8 @@ export function WorkSessions({ work, snapshot, copy, visible, screenReaderMode, 
         {!!work.recent.length && <RecentList work={work} snapshot={snapshot} copy={copy} limit={5} programText={programText} onReopen={reopen} />}
         {!!closedRuns.length && <RunList runs={closedRuns} limit={5} onOpen={openRun} />}
       </div>
-      : work.open.map(session => {
+      // In an order of their own: moving a tab must not move its live terminal in the DOM.
+      : [...work.open].sort((a, b) => a.id < b.id ? -1 : 1).map(session => {
         const hidden = session.id !== active?.id
         if (session.command) {
           if (!mounted.has(session.id)) return null

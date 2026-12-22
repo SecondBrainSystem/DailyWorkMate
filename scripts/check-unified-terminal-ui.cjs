@@ -165,7 +165,7 @@ app.whenReady().then(async () => {
   await js(`(() => { const el=document.querySelector('.unified-terminal-view:not(.is-inactive) .xterm-helper-textarea');el.focus();el.value="Set-Location api-sub # token";el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:el.value})); })()`)
   await sleep(200); window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Return' }); window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Return' })
   await wait(`document.querySelector('[id="terminal-tab-${psId}"] .terminal-task')?.textContent === 'api-sub'`, 'tab name follows cd', 15000)
-  assert.match(await js(`document.querySelector('[id="terminal-tab-${psId}"]').title`), /api-sub$/)
+  assert.match(await js(`document.querySelector('[id="terminal-tab-${psId}"]').title`), /api-sub$/m)
   await click(`document.querySelector('.unified-terminal-tabs .terminal-current-folder')`)
   assert.deepEqual(openedFolders.at(-1), { id: psId, directory: path.join(workspace, 'api-sub') }, 'folder button opens the latest shell cwd after cd')
   // Redraw nudges the PTY one row and back so ConPTY and the running program repaint everything.
@@ -226,7 +226,7 @@ app.whenReady().then(async () => {
   assert.ok(await js(`(() => { const el = document.querySelector('.app-content'); return el.scrollHeight - el.clientHeight <= 1 && el.scrollTop === 0 })()`), 'Work fits without page scrolling too')
   await screenshot('toolbar-work')
   await click(button('Chat')); await sleep(300)
-  assert.equal(await js(`document.querySelector('.app-topbar .page-header-title')?.getClientRects().length > 0`), true, 'Chat keeps the page title in the toolbar')
+  assert.equal(await js(`document.querySelector('.app-topbar .workspace-switch [role=tab][aria-selected=true]')?.textContent.trim()`), 'Assistant', 'the Assistant / AI Chat switch names the page in the toolbar')
   await click(button('Terminal')); await sleep(300)
   await window.reload()
   await wait(`document.querySelectorAll('.unified-terminal-tab').length === 2 && !!document.querySelector('.app-topbar .page-header')`, 'the terminals and the toolbar come back after reload', 20000)
