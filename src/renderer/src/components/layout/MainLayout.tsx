@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState } from 'react'
 import ErrorBoundary from '@/components/ErrorBoundary'
 import { useProxyStore } from '@/stores/proxyStore'
 import { useSettingsStore } from '@/stores/settingsStore'
+import { useDailyNoteStore } from '@/stores/dailyNoteStore'
 import { Outlet, useLocation } from 'react-router-dom'
 import { Sidebar } from './Sidebar'
 import { Header } from './Header'
@@ -15,7 +16,9 @@ const Chat = lazy(() => import('@/pages/Chat').then(m => ({ default: m.Chat })))
 export function MainLayout() {
   const { pathname } = useLocation()
   const [companionLoaded, setCompanionLoaded] = useState(pathname === '/')
-  useEffect(() => { if (pathname === '/') setCompanionLoaded(true) }, [pathname])
+  // The Daily Todo note belongs to the Assistant, also when it is opened over another page.
+  const noteOpened = useDailyNoteStore(state => state.floating)
+  useEffect(() => { if (pathname === '/' || noteOpened) setCompanionLoaded(true) }, [pathname, noteOpened])
   // AI Chat also stays mounted once opened, so a reply keeps running while another page is shown.
   const [chatLoaded, setChatLoaded] = useState(pathname === '/chat')
   useEffect(() => { if (pathname === '/chat') setChatLoaded(true) }, [pathname])

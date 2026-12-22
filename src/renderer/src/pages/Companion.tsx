@@ -1,4 +1,5 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { AlertCircle, ArrowDown, ArrowUpRight, Bot, Briefcase, ChevronLeft, CodeXml, Cpu, Eye, EyeOff, FileText, ListTodo, Paperclip, Folder, FolderCog, History, LoaderCircle, Maximize2, Mic, Minimize2, Pencil, Plus, RefreshCw, Send, Settings2, Sparkles, Square, Terminal, Upload, Volume2, VolumeX, X } from 'lucide-react'
 import { ErrorText } from '@/components/ui/error-text'
@@ -15,6 +16,8 @@ import { PageHeader } from '@/components/layout/PageHeader'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Avatar } from '@/components/companion/Avatar'
 import { DailyTodoNote } from '@/components/companion/DailyTodoNote'
+import { noteDocked, noteFloats } from '@/lib/dailyNote'
+import { useDailyNoteStore } from '@/stores/dailyNoteStore'
 import { useDailyTodo } from '@/hooks/useDailyTodo'
 import { CompanionSettings } from '@/components/companion/CompanionSettings'
 import { OpenCodePanel } from '@/components/companion/OpenCodePanel'
@@ -205,6 +208,7 @@ export function Companion({ visible = true }: { visible?: boolean }) {
   // Coding agents in Terminal and Work tabs; a click on a desktop notification opens the agent it names.
   const board = useAgentBoard(!!snapshot, card => openAgent(card), message => showError(message))
   const [revealTerminal, setRevealTerminal] = useState<{ id: string; nonce: number }>()
+  const [revealWork, setRevealWork] = useState(0)
   const lastBoardCard = useRef('')
   const boardStates = useMemo(() => {
     const work: Record<string, ActivityState> = {}, terminal: Record<string, ActivityState> = {}
@@ -476,7 +480,14 @@ export function Companion({ visible = true }: { visible?: boolean }) {
   chatViewRef.current = chatView
   // Queued terminal follow-ups wait for the current turn to end and for the chat to be shown.
   useEffect(() => { if (!busy && chatView) drainFollowUps() }, [busy, chatView]) // eslint-disable-line react-hooks/exhaustive-deps
-  const dailyTodo = useDailyTodo({ api, workspaces: snapshot?.workspaces || [], messages, workspaceId: chatWorkspace.workspaceId, active: chatView && !!snapshot, busy, onSnapshot: applySnapshot })
+  // The note has one place: beside this chat, or, opened from the top bar, over any other page (this page stays mounted).
+  const noteHidden = useDailyNoteStore(state => state.hidden), noteOpened = useDailyNoteStore(state => state.floating)
+  const { toggle: toggleNote, close: closeNote, setChat: setNoteChat } = useDailyNoteStore.getState()
+  const notePlace = { hidden: noteHidden, floating: noteOpened, chat: chatView }
+  const noteBeside = noteDocked(notePlace), noteOver = noteFloats(notePlace)
+  useLayoutEffect(() => { setNoteChat(chatView); return () => setNoteChat(false) }, [chatView, setNoteChat])
+  const dailyTodo = useDailyTodo({ api, workspaces: snapshot?.workspaces || [], messages, workspaceId: chatWorkspace.workspaceId, active: (noteBeside || noteOver) && !!snapshot, busy, onSnapshot: applySnapshot })
+  const dailyNote = <DailyTodoNote key={chatWorkspace.workspaceId || 'personal'} model={dailyTodo} home={snapshot?.home} onClose={closeNote} />
   canSpeak.current = chatView
   useEffect(() => {
     if (!visible) {
@@ -1000,15 +1011,15 @@ export function Companion({ visible = true }: { visible?: boolean }) {
     if (card.task?.run.startsWith(COMMANDER_RUN)) {
       const session = card.task.run.slice(COMMANDER_RUN.length)
       if (!work.open.some(item => item.id === session)) { showError(t('agentBoard.gone')); return }
-      showView('agent'); work.activate(session); setCommanderFocus({ session, worker: card.task.task, nonce: Date.now() })
+      showView('agent'); work.activate(session); setCommanderFocus({ session, worker: card.task.task, nonce: Date.now() }); setRevealWork(Date.now())
       return
     }
     // A commander's card opens its run; a task's terminal opens the task in its run.
     const run = card.run ? { run: card.run, task: '' } : card.task
-    if (run) { showView('agent'); setRunFocus({ ...run, nonce: Date.now() }) }
+    if (run) { showView('agent'); setRunFocus({ ...run, nonce: Date.now() }); setRevealWork(Date.now()) }
     else if (card.workSession) {
       if (!work.open.some(session => session.id === card.workSession)) { showError(t('agentBoard.gone')); return }
-      showView('agent'); work.activate(card.workSession)
+      showView('agent'); work.activate(card.workSession); setRevealWork(Date.now())
     } else if (card.source === 'shell') {
       showView('terminal'); setRevealTerminal({ id: card.id, nonce: Date.now() })
     } else showError(t('agentBoard.gone'))
@@ -1140,6 +1151,9 @@ export function Companion({ visible = true }: { visible?: boolean }) {
   }, showError, chatView && !foldersOpen ? files => { void attachFiles(files) } : undefined)
 
   return <div {...drop.handlers} ref={page} className={'companion-page' + (!chatView ? ' is-work' : '') + (focusMode.active ? ' is-focus-mode' : '')} data-companion-ready={!!snapshot && !!conversation && !historyBusy}>
+    {noteOver && createPortal(<div className="daily-note-sheet" onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing && !dailyTodo.operation && !dailyTodo.folderBusy) closeNote() }}
+      /* A file dropped here is not meant for this page behind the shown one. */
+      onDragEnter={event => event.stopPropagation()} onDragOver={event => { event.preventDefault(); event.stopPropagation() }} onDrop={event => { event.preventDefault(); event.stopPropagation() }}>{dailyNote}</div>, document.body)}
     {drop.dragging && <div className="folder-drop-overlay" role="status"><Folder size={30} /><span>{t(chatView && !foldersOpen ? 'companion.page.dropOverlayChat' : 'companion.page.dropOverlay')}</span></div>}
     <PageHeader icon={Sparkles} title={copy.title} description={copy.subtitle} actions={<><button type="button" role="switch" aria-checked={speechEnabled} aria-label={t('companion.page.readRepliesAloud')} title={t('companion.page.readRepliesAloud')} className="companion-speech-switch" disabled={savingControl || !snapshot} onClick={() => { void toggleSpeech() }}>{speechEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}{speechEnabled ? t('companion.page.readAloudOn') : t('companion.page.readAloudOff')}</button>
       {chatView && <Button variant="outline" size="sm" title={avatarVisible ? t('companion.page.hideAvatar') : t('companion.page.showAvatar')} disabled={locked || !snapshot} onClick={() => { void control(() => api.saveSettings({ ...settings, avatarVisible: !avatarVisible })) }}>{avatarVisible ? <EyeOff className="mr-2 h-3.5 w-3.5" /> : <Eye className="mr-2 h-3.5 w-3.5" />}{avatarVisible ? t('companion.page.hideAvatar') : t('companion.page.showAvatar')}</Button>}
@@ -1148,8 +1162,8 @@ export function Companion({ visible = true }: { visible?: boolean }) {
     {snapshot?.warnings?.map(warning => <p key={warning} role="status" className="companion-notice">{errorText(warning)}</p>)}
     {chatView && voice.notice && <p role="status" className="mb-3 rounded-lg border border-[var(--glass-border)] bg-[var(--glass-bg)] px-4 py-3 text-sm text-[var(--text-secondary)]">{voice.notice}<button className="ml-3" aria-label={copy.cancel} onClick={voice.clearNotice}><X size={13} /></button></p>}
     {chatView && !avatarVisible && <div className="companion-compact-controls">{voiceControls}</div>}
-    <div className={'companion-layout' + (!chatView || (!avatarVisible && !dailyTodo.visible) ? ' is-avatar-hidden' : '') + (chatView && dailyTodo.visible ? ' has-daily-todo' : '')}>
-      {chatView && (avatarVisible || dailyTodo.visible) && <aside className={dailyTodo.visible ? 'companion-daily-sidebar' : undefined}>
+    <div className={'companion-layout' + (!chatView || (!avatarVisible && !noteBeside) ? ' is-avatar-hidden' : '') + (noteBeside ? ' has-daily-todo' : '')}>
+      {chatView && (avatarVisible || noteBeside) && <aside className={noteBeside ? 'companion-daily-sidebar' : undefined}>
       {avatarVisible && <section className="companion-stage">
         <div className="companion-stage-header"><span className="companion-eyebrow" aria-hidden="true"><span className="companion-online" /></span><button className="companion-icon-button" title={copy.avatar + ' · ' + copy.avatarHint} aria-label={copy.avatar} disabled={locked || !snapshot} onClick={() => { void control(() => settings.avatarMode === '3d' ? api.pickAvatarModel() : api.pickAvatar()) }}><Sparkles size={16} /></button><button className="companion-icon-button" aria-label={t('companion.page.resetAvatar')} title={t('companion.page.resetAvatar')} disabled={locked || !snapshot} onClick={async () => { if (await confirm(t('companion.page.resetAvatarConfirm'))) void control(() => settings.avatarMode === '3d' ? api.resetAvatarModel() : api.resetAvatar()) }}><RefreshCw size={16} /></button></div>
         <Avatar state={state} image={snapshot?.avatarUrl || ''} name={settings.name} level={voice.level} avatarMode={settings.avatarMode} modelUrl={snapshot?.avatarModelUrl || ''} />
@@ -1164,7 +1178,7 @@ export function Companion({ visible = true }: { visible?: boolean }) {
         <div className="mt-5 w-full">{voiceControls}</div>
         </details>
       </section>}
-      {dailyTodo.visible && <DailyTodoNote key={chatWorkspace.workspaceId || 'personal'} model={dailyTodo} home={snapshot?.home} />}
+      {noteBeside && dailyNote}
       </aside>}
       <section className="companion-chat">
         <div className="companion-chat-header"><div className="companion-tabs" role="tablist" aria-label={copy.title} onKeyDown={event => { if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return; const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]; const index = buttons.indexOf(document.activeElement as HTMLButtonElement); const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length; event.preventDefault(); buttons[next]?.focus(); buttons[next]?.click() }}>{(['chat', 'agent'] as const).map(item => <button role="tab" aria-selected={!terminalOpen && mode === item} key={item} disabled={voice.transcribing || historyBusy || !conversation} {...activityDescription(item === 'agent' ? workTabActivity : chatTabActivity)} title={copy[item] + ' (' + shortcutLabel(item === 'chat' ? 'Alt+1' : 'Alt+2') + ')'} onClick={() => showView(item)}>{item === 'chat' ? <Bot size={14} /> : <Briefcase size={14} />}<span className="companion-tab-label">{copy[item]}</span><ActivityMark state={item === 'agent' ? workTabActivity : chatTabActivity} announce={false} /></button>)}<button role="tab" aria-selected={terminalOpen} disabled={voice.transcribing || historyBusy || !conversation} {...activityDescription(terminalTabActivity)} title={t('companion.page.terminal') + ' (' + shortcutLabel('Alt+3') + ')'} onClick={() => showView('terminal')}><Terminal size={14} /><span className="companion-tab-label">{t('companion.page.terminal')}</span><ActivityMark state={terminalTabActivity} announce={false} /></button></div>
@@ -1187,7 +1201,7 @@ export function Companion({ visible = true }: { visible?: boolean }) {
           {/* Tips, terminal options and view toggles live in this row as icon buttons; they never add rows of their own. */}
           <div className="companion-header-tools">
             {/* In Chat the board is a chip of the context row (the header row has no room left); here an icon. */}
-            {!chatView && board.available && snapshot && <AgentBoardPanel board={board} workspaces={snapshot.workspaces} canOpen={!boardLocked} onOpen={openAgent} />}
+            {!chatView && board.available && snapshot && <AgentBoardPanel board={board} workspaces={snapshot.workspaces} onOpen={openAgent} />}
             {!runTab && <CompanionHints key={terminalOpen ? 'terminal' : workView ? 'work' : 'chat'} catalogue={terminalOpen ? undefined : freeCatalogue} loading={freeModelsLoading} folderDrop={!chatView}
               notices={kiloModelsError ? [kiloModelsError] : undefined}
               onRefresh={() => { void loadFreeModels(true).catch(() => { /* loadFreeModels already exposes the failure in the catalogue status. */ }) }}
@@ -1196,7 +1210,7 @@ export function Companion({ visible = true }: { visible?: boolean }) {
                   ? t('companion.page.freeChatHint')
                   : copy.freeReadOnly
                 : undefined} />}
-            {chatView && <button type="button" className="companion-icon-button" aria-pressed={dailyTodo.visible} aria-label={dailyTodo.visible ? t('dailyTodo.hide') : t('dailyTodo.show')} title={dailyTodo.visible ? t('dailyTodo.hide') : t('dailyTodo.show')} disabled={!snapshot} onClick={() => dailyTodo.visible ? dailyTodo.hide() : dailyTodo.show()}><ListTodo size={16} aria-hidden="true" /></button>}
+            {chatView && <button type="button" className="companion-icon-button" aria-pressed={noteBeside || noteOver} aria-label={noteBeside || noteOver ? t('dailyTodo.hide') : t('dailyTodo.show')} title={noteBeside || noteOver ? t('dailyTodo.hide') : t('dailyTodo.show')} disabled={!snapshot} onClick={toggleNote}><ListTodo size={16} aria-hidden="true" /></button>}
             {terminalOpen && <div ref={setTerminalToolsSlot} className="companion-terminal-tools" />}
             {(workView || terminalOpen) && <button ref={focusMode.button} type="button" className="companion-icon-button companion-focus-toggle" aria-pressed={focusMode.active}
               aria-label={focusMode.active ? t('companion.page.focus.exitLabel') : t('companion.page.focus.enterLabel')}
@@ -1218,7 +1232,7 @@ export function Companion({ visible = true }: { visible?: boolean }) {
           <p className="companion-background-approvals-title"><ActivityMark state="waiting" announce={false} />{t('companion.page.background.waiting')}</p>
           {approvalCards}
         </section>}
-        {snapshot && <WorkSessions onActivity={setWorkActivity} agentStates={boardStates.work} runs={commandRuns} runModels={workModels} runFocus={runFocus} commanderFocus={commanderFocus} work={work} snapshot={snapshot} copy={copy} models={workModels} visible={visible && workView} screenReaderMode={!!snapshot.accessibilitySupportEnabled} prepare={prepareWorkTerminal}
+        {snapshot && <WorkSessions onActivity={setWorkActivity} agentStates={boardStates.work} runs={commandRuns} runModels={workModels} runFocus={runFocus} commanderFocus={commanderFocus} reveal={revealWork} work={work} snapshot={snapshot} copy={copy} models={workModels} visible={visible && workView} screenReaderMode={!!snapshot.accessibilitySupportEnabled} prepare={prepareWorkTerminal}
           loadHistory={async id => (await companionHistory.get(id))?.messages.filter(message => (message.role === 'user' || message.role === 'assistant') && message.content.trim()).map(({ role, content }) => ({ role: role as 'user' | 'assistant', content }))}
           onFolders={openFolders} onAddFolder={() => { void control(() => api.addWorkspace()) }} onError={showError} />}
         {(window.electronAPI?.terminal || terminalOpen) && terminalMounted && <div className="companion-terminal-panel" hidden={!terminalOpen}><Suspense fallback={null}><TerminalPanel optionsSlot={terminalToolsSlot} onActivity={setTerminalActivity} createdTerminalId={createdTerminalId} reveal={revealTerminal} agentStates={boardStates.terminal} visible={visible && terminalOpen} workspaces={snapshot?.workspaces || []} model={selectedModel} onOpenWork={() => { showView('agent'); if (snapshot?.workspaces[0]) openWorkSession({ workspaceId: snapshot.workspaces[0].id, groupId: '', accessScope: 'group', relativePath: '' }); else openFolders() }} screenReaderMode={!!snapshot?.accessibilitySupportEnabled} /></Suspense></div>}
@@ -1231,7 +1245,7 @@ export function Companion({ visible = true }: { visible?: boolean }) {
                 <option value="chat">{engineLabel('chat')}</option><option value="opencode">OpenCode v2</option><option value="claude" disabled={!snapshot?.claudeCode?.available && chatEngine !== 'claude'}>Claude Code{snapshot?.claudeCode?.available ? '' : t('companion.work.notInstalled')}</option>
               </select></label>
             {/* The shared terminals stay next to their access button and scroll sideways rather than taking another line. */}
-            <div className="companion-terminal-group">{board.available && snapshot && board.cards.length > 0 && <AgentBoardPanel chip board={board} workspaces={snapshot.workspaces} canOpen={!boardLocked} onOpen={openAgent} />}
+            <div className="companion-terminal-group">{board.available && snapshot && board.cards.length > 0 && <AgentBoardPanel chip board={board} workspaces={snapshot.workspaces} onOpen={openAgent} />}
             {terminalAccess.enabled && <TerminalStatusStrip terminals={brain.shared} watch={terminalAccess.watch} onWatch={toggleWatch} onMention={terminal => setInput(current => (current && !current.endsWith(' ') ? current + ' ' : current) + '@' + terminal.ref + ' ')} />}
             <ChatTerminalAccess access={terminalAccess} terminals={brain.terminals} disabled={locked || voice.speaking || !brain.available} onChange={chooseTerminalAccess} /></div>
           </div><div ref={attachMessageList} className="companion-messages" aria-busy={busy} onScroll={event => followMessageList(event.currentTarget)}>

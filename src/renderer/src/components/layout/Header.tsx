@@ -10,6 +10,9 @@ import { cn } from '@/lib/utils'
 import { fitToolbar } from '@/lib/toolbarFit'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useSettingsStore, type Theme } from '@/stores/settingsStore'
+import { useDailyNoteStore } from '@/stores/dailyNoteStore'
+import { noteShown } from '@/lib/dailyNote'
+import { TodoNoteIcon } from './TodoNoteIcon'
 import { toast } from '@/hooks/use-toast'
 import { ToastAction } from '@/components/ui/toast'
 import { shortcutLabel, useShortcutHelp } from '@/lib/shortcuts'
@@ -40,7 +43,7 @@ const workspaceTabs = [
 
 /**
  * The window's toolbar, drawn where the title bar was (a macOS unified toolbar): the sidebar switch, the Assistant /
- * AI Chat switch, the tabs of a sidebar entry with several pages (`navSlot`, filled by SectionLayout), the shown page's
+ * AI Chat switch, the button of the Daily Todo note (on every page), the tabs of a sidebar entry with several pages (`navSlot`, filled by SectionLayout), the shown page's
  * title and actions (`pageSlot`, filled by PageHeader), and the only proxy switch, theme picker and language switch in
  * the app; pages link here instead of repeating these controls. Empty parts of the bar move the window. What does not
  * fit gives up its text (lib/toolbarFit.ts).
@@ -137,6 +140,7 @@ export function Header({ pageSlot, navSlot }: { pageSlot: (element: HTMLDivEleme
   const proxyAction = proxyEnabled ? serviceCount > 1 ? t('proxyStatus.stopAll') : t('proxyStatus.stop') : t('proxyStatus.start')
   // The switch's selected segment already names a conversation page; its title would only repeat it.
   const switchNamesPage = workspaceTabs.some(tab => tab.href === pathname)
+  const noteOpen = useDailyNoteStore(noteShown), toggleNote = useDailyNoteStore(state => state.toggle)
   const bar = useRef<HTMLElement>(null)
   useLayoutEffect(() => fitToolbar(bar.current!), [])
 
@@ -169,6 +173,10 @@ export function Header({ pageSlot, navSlot }: { pageSlot: (element: HTMLDivEleme
             </button>
           ))}
         </div>
+        <button type="button" className="topbar-note" data-daily-note-button aria-pressed={noteOpen} title={t(noteOpen ? 'dailyTodo.hide' : 'dailyTodo.show')} aria-label={t(noteOpen ? 'dailyTodo.hide' : 'dailyTodo.show')} onClick={toggleNote}>
+          <TodoNoteIcon />
+          <span>{t('dailyTodo.button')}</span>
+        </button>
       </div>
 
       <div className="toolbar-nav" ref={navSlot} />

@@ -17,7 +17,7 @@ import '@xterm/xterm/css/xterm.css'
 export type TerminalPhase = 'starting' | 'running' | 'recovering' | 'disconnected' | 'closed' | 'error'
 
 /** One native OpenCode or Claude Code TUI. It connects on mount and disconnects on unmount (closing its tab). */
-export function OpenCodeTerminal({ input, prepare, onSession, onPhase, onActivity, screenReaderMode = false, hidden = false, details, engine }: {
+export function OpenCodeTerminal({ input, prepare, onSession, onPhase, onActivity, screenReaderMode = false, hidden = false, reveal, details, engine }: {
   input: Omit<TerminalInput, 'cols' | 'rows'>
   prepare: () => Promise<void>; onSession: (id: string) => void
   /** Reports connection state, e.g. for the tab's status dot. */
@@ -27,6 +27,8 @@ export function OpenCodeTerminal({ input, prepare, onSession, onPhase, onActivit
   screenReaderMode?: boolean
   /** Inactive Work tabs stay connected but are not shown. */
   hidden?: boolean
+  /** A new number puts the caret back in this terminal while it is shown ("Open" on the agent board). */
+  reveal?: number
   /** Session facts shown in the toolbar: folder, permission, model. */
   details?: ReactNode
   engine?: AgentEngine
@@ -70,7 +72,7 @@ export function OpenCodeTerminal({ input, prepare, onSession, onPhase, onActivit
     wakePolling.current()
     const frame = requestAnimationFrame(() => terminal.focus())
     return () => cancelAnimationFrame(frame)
-  }, [hidden])
+  }, [hidden, reveal])
   useEffect(() => {
     if (!notice) return
     const timer = setTimeout(() => setNotice(''), 8000)

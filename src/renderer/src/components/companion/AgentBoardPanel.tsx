@@ -24,13 +24,12 @@ function StatusIcon({ card }: { card: AgentCard }) {
  * (columns, "needs you" first, accept and reopen), workbench/sidebar_machines.rs (the next-waiting jump).
  * Re-implemented for this app; see ref/README.md.
  */
-export function AgentBoardPanel({ board, workspaces, canOpen, onOpen, chip = false }: {
+export function AgentBoardPanel({ board, workspaces, onOpen, chip = false }: {
   board: AgentBoardModel
   /** A labelled chip (the Chat view's context row) instead of an icon button (the Work and Terminal header). */
   chip?: boolean
   workspaces: WorkspaceGrant[]
-  /** False while a chat reply or a recording keeps the view from switching. */
-  canOpen: boolean
+  /** Shows the agent's tab, or says why it cannot: the button is never off, since a disabled one explains nothing. */
   onOpen: (card: AgentCard) => void
 }) {
   const { t, i18n } = useTranslation()
@@ -71,7 +70,7 @@ export function AgentBoardPanel({ board, workspaces, canOpen, onOpen, chip = fal
             {card.status === 'done'
               ? <Button size="sm" variant="ghost" onClick={() => board.reopen(card.id)}><RotateCcw size={13} className="mr-1" />{t('agentBoard.reopen')}</Button>
               : canMarkDone(card) && <Button size="sm" variant="ghost" title={t('agentBoard.markDoneHint')} onClick={() => board.markDone(card.id)}><CircleCheck size={13} className="mr-1" />{t('agentBoard.markDone')}</Button>}
-            <Button size="sm" variant="outline" disabled={!canOpen || (!card.running && !card.run)} title={!canOpen ? t('agentBoard.openBusy') : undefined} onClick={() => { close(); onOpen(card) }}>{t('agentBoard.open')}</Button>
+            <Button size="sm" variant="outline" title={t(card.running || card.run ? 'agentBoard.openHint' : 'agentBoard.openEndedHint')} onClick={() => { close(); onOpen(card) }}>{t('agentBoard.open')}</Button>
           </div>
         </li>)}</ul>
       </section>)}

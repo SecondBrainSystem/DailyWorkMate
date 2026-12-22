@@ -8,6 +8,7 @@ import type { TerminalPhase } from './OpenCodeTerminal'
 import { ActivityMark } from './ActivityMark'
 import { ScrollableSessionTabs } from './ScrollableSessionTabs'
 import { combineActivity, type ActivityState } from '@/lib/terminalActivity'
+import { markRevealed } from '@/lib/revealMark'
 // xterm loads with the first Work tab, not with the assistant page.
 const OpenCodeTerminal = lazy(() => import('./OpenCodeTerminal').then(module => ({ default: module.OpenCodeTerminal })))
 const RunTab = lazy(() => import('./command/RunTab').then(module => ({ default: module.RunTab })))
@@ -51,7 +52,7 @@ const RUN_MARKS: Record<RunStatus, ActivityState> = { planning: 'working', worki
  * connected (also while the Chat view is open) until it is closed. Tabs that were open when the app
  * started wait for "Resume session" instead: only looking at Work starts no agent and checks no model.
  */
-export function WorkSessions({ work, snapshot, copy, visible, screenReaderMode, prepare, loadHistory, onFolders, onAddFolder, onError, models, onActivity, agentStates, runs, runModels, runFocus, commanderFocus }: {
+export function WorkSessions({ work, snapshot, copy, visible, screenReaderMode, prepare, loadHistory, onFolders, onAddFolder, onError, models, onActivity, agentStates, runs, runModels, runFocus, commanderFocus, reveal }: {
   work: WorkSessionsModel
   /** An agent of a commander tab the agent board asked to show. */
   commanderFocus?: { session: string; worker: string; nonce: number }
@@ -61,6 +62,8 @@ export function WorkSessions({ work, snapshot, copy, visible, screenReaderMode, 
   runModels?: string[]
   /** A task of a run the agent board asked to show. */
   runFocus?: { run: string; task: string; nonce: number }
+  /** The agent board opened the active tab: mark it and put the caret in its terminal. A new number asks again. */
+  reveal?: number
   /** All Work tabs together, for the Work tab above: an agent working, an unseen finished turn, or idle. */
   onActivity?: (state: ActivityState) => void
   /** By Work session: an approval or a failure the agent board knows of, which the screen alone may miss. */
@@ -121,8 +124,10 @@ export function WorkSessions({ work, snapshot, copy, visible, screenReaderMode, 
   }, [visible])
 
   // Tabs restored from the last run stay paused until resumed; sessions opened or reopened in this run are not.
-  const [paused, setPaused] = useState<Set<string> | null>(() => work.ready ? new Set(work.open.map(session => session.id)) : null)
-  useEffect(() => { if (work.ready && paused === null) setPaused(new Set(work.open.map(session => session.id))) }, [work.ready]) // eslint-disable-line react-hooks/exhaustive-deps
+  // A run's tab only shows its run: there is no agent of its own to resume.
+  const restored = () => new Set(work.open.filter(session => !session.command).map(session => session.id))
+  const [paused, setPaused] = useState<Set<string> | null>(() => work.ready ? restored() : null)
+  useEffect(() => { if (work.ready && paused === null) setPaused(restored()) }, [work.ready]) // eslint-disable-line react-hooks/exhaustive-deps
   const isPaused = (id: string) => paused === null || paused.has(id)
   const resume = (id: string) => setPaused(current => { if (!current?.has(id)) return current; const next = new Set(current); next.delete(id); return next })
   // A tab connects the first time it is shown (once resumed), then stays connected until closed.
@@ -179,6 +184,13 @@ export function WorkSessions({ work, snapshot, copy, visible, screenReaderMode, 
   const commanderModels = runModels ?? models
   // The board asks for a run: its tab opens (or comes forward).
   useEffect(() => { if (runFocus && !work.openRun(runFocus.run)) onError(copy.workSessionLimit) }, [runFocus?.nonce])
+  const root = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!reveal) return
+    // Two frames: a run's tab is opened by the effect above and is on screen after the next render.
+    let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(() => markRevealed(root.current?.querySelector<HTMLElement>('.work-session-tab.is-active'))) })
+    return () => cancelAnimationFrame(frame)
+  }, [reveal])
 
   const details = (session: WorkSession) => {
     const info = describeWorkScope(snapshot, session)
@@ -206,7 +218,7 @@ export function WorkSessions({ work, snapshot, copy, visible, screenReaderMode, 
     return null
   }
 
-  return <div className="work-sessions" hidden={!visible}>
+  return <div ref={root} className="work-sessions" hidden={!visible}>
     <Dialog open={!!rename} onOpenChange={open => { if (!open) setRename(null) }}><DialogContent><DialogHeader><DialogTitle>{t('companion.work.titleLabel')}</DialogTitle><DialogDescription>{t('companion.work.titleHint')}</DialogDescription></DialogHeader><input className="rounded border bg-background p-2" maxLength={120} aria-label={t('companion.work.titleLabel')} value={rename?.title || ''} onChange={event => setRename(current => current ? { ...current, title: event.target.value } : current)} /><DialogFooter><Button variant="outline" onClick={() => setRename(null)}>{copy.cancel}</Button><Button onClick={() => { if (rename) work.rename(rename.id, rename.title); setRename(null) }}>{copy.save}</Button></DialogFooter></DialogContent></Dialog>
     <div className="work-session-bar">
       {active && !active.command && <button type="button" className="companion-icon-button" aria-label={t('companion.work.openFolder')} title={t('companion.work.openFolderTitle')} disabled={!workspaces.some(folder => folder.id === active.workspaceId)} onClick={() => { void window.electronAPI.companion.openWorkspace(active.workspaceId, active.accessScope === 'folder' ? active.relativePath : '').catch(error => onError(error instanceof Error ? error.message : String(error))) }}><FolderOpen size={16} /></button>}
@@ -291,7 +303,7 @@ export function WorkSessions({ work, snapshot, copy, visible, screenReaderMode, 
         const commander = session.commander, program = session.program
         // `hidden`: this terminal is not shown in its tab (a commander tab may show an agent instead). A Work view behind
         // another view hides it too, so it is polled slowly.
-        const terminal = (hidden: boolean) => <OpenCodeTerminal hidden={hidden || !visible} screenReaderMode={screenReaderMode} details={details(session)} engine={session.engine === 'claude' ? 'claude' : undefined}
+        const terminal = (hidden: boolean) => <OpenCodeTerminal hidden={hidden || !visible} reveal={reveal} screenReaderMode={screenReaderMode} details={details(session)} engine={session.engine === 'claude' ? 'claude' : undefined}
           prepare={() => appModel(session) ? prepare(session.model) : Promise.resolve()}
           input={{ workspaceId: session.workspaceId, groupId: session.groupId, accessScope: session.accessScope, relativePath: session.relativePath, model: session.model, sessionId: session.sessionId, newSession: !session.sessionId, ...(session.moved ? { movedSession: true } : {}), label: labels[session.id], workSession: session.id,
             ...(session.engine === 'claude' ? { engine: session.engine } : history?.length ? { history } : {}), ...(commander ? { commander: { workers: commander.workers, models: commanderModels } } : {}), ...(program && program.kind !== 'builtin' ? { cli: { kind: program.kind, account: program.account, ...(program.environment ? { environment: program.environment } : {}) } } : {}) }}

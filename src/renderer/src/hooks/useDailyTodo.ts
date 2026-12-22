@@ -4,24 +4,24 @@ import { DAILY_NOTE_LIMIT, dailyChatDraft, dailySourceId, discoverDailyTodos, pa
 import { editMarkdownTask, setMarkdownTask, type TodoTaskEdit, type TodoTaskStatus } from '@shared/todoMarkdown'
 
 const emptyDiscovery: DailyTodoDiscovery = { sources: [], matched: false, errors: [], limited: false }
-// Global (every workspace): the user closed the note; and what was settled about a folder for the notes, so that one
-// is neither made nor offered a second time: 'later' (a blank note for now) or 'created' (a folder was made; when
+// Global (every workspace): what was settled about a folder for the notes, so that one is neither made nor offered a
+// second time: 'later' (a blank note for now) or 'created' (a folder was made; when
 // its authorization is removed afterwards, it is not made again unasked).
-const HIDDEN_KEY = 'dailyworkmate.dailyTodo.hidden'
 const FOLDER_SETUP_KEY = 'dailyworkmate.dailyTodo.folderSetup'
 type FolderChoice = '' | 'later' | 'created'
-const readFlag = (key: string, value: string) => { try { return localStorage.getItem(key) === value } catch { return false } }
 const readFolderChoice = (): FolderChoice => {
   try { const value = localStorage.getItem(FOLDER_SETUP_KEY); return value === 'later' || value === 'created' ? value : '' } catch { return '' }
 }
-const writeFlag = (key: string, value: string | null) => {
-  try { if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, value) }
+const writeFlag = (key: string, value: string) => {
+  try { localStorage.setItem(key, value) }
   catch (error) { console.warn('[DailyTodo] Save preference:', error) }
 }
 
 export function useDailyTodo({ api, workspaces, messages, workspaceId, active, busy, onSnapshot }: {
   api: CompanionAPI | undefined; workspaces: WorkspaceGrant[]; messages: CompanionMessage[]
-  workspaceId: string; active: boolean; busy: boolean
+  workspaceId: string; busy: boolean
+  /** The note is on screen, beside the chat or over another page. */
+  active: boolean
   /** The folder grants changed (a Daily Todo folder was created and authorized). */
   onSnapshot: (snapshot: CompanionSnapshot) => void
 }) {
@@ -38,7 +38,6 @@ export function useDailyTodo({ api, workspaces, messages, workspaceId, active, b
   const operating = useRef(false)
   const [revision, setRevision] = useState(0)
   const [loading, setLoading] = useState(false)
-  const [hidden, setHidden] = useState(() => readFlag(HIDDEN_KEY, 'true'))
   const [folderChoice, setFolderChoice] = useState<FolderChoice>(readFolderChoice)
   // The folder choices are shown when the user asks for them, or when the default folder could not be made.
   const [asking, setAsking] = useState(false)
@@ -80,7 +79,7 @@ export function useDailyTodo({ api, workspaces, messages, workspaceId, active, b
   // not rendered again every few seconds for it.
   const offScreen = () => typeof document !== 'undefined' && document.hidden
   useEffect(() => {
-    if (!api || !active || hidden) return
+    if (!api || !active) return
     let cancelled = false, timer: ReturnType<typeof setTimeout>
     const scan = async (first: boolean) => {
       if (!first && offScreen()) { timer = setTimeout(() => void scan(false), 15000); return }
@@ -93,10 +92,10 @@ export function useDailyTodo({ api, workspaces, messages, workspaceId, active, b
     }
     void scan(true)
     return () => { cancelled = true; clearTimeout(timer); setLoading(false) }
-  }, [api, active, hidden, grants, grantsIdentity, revision])
+  }, [api, active, grants, grantsIdentity, revision])
 
   useEffect(() => {
-    if (!api || !active || hidden || !source || operation) return
+    if (!api || !active || !source || operation) return
     const { id, workspaceId, relativePath } = source
     let cancelled = false, timer: ReturnType<typeof setTimeout>
     const read = async (first: boolean) => {
@@ -115,7 +114,7 @@ export function useDailyTodo({ api, workspaces, messages, workspaceId, active, b
     }
     void read(true)
     return () => { cancelled = true; clearTimeout(timer) }
-  }, [api, active, hidden, source?.id, grantsIdentity, revision, operation])
+  }, [api, active, source?.id, grantsIdentity, revision, operation])
 
   const personal = memo?.text || ''
   const content = source ? (reading.id === source.id ? reading.content : '') : memo?.edited ? personal : personal || draft
@@ -205,14 +204,12 @@ export function useDailyTodo({ api, workspaces, messages, workspaceId, active, b
   // them could not be looked through (the notes may be in it), and not after the user settled it another way.
   const autoDue = scanned && !found.matched && !found.errors.length && !found.limited && !folderChoice && !asking && autoTried !== grantsIdentity
   useEffect(() => {
-    if (!autoDue || !api || !active || hidden || folderSetup.busy) return
+    if (!autoDue || !api || !active || folderSetup.busy) return
     setAutoTried(grantsIdentity)
     void createFolder('app', true)
-  }, [autoDue, api, active, hidden, folderSetup.busy, grantsIdentity]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [autoDue, api, active, folderSetup.busy, grantsIdentity]) // eslint-disable-line react-hooks/exhaustive-deps
   const creating = !asking && (autoDue || folderSetup.busy === 'app')
   return {
-    /** Shown until the user closes it, with or without notes: an empty note keeps its place beside the chat. */
-    visible: !hidden,
     /**
      * 'creating': the default folder is being made. 'ask': the folder choices are open. 'later': a blank note without
      * a folder, which can still get one.
@@ -222,8 +219,6 @@ export function useDailyTodo({ api, workspaces, messages, workspaceId, active, b
     createFolder: (location: 'pick' | 'app') => { void createFolder(location) },
     postponeFolder: () => { writeFlag(FOLDER_SETUP_KEY, 'later'); setFolderChoice('later'); setAsking(false); setFolderSetup({ busy: '', error: '', created: '' }) },
     askFolder: () => setAsking(true),
-    show: () => { writeFlag(HIDDEN_KEY, null); setHidden(false); save({ ...(memo || { text: '' }), enabled: true }) },
-    hide: () => { writeFlag(HIDDEN_KEY, 'true'); setHidden(true) },
     sources, source, content, personal, draft, writable, operation, writeError, copiedPath, changeTask, editTask, copyToday,
     identity: context,
     ready: !creating && (!source || reading.id === source.id && !!reading.revision && !reading.error),

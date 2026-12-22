@@ -23,6 +23,7 @@ import { ScrollableSessionTabs } from './ScrollableSessionTabs'
 import { enableShiftWheelScroll, fittedSize, followPtySize, keepRestoredLines, followScrollback, readScrollback, saveScrollback, SCROLLBACK_CHOICES, terminalOptions, writeInChunks } from '@/lib/terminalDisplay'
 import { forwardImeSpaces } from '@/lib/terminalInput'
 import { enableTerminalCopy } from '@/lib/terminalClipboard'
+import { markRevealed } from '@/lib/revealMark'
 import { folderLabel } from '@/lib/folderLabel'
 import { foldersOf, useSshStore } from '@/stores/sshStore'
 import { useCliEnvironments } from '@/stores/cliEnvironmentStore'
@@ -73,11 +74,13 @@ const QUIET_POLLS = 10
 const shownDelay = (quiet: number) => quiet < QUIET_POLLS ? 100 : quiet < QUIET_POLLS * 3 ? 250 : 500
 // Every open terminal stays mounted; switching tabs only hides the inactive ones. Destroying the
 // focused xterm textarea on each switch could leave the Windows IME detached (English only, Enter lost).
-function TerminalView({ session, account, tabActive, focused, visible, split, activity, style, screenReaderMode, fresh, focusOnActivate, rerun, broadcast, handles, confirmPaste, onInput, onFiles, onAttached, onSession, onActivity, onFocusPane, onClosePane, onRerun, onDismissRerun, onStopBroadcast }: {
+function TerminalView({ session, account, tabActive, focused, visible, split, activity, style, screenReaderMode, fresh, focusOnActivate, revealed, revealing, rerun, broadcast, handles, confirmPaste, onInput, onFiles, onAttached, onSession, onActivity, onFocusPane, onClosePane, onRerun, onDismissRerun, onStopBroadcast }: {
   /** The name of its AI account, when it is not the usual one. */
   account: string
   session: TerminalSession; tabActive: boolean; focused: boolean; visible: boolean; split: boolean; activity: ActivityState; style: CSSProperties
   screenReaderMode: boolean; fresh: boolean; focusOnActivate: MutableRefObject<boolean>
+  /** The agent board asked for this terminal; a new number asks again. `revealing` holds its ID until it is marked. */
+  revealed?: number; revealing: MutableRefObject<string>
   /** Typing here also goes to the other panes of the tab. The footer says so, and a click on that mark stops it. */
   broadcast: boolean; onStopBroadcast: () => void; handles: MutableRefObject<Map<string, TerminalHandle>>
   confirmPaste: (text: string) => Promise<boolean>; onInput: (id: string, data: string) => void; onFiles: (session: TerminalSession) => void
@@ -89,6 +92,7 @@ function TerminalView({ session, account, tabActive, focused, visible, split, ac
 }) {
   const { t } = useTranslation()
   const errorText = useErrorText()
+  const pane = useRef<HTMLDivElement>(null)
   const host = useRef<HTMLDivElement>(null)
   const display = useRef<Terminal | null>(null)
   const resize = useRef<() => void>(() => {})
@@ -250,12 +254,14 @@ function TerminalView({ session, account, tabActive, focused, visible, split, ac
     pollNow.current()
     const frame = requestAnimationFrame(() => {
       resize.current()
-      if (focused && focusOnActivate.current) { focusOnActivate.current = false; terminal.focus() }
+      if (!focused) return
+      if (revealing.current === session.id) { revealing.current = ''; terminal.focus(); markRevealed(pane.current) }
+      else if (!revealing.current && focusOnActivate.current) { focusOnActivate.current = false; terminal.focus() }
     })
     return () => cancelAnimationFrame(frame)
-  }, [tabActive, focused, visible])
+  }, [tabActive, focused, visible, revealed])
   const name = label(session)
-  return <div className={'terminal-pane' + (split && focused ? ' is-focused' : '')} style={style} role="group" aria-label={t('terminal.pane.label', { name })} data-terminal-id={session.id}
+  return <div ref={pane} className={'terminal-pane' + (split && focused ? ' is-focused' : '')} style={style} role="group" aria-label={t('terminal.pane.label', { name })} data-terminal-id={session.id}
     onFocusCapture={() => { if (!focused) onFocusPane(session.id, false) }}
     onMouseDown={event => {
       if ((event.target as Element).closest('button,input')) return
@@ -395,6 +401,7 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
   const accepted = useRef<TerminalState | null>(null)
   const freshTerminal = useRef('')
   const focusOnActivate = useRef(false)
+  const revealing = useRef('')
   const paneAreas = useRef<Record<string, HTMLDivElement | null>>({})
   // Bumped on every tab switch or divider move so a state refresh that started earlier cannot undo it.
   const selection = useRef(0)
@@ -527,6 +534,7 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
   // Switch locally first and never disable the clicked tab: a focused button that becomes disabled
   // strands keyboard focus, and the IME, outside every terminal.
   const select = (id: string) => {
+    revealing.current = ''
     const current = accepted.current
     if (!api || !current || current.activeId === id || !current.sessions.some(session => session.id === id)) return
     const epoch = ++selection.current
@@ -537,10 +545,11 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
   const focusPane = (id: string, focusTerminal: boolean) => { if (focusTerminal) focusOnActivate.current = true; select(id) }
   useEffect(() => {
     if (!reveal || !api) return
-    focusOnActivate.current = true
+    // The pane takes the caret and is marked once it is shown, also when it is the one in front already.
     // Before the first state arrives, ask the host to switch; the answer is the state to show.
     if (accepted.current?.sessions.some(session => session.id === reveal.id)) select(reveal.id)
-    else { const epoch = ++selection.current; void api.select(reveal.id).then(next => { if (epoch === selection.current) accept(next) }).catch(report) }
+    else { const epoch = ++selection.current; void api.select(reveal.id).then(next => { if (epoch === selection.current) accept(next) }).catch(reason => { revealing.current = ''; report(reason) }) }
+    revealing.current = reveal.id
     // Only a new request moves the selection; select itself changes on every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reveal?.nonce, api])
@@ -758,7 +767,7 @@ export function TerminalPanel({ visible, workspaces, model, onOpenWork, createdT
           {/* Creation order, not tree order: a new pane is appended, so existing xterms never move in the DOM. */}
           {state!.sessions.filter(session => rects.has(session.id)).map(session => <TerminalView key={session.id + ':' + (revisions[session.id] || 0)} session={session} account={accountName(session)} tabActive={tabActive} focused={session.id === tab.focused} visible={visible}
             split={splitTab} activity={paneActivity(session)} style={placement(rects.get(session.id)!)} screenReaderMode={screenReaderMode}
-            fresh={freshTerminal.current === session.id} focusOnActivate={focusOnActivate} rerun={rerunOf(session)} broadcast={splitTab && broadcastTab === tab.id} onStopBroadcast={() => setBroadcastTab('')} handles={handles} confirmPaste={confirmPaste} onInput={broadcast} onFiles={showFiles} onAttached={() => { if (freshTerminal.current === session.id) freshTerminal.current = '' }} onSession={updateSession} onActivity={markActivity}
+            fresh={freshTerminal.current === session.id} focusOnActivate={focusOnActivate} revealed={reveal?.id === session.id ? reveal.nonce : undefined} revealing={revealing} rerun={rerunOf(session)} broadcast={splitTab && broadcastTab === tab.id} onStopBroadcast={() => setBroadcastTab('')} handles={handles} confirmPaste={confirmPaste} onInput={broadcast} onFiles={showFiles} onAttached={() => { if (freshTerminal.current === session.id) freshTerminal.current = '' }} onSession={updateSession} onActivity={markActivity}
             onFocusPane={focusPane} onClosePane={closePane} onRerun={runAgain} onDismissRerun={dismissRerun} />)}
           {geometry.dividers.map(divider => <PaneDivider key={divider.path} path={divider.path} split={divider.split} ratio={divider.ratio} area={divider.area} container={() => paneAreas.current[tab.id]}
             onChange={(path, ratio) => moveDivider(tab, path, ratio)} onCommit={() => saveDividers(tab)} />)}

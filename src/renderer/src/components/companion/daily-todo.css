@@ -1,28 +1,4 @@
-/* A paper note shares the companion's rose accent; warm inks remain readable in both themes. */
-html {
-  --todo-paper: #fff9e9;
-  --todo-ink: #433d31;
-  --todo-muted: #756850;
-  --todo-rule: #e9dfc8;
-  --todo-accent: #906129;
-  --todo-tape: #dfb88c;
-  --todo-doing: #245b9b;
-  --todo-doing-bg: #e7effa;
-  --todo-done: #326b47;
-  --todo-done-bg: #e5efdf;
-}
-html[data-theme=dark] {
-  --todo-paper: #302c24;
-  --todo-ink: #f1e6d3;
-  --todo-muted: #c9bba2;
-  --todo-rule: #514839;
-  --todo-accent: #e5bb7e;
-  --todo-tape: #947650;
-  --todo-doing: #b1d2ff;
-  --todo-doing-bg: #243c55;
-  --todo-done: #b2dfb9;
-  --todo-done-bg: #294434;
-}
+/* A paper note shares the companion's rose accent; warm inks remain readable in both themes (colours: index.css). */
 .companion-layout.has-daily-todo { grid-template-columns: minmax(240px, 310px) minmax(0, 1fr); }
 .companion-daily-sidebar { min-width: 0; display: grid; gap: 18px; position: sticky; top: 16px; }
 .has-daily-todo .companion-stage { min-height: 0; height: auto; padding: 12px 18px; }
@@ -133,6 +109,12 @@ select.daily-todo-status:disabled { cursor: default; opacity: 1; }
 .daily-todo-setup small { font-size: 10px; line-height: 1.5; color: var(--todo-muted); overflow-wrap: anywhere; }
 .daily-todo-create-folder { display: flex; flex-shrink: 0; align-items: center; gap: 4px; min-height: 28px; padding: 2px 6px; border-radius: 5px; font-size: 11px; white-space: nowrap; }
 .daily-todo-created { font-size: 10px; line-height: 1.6; color: var(--todo-done); overflow-wrap: anywhere; }
+/* Opened from the top bar over another page: the same note at the right, under the toolbar, below dialogs. */
+.daily-note-sheet { position: fixed; z-index: 40; top: calc(var(--topbar-height) + 6px); right: 0; width: min(24rem, 100vw); max-height: calc(100dvh - var(--topbar-height) - 8px); overflow-y: auto; overscroll-behavior: contain; /* room for the shadow, which scrolling would cut off */ padding: 10px 20px 36px; pointer-events: none; animation: daily-note-in .16s ease-out; }
+.daily-note-sheet .daily-todo-note { pointer-events: auto; box-shadow: 0 1px 3px rgb(0 0 0 / .1), 0 12px 24px -12px rgb(0 0 0 / .38); }
+.daily-note-sheet .daily-todo-body { max-height: max(140px, calc(100dvh - var(--topbar-height) - 26rem)); }
+@keyframes daily-note-in { from { opacity: 0; transform: translateY(-6px); } }
+@media(prefers-reduced-motion: reduce) { .daily-note-sheet { animation: none; } }
 @media(max-width: 1100px) and (min-width: 921px) { .companion-layout.has-daily-todo { grid-template-columns: minmax(220px, 260px) minmax(0, 1fr); gap: 14px; } }
 @media(max-width: 920px) {
   .companion-layout.has-daily-todo { grid-template-columns: minmax(0, 1fr); }

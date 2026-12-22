@@ -33,7 +33,7 @@ function FolderSetup({ model, home }: { model: DailyTodoModel; home: string }) {
   </div>
 }
 
-export function DailyTodoNote({ model, home = '' }: { model: DailyTodoModel; home?: string }) {
+export function DailyTodoNote({ model, home = '', onClose }: { model: DailyTodoModel; home?: string; onClose: () => void }) {
   const { t, i18n } = useTranslation()
   const [editing, setEditing] = useState(false)
   const [taskEditor, setTaskEditor] = useState<{ edit: TodoTaskEdit; content: string; title: string } | null>(null)
@@ -88,7 +88,7 @@ export function DailyTodoNote({ model, home = '' }: { model: DailyTodoModel; hom
       <div className="daily-todo-tools">
         {model.folderSetup !== 'ask' && <><CopyTextButton text={model.content} />
         <button type="button" aria-label={t('dailyTodo.refresh')} title={t('dailyTodo.refresh')} onClick={model.refresh} disabled={model.loading || !!model.operation || !!taskEditor}><RefreshCw size={14} className={model.loading ? 'animate-spin' : ''} /></button></>}
-        <button type="button" aria-label={t('dailyTodo.hide')} title={t('dailyTodo.hideTitle')} onClick={model.hide} disabled={!!model.operation || !!model.folderBusy}><X size={14} /></button>
+        <button type="button" aria-label={t('dailyTodo.hide')} title={t('dailyTodo.hideTitle')} onClick={onClose} disabled={!!model.operation || !!model.folderBusy}><X size={14} /></button>
       </div>
     </header>
     {model.folderSetup === 'ask' ? <FolderSetup model={model} home={home} /> : <>

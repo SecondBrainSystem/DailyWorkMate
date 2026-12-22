@@ -729,6 +729,74 @@ html[data-platform="mac"] .is-sidebar-hidden .app-topbar {
   stroke-width: 1.75;
 }
 
+/* The Daily Todo note's paper and inks (components/companion/daily-todo.css), also on its button in the top bar. */
+html {
+  --todo-paper: #fff9e9;
+  --todo-ink: #433d31;
+  --todo-muted: #756850;
+  --todo-rule: #e9dfc8;
+  --todo-accent: #906129;
+  --todo-tape: #dfb88c;
+  --todo-doing: #245b9b;
+  --todo-doing-bg: #e7effa;
+  --todo-done: #326b47;
+  --todo-done-bg: #e5efdf;
+}
+html[data-theme=dark] {
+  --todo-paper: #302c24;
+  --todo-ink: #f1e6d3;
+  --todo-muted: #c9bba2;
+  --todo-rule: #514839;
+  --todo-accent: #e5bb7e;
+  --todo-tape: #947650;
+  --todo-doing: #b1d2ff;
+  --todo-doing-bg: #243c55;
+  --todo-done: #b2dfb9;
+  --todo-done-bg: #294434;
+}
+
+/* Beside the page switch: opens and closes the note. While it is open the button looks like the note's paper. */
+.topbar-note {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.375rem;
+  height: 1.875rem;
+  padding: 0 0.625rem;
+  border-radius: var(--radius-control);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.topbar-note:hover {
+  color: var(--text-primary);
+  background: var(--control-hover);
+}
+
+.topbar-note[aria-pressed='true'] {
+  color: var(--todo-accent);
+  background: color-mix(in srgb, var(--todo-tape) 26%, transparent);
+}
+
+.todo-note-icon {
+  width: 1.0625rem;
+  height: 1.0625rem;
+  flex-shrink: 0;
+  stroke-width: 1.75;
+}
+
+.todo-note-tape {
+  stroke: var(--todo-tape);
+  stroke-width: 3;
+}
+
+.topbar-note[aria-pressed='true'] .todo-note-paper {
+  fill: var(--todo-paper);
+}
+
 /* Assistant | AI Chat: a macOS segmented control */
 .workspace-switch {
   display: inline-flex;
@@ -922,7 +990,7 @@ html[data-platform="mac"] .is-sidebar-hidden .app-topbar {
   padding: 0 0.5625rem;
 }
 
-.app-topbar[data-compact~="4"] :is(.proxy-pill-state, .workspace-switch-tab span) {
+.app-topbar[data-compact~="4"] :is(.proxy-pill-state, .workspace-switch-tab span, .topbar-note span) {
   display: none;
 }
 
@@ -945,8 +1013,12 @@ html[data-platform="mac"] .is-sidebar-hidden .app-topbar {
   gap: 0.125rem;
 }
 
-.app-topbar[data-compact~="6"] :is(.workspace-switch-tab, .section-navigation-link) {
-  padding: 0 0.4375rem;
+.app-topbar[data-compact~="6"] :is(.workspace-switch-tab, .section-navigation-link, .topbar-note) {
+  padding: 0 0.3125rem;
+}
+
+.app-topbar[data-compact~="6"] .topbar-icon-btn {
+  width: 1.625rem;
 }
 
 .drag-region {

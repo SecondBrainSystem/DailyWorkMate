@@ -202,6 +202,12 @@ app.whenReady().then(async () => {
   await click(task('Allow the route')); await type(`document.querySelector('.command-order textarea')`, 'Add the route to nginx.conf and keep the rest.'); await click(button(text('common.save'))); await screenshot('5-edit-task'); await click(labelled(text('command.task.back')))
   done('a plan is shown with its tasks, which can be changed before they start')
 
+  // After a restart the run's tab shows the run at once: it starts no agent, so there is nothing to resume.
+  window.webContents.reload(); await sleep(300); await wait(`!!document.querySelector('[data-companion-ready="true"]')`, 'companion after a restart', 30000)
+  await wait(`!!document.querySelector('[data-command-tab] [aria-selected=true]')`, 'its tab is still open')
+  await wait(`document.querySelector('.command-run')?.dataset.runStatus === 'approval'`, 'the run in its restored tab')
+  done('a run tab from before a restart shows its run')
+
   // The board lists the commander, whose plan waits; it opens the run again after its tab was closed.
   await wait(`document.querySelector('[data-agent-board]')?.dataset.agentBoard === '1'`, 'the plan on the board')
   await click(`document.querySelector('[data-command-tab] .work-session-close')`); await wait(`!document.querySelector('[data-command-tab]')`, 'the tab closed')

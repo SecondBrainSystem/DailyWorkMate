@@ -125,7 +125,8 @@
     "unsaved": "Not saved",
     "show": "Show Daily Todo",
     "hide": "Hide Daily Todo",
-    "hideTitle": "Hide Daily Todo (reopen it from the chat tab row)",
+    "hideTitle": "Hide Daily Todo (the Todo button in the top bar opens it again)",
+    "button": "Todo",
     "setup": {
       "title": "Where to keep the notes",
       "body": "Create a {{folder}} folder for your daily todos (Markdown files). You can copy them day by day and check items off, and the assistant can read them.",
@@ -2714,8 +2715,10 @@
       "done": "Done",
       "idle": "Idle"
     },
-    "closed": "closed",
+    "closed": "program ended",
     "open": "Open",
+    "openHint": "Show its tab and put the caret in it.",
+    "openEndedHint": "The program has ended, but its tab is still there: read it, or reconnect.",
     "openBusy": "Finish or stop the current reply or recording first, then open the agent.",
     "gone": "That tab is closed.",
     "markDone": "Mark done",
