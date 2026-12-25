@@ -848,7 +848,7 @@ export function Chat({ visible = true }: { visible?: boolean }) {
               onClick={() => choosePrompt('')}
               disabled={!historyReady || historyBusy || isSending}
               title={t('chat.freeChatHint')}
-              className={cn('w-full rounded-lg border px-3 py-2.5 text-left transition-colors hover:bg-muted/60', !promptId && 'border-primary bg-primary/5')}
+              className={cn('w-full rounded-lg border px-3 py-2.5 text-left transition-colors hover:bg-muted/60', !promptId && 'border-foreground/20 bg-[var(--selection-soft)]')}
             >
               <div className="text-sm font-medium">💬 {t('chat.freeChat')}</div>
             </button>
@@ -858,7 +858,7 @@ export function Chat({ visible = true }: { visible?: boolean }) {
                   onClick={() => choosePrompt(prompt.id)}
                   disabled={!historyReady || historyBusy || isSending}
                   title={prompt.description}
-                  className={cn('w-full rounded-lg border px-3 py-2.5 pr-10 text-left transition-colors hover:bg-muted/60', promptId === prompt.id && 'border-primary bg-primary/5')}
+                  className={cn('w-full rounded-lg border px-3 py-2.5 pr-10 text-left transition-colors hover:bg-muted/60', promptId === prompt.id && 'border-foreground/20 bg-[var(--selection-soft)]')}
                 >
                   <div className="text-sm font-medium">{prompt.emoji || '✨'} {prompt.name}</div>
                   <div className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">{prompt.description}</div>
@@ -919,13 +919,13 @@ export function Chat({ visible = true }: { visible?: boolean }) {
                 {messages.map((message, index) => (
                   <div key={message.id} className={cn('flex gap-3', message.role === 'user' && 'justify-end')}>
                     {message.role === 'assistant' && <div className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary/10"><Bot className="h-4 w-4 text-primary" /></div>}
-                    <div className={cn('group min-w-0 max-w-[85%] rounded-2xl px-4 py-3 text-sm [overflow-wrap:anywhere]', message.role === 'user' ? 'bg-primary text-primary-foreground' : 'border bg-muted/35')}>
+                    <div className={cn('group min-w-0 max-w-[85%] rounded-2xl px-4 py-3 text-sm [overflow-wrap:anywhere]', message.role === 'user' ? 'bg-secondary text-secondary-foreground' : 'border bg-muted/35')}>
                       {message.attachments && message.attachments.length > 0 && (
                         <div className="mb-3 flex flex-wrap gap-2">
                           {message.attachments.map(item => item.kind === 'image' ? (
                             <img key={item.id} src={item.content} alt={item.name} className="max-h-48 max-w-full rounded-lg object-contain sm:max-w-[260px]" />
                           ) : (
-                            <div key={item.id} className="flex items-center gap-2 rounded-md bg-primary-foreground/15 px-2 py-1 text-xs"><FileText className="h-3.5 w-3.5" />{item.name}</div>
+                            <div key={item.id} className="flex items-center gap-2 rounded-md bg-foreground/5 px-2 py-1 text-xs"><FileText className="h-3.5 w-3.5" />{item.name}</div>
                           ))}
                         </div>
                       )}
@@ -939,7 +939,7 @@ export function Chat({ visible = true }: { visible?: boolean }) {
                       {message.status === 'error' && <div role="alert" className="mt-2 whitespace-pre-wrap break-words text-sm text-destructive"><ErrorText error={message.error || t('chat.failedMessage')} rateLimitMessage={message.model?.startsWith('opencode-free/') ? t('chat.openCode.rateLimit') : undefined} />{message.error === t('chat.errors.timeout') && <> <JumpLink to="/api/service?tab=advanced">{t('chat.adjustTimeout')}</JumpLink></>}</div>}
                       {!!message.tools?.length && <WorkspaceAgentStatus snapshot={{ sessionId: '', running: isSending && index === messages.length - 1, text: message.content, error: '', tools: message.tools, permissions: [] }} />}
                       {(message.content || message.status || message.reasoning) && !isSending && (
-                        <div className={cn('mt-2 flex items-center gap-3 text-xs', message.role === 'assistant' ? 'text-muted-foreground' : 'text-primary-foreground/75')}>
+                        <div className={cn('mt-2 flex items-center gap-3 text-xs', 'text-muted-foreground')}>
                           {message.role === 'assistant' ? (
                             <>
                               <button className="flex items-center gap-1 hover:underline" onClick={() => void copyMessage(message.content)}>

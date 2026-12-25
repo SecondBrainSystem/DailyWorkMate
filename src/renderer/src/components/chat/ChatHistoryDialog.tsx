@@ -47,7 +47,7 @@ export function ChatHistoryDialog({ open, onOpenChange, items, activeId, busy, l
         {loading && items.length === 0 ? <p role="status" className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground"><LoaderCircle className="h-4 w-4 animate-spin" />{t('common.loading')}</p>
           : filtered.length === 0 ? <p className="rounded-xl border border-dashed py-10 text-center text-sm text-muted-foreground">{t(search ? 'chat.history.noResults' : 'chat.history.empty')}</p>
           : <ul className="space-y-2">
-            {filtered.slice(0, limit).map(item => <li key={item.id} data-conversation-id={item.id} className={cn('rounded-lg border border-border/70 transition-colors', item.id === activeId && 'border-primary/50 bg-primary/5')}>
+            {filtered.slice(0, limit).map(item => <li key={item.id} data-conversation-id={item.id} className={cn('rounded-lg border border-border/70 transition-colors', item.id === activeId && 'border-foreground/20 bg-[var(--selection-soft)]')}>
               <div className="flex items-start gap-1 p-1">
                 <button type="button" disabled={busy} aria-current={item.id === activeId ? 'true' : undefined} onClick={() => onLoad(item.id)} className="min-w-0 flex-1 rounded-md p-3 text-left transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60">
                   <div className="flex min-w-0 items-center gap-2">
