@@ -12,7 +12,7 @@
 .section-navigation-link svg { width: 0.9375rem; height: 0.9375rem; flex-shrink: 0; }
 .section-navigation-link:hover { color: var(--text-primary); }
 .section-navigation-link.is-active { color: var(--text-primary); background: var(--segment-selected); box-shadow: var(--segment-shadow); font-weight: 600; }
-.section-navigation-link.is-active svg { color: var(--accent-primary); }
+.section-navigation-link.is-active svg { color: var(--text-primary); }
 .section-navigation-link:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: -2px; }
 
 /* App text is selectable, including headings, metadata and labels. xterm owns its own selection. */
@@ -25,8 +25,9 @@ body { user-select: text; -webkit-user-select: text; }
 
 /* ------------------------------------------------------------------ */
 /* Design tokens                                                       */
-/* macOS neutrals with the brand violet as the accent; both themes     */
-/* share every role.                                                   */
+/* Neutral first: ink primary actions and neutral selection; the brand */
+/* violet marks links, focus and on-states, and status and charts keep */
+/* their own colours. Both themes share every role.                    */
 /* ------------------------------------------------------------------ */
 
 :root {
@@ -95,18 +96,23 @@ html[data-theme="light"] {
   --accent-teal: #0f9f8a;
   --accent-soft: rgba(91, 78, 230, 0.08);
   --accent-soft-strong: rgba(91, 78, 230, 0.14);
-  /* The highlighted menu item: accent fill with white text (5.6:1). The selected sidebar row is a quiet tint with
-     accent-coloured text (6.4:1 on it), so the content keeps the eye. */
+  /* The highlighted menu item: accent fill with white text (5.6:1). Selected rows are neutral, a grey tint here and a
+     raised white chip in the sidebar, in the normal text colour, so colour is left for meaning. */
   --selection-fill: #5b4ee6;
   --menu-highlight: #5b4ee6;
-  --selection-soft: rgba(91, 78, 230, 0.11);
-  --selection-soft-text: #4338ca;
+  --selection-soft: rgba(0, 0, 0, 0.06);
+  --selection-soft-text: var(--text-primary);
+  --sidebar-selected: #ffffff;
+  --sidebar-selected-shadow: 0 1px 2px rgba(0, 0, 0, 0.1), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
 
   /* Segmented controls and borderless toolbar buttons */
   --segment-track: rgba(0, 0, 0, 0.06);
   --segment-selected: #ffffff;
   --segment-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
   --control-hover: rgba(0, 0, 0, 0.06);
+  /* Switch knob, off and on: white on the grey and the ink track. */
+  --switch-thumb: #ffffff;
+  --switch-thumb-on: #ffffff;
 
   /* Chart series (validated for CVD separation and contrast on this surface) */
   --chart-primary: #5b4ee6;
@@ -151,14 +157,14 @@ html[data-theme="light"] {
   --card-foreground: 240 3% 12%;
   --popover: 0 0% 100%;
   --popover-foreground: 240 3% 12%;
-  --primary: 244 76% 60%;
+  --primary: 240 6% 10%;
   --primary-foreground: 0 0% 100%;
   --secondary: 240 7% 93%;
   --secondary-foreground: 240 3% 14%;
   --muted: 240 7% 94%;
   --muted-foreground: 240 3% 38%;
-  --accent: 244 80% 96.5%;
-  --accent-foreground: 244 55% 42%;
+  --accent: 240 6% 94%;
+  --accent-foreground: 240 3% 12%;
   --destructive: 358 64% 48%;
   --destructive-foreground: 0 0% 100%;
   --border: 240 6% 88%;
@@ -192,13 +198,18 @@ html[data-theme="dark"] {
   --accent-soft-strong: rgba(148, 136, 255, 0.18);
   --selection-fill: #5b4ee6;
   --menu-highlight: #5b4ee6;
-  --selection-soft: rgba(148, 136, 255, 0.17);
-  --selection-soft-text: #c4bcff;
+  --selection-soft: rgba(255, 255, 255, 0.08);
+  --selection-soft-text: var(--text-primary);
+  --sidebar-selected: rgba(255, 255, 255, 0.1);
+  --sidebar-selected-shadow: none;
 
   --segment-track: rgba(255, 255, 255, 0.07);
   --segment-selected: #4a4a4f;
   --segment-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
   --control-hover: rgba(255, 255, 255, 0.07);
+  /* The light track of a switch that is on takes a dark knob. */
+  --switch-thumb: #d4d4d9;
+  --switch-thumb-on: #1e1e20;
 
   --chart-primary: #8a7cff;
   --chart-critical: #f2555a;
@@ -232,14 +243,14 @@ html[data-theme="dark"] {
   --card-foreground: 240 12% 95%;
   --popover: 240 3% 18%;
   --popover-foreground: 240 12% 95%;
-  --primary: 246 80% 65%;
-  --primary-foreground: 0 0% 100%;
+  --primary: 240 5% 93%;
+  --primary-foreground: 240 6% 10%;
   --secondary: 240 3% 20%;
   --secondary-foreground: 240 12% 95%;
   --muted: 240 3% 18.5%;
   --muted-foreground: 240 3% 66%;
-  --accent: 246 30% 24%;
-  --accent-foreground: 246 100% 86%;
+  --accent: 240 3% 22%;
+  --accent-foreground: 240 12% 95%;
   --destructive: 358 66% 52%;
   --destructive-foreground: 0 0% 100%;
   --border: 240 3% 23%;
@@ -252,11 +263,6 @@ html[data-theme="dark"] {
   * {
     @apply border-border;
   }
-}
-
-/* In dark mode the fill behind white text is too dark to be read as text itself, so text takes the lighter shade. */
-html[data-theme="dark"] .text-primary {
-  color: var(--accent-primary);
 }
 
 html[data-theme="dark"] :is(.text-destructive, .hover\:text-destructive:hover, .focus\:text-destructive:focus) {
@@ -478,13 +484,13 @@ html[data-platform="mac"] .is-collapsed .sidebar-brand > * {
   cursor: pointer;
 }
 
-/* Entry icons carry the accent colour, as Finder's sidebar icons do. */
+/* Entry icons are grey; the selected entry's icon takes the text colour. */
 .sidebar-nav-item > svg {
   width: 1.0625rem;
   height: 1.0625rem;
   flex-shrink: 0;
   stroke-width: 1.85;
-  color: var(--accent-primary);
+  color: var(--text-muted);
 }
 
 .sidebar-nav-item.collapsed {
@@ -502,12 +508,17 @@ html[data-platform="mac"] .is-collapsed .sidebar-brand > * {
   background: var(--control-hover);
 }
 
-/* The selected row: a quiet accent tint with accent text, so the sidebar marks the place without outweighing the
-   page beside it. */
+/* The selected row: a raised chip, like the selected segment of a segmented control, in the normal text colour, so
+   the sidebar marks the place without adding a colour. */
 .sidebar-nav-item.active {
-  color: var(--selection-soft-text);
-  background: var(--selection-soft);
+  color: var(--text-primary);
+  background: var(--sidebar-selected);
+  box-shadow: var(--sidebar-selected-shadow);
   font-weight: 600;
+}
+
+.sidebar-nav-item.active > svg {
+  color: var(--text-primary);
 }
 
 /* Assistant entry: a running, waiting or unseen chat reply while another page is shown (marks from ActivityMark). */
@@ -840,7 +851,7 @@ html[data-theme=dark] {
 }
 
 .workspace-switch-tab[aria-selected='true'] svg {
-  color: var(--accent-primary);
+  color: var(--text-primary);
 }
 
 .proxy-pill {
